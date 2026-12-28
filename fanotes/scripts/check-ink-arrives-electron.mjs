@@ -33,11 +33,11 @@ const THEIRS = '#16a34a'
 const line = (id, y, color = '#1d3557') => ({ id, color, baseWidth: 6, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting', points: Array.from({ length: 20 }, (_, k) => ({ x: 0.1 + 0.03 * k, y, t: k * 8, pressure: 0.5 })) })
 const famdOf = (text, strokes, at = AT) => serializeFamd(text, { ...emptyFamdPayload(), updatedAt: at, paperStyle: 'plain', ink: { schemaVersion: 1, title: 'Handschrift', paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: AT, updatedAt: at, strokes } })
 
-const NAMES = ['Baum', 'Text', 'Laden', 'Getippt', 'Beide', 'Oeffnen', 'Zurueck', 'Spalte', 'Stift', 'Spaet', 'Fremd', 'Weg']
+const NAMES = ['Baum', 'Text', 'Laden', 'Getippt', 'Beide', 'Oeffnen', 'Zurueck', 'Spalte', 'Feder', 'Spaet', 'Fremd', 'Weg']
 const textOf = (name) => `# ${name}\n\nHier steht ${name}.\n\n<!-- fanotes-ink:ink-${name.toLowerCase()} -->\n`
 const profile = createProfile('ink-arrives-', { shapeSnapSensitivity: 0, autosaveDelay: 2500 })
 const at = (name) => path.join(profile.vault, name)
-fs.writeFileSync(at('Start.md'), '# Start\n\nHier beginnt es.\n')
+fs.writeFileSync(at('Anfang.md'), '# Anfang\n\nHier beginnt es.\n')
 for (const name of NAMES) {
   fs.writeFileSync(at(`${name}.md`), textOf(name))
   fs.writeFileSync(at(`${name}.famd`), famdOf(textOf(name), [line(`alt-${name}`, 0.5)]))
@@ -112,6 +112,9 @@ try {
     fs.renameSync(next, at(`${name}.famd`))
   }
   const report = (...written) => page.evaluate((list) => { window.__injectRemoteChange({ written: list, removed: [] }) }, written)
+  // The app opens the first note by itself; that one has no ink to look at.
+  await openFile(page, 'Anfang')
+  await sleep(1500)
   const scene = async (label, run) => {
     if (only.size && !only.has(label)) return
     try { await run() } catch (error) { ok(`${label}: ${String(error?.message ?? error).split('\n')[0]}`, false) }
@@ -160,7 +163,7 @@ try {
     ok('both: both texts are in the file', both, JSON.stringify(fs.readFileSync(at('Beide.md'), 'utf8')))
   })
   await scene('opening', async () => {
-    await openFile(page, 'Start')
+    await openFile(page, 'Anfang')
     await sleep(800)
     // Everything of the note is read before the change and answered after it.
     await rules(['fanotes:read-famd-ink', 'fanotes:read-note-companion'].map((channel) => ({ channel, note: 'Oeffnen', how: 'late', ms: 1500 })))
@@ -176,7 +179,7 @@ try {
     await rules([{ channel: 'fanotes:read-famd-ink', note: 'Zurueck', how: 'late', ms: 1200 }])
     write('Zurueck')
     await report('Zurueck.famd')
-    await openFile(page, 'Start')
+    await openFile(page, 'Anfang')
     await sleep(400)
     await openFile(page, 'Zurueck')
     ok('back: left and opened again meanwhile, the stroke is there', await has(['neu-Zurueck', 'alt-Zurueck']), await says('Zurueck'))
@@ -210,10 +213,10 @@ try {
     ok(`${label}: what was drawn and what arrived are on the page and in the file, once each`, there && saved && ids.length === own + 2, await says(name))
   }
   await scene('pen', async () => {
-    await open('Stift')
+    await open('Feder')
     await penOn()
-    await draw(0, async () => { write('Stift'); await report('Stift.famd'); await sleep(1500) })
-    await drawnAnd('pen', 'Stift', 1)
+    await draw(0, async () => { write('Feder'); await report('Feder.famd'); await sleep(1500) })
+    await drawnAnd('pen', 'Feder', 1)
   })
   await scene('penlate', async () => {
     await open('Spaet')
@@ -236,8 +239,8 @@ try {
     await report('Fremd.famd')
     await sleep(2500)
     ok('other: ink that cannot be read leaves the page as it is', (await onBoard()).join() === 'alt-Fremd', await says('Fremd'))
-    await openFile(page, 'Start')
-    await until(() => page.evaluate(() => document.querySelector('.paper-view')?.textContent.includes('Hier beginnt es.')), 'Start is shown', 15_000)
+    await openFile(page, 'Anfang')
+    await until(() => page.evaluate(() => document.querySelector('.paper-view')?.textContent.includes('Hier beginnt es.')), 'Anfang is shown', 15_000)
     await rules([])
     await sleep(2500)
     ok('other: and never shows in another note', (await onBoard()).length === 0, JSON.stringify(await onBoard()))
@@ -270,7 +273,7 @@ try {
     ok('pdf: the text could not be read, and the stroke comes to the open PDF', await has(['neu-Skript', 'alt-Skript']) && await met() === 1, `planted ${await met()} times; ${await says('Skript')}`)
   })
   await scene('split', async () => {
-    await openFile(page, 'Start')
+    await openFile(page, 'Anfang')
     await sleep(500)
     await page.locator('.file-tree__row[data-path="Spalte.md"], .file-tree__entry-button[data-path="Spalte.md"]').first().click({ button: 'right' })
     await page.locator('.file-tree__context-menu button', { hasText: 'Rechts öffnen' }).first().click()

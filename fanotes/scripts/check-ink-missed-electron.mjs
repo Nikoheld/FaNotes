@@ -167,7 +167,7 @@ try {
   const board = async () => named(await page.evaluate(() => (window.__beautifyStrokes?.() ?? []).map((stroke) => ({ id: stroke.id, points: { length: stroke.points.length, last: stroke.points.at(-1).t } }))).then((list) => list.map((stroke) => ({ id: stroke.id, points: Object.assign([], { length: stroke.points.length, [stroke.points.length - 1]: { t: stroke.points.last } }) }))))
   const disk = (name) => idsOf(pageOf(onDisk(fileOf(name)))).catch(() => [])
   const synced = async (check, what, timeout = 45_000) => { let last = 0; return until(async () => { if (Date.now() - last > 4000) { last = Date.now(); await kick() } return check() }, what, timeout, 200) }
-  const copies = () => fs.readdirSync(onDisk('Handschrift')).filter((name) => name.includes('Konflikt'))
+  const copiesOf = (note) => fs.readdirSync(onDisk('Handschrift')).filter((name) => name.startsWith(note) && name.includes('Konflikt'))
   const penOn = async () => {
     if (!await page.locator('.lw-drawing-board.is-input-active').count()) await page.locator('button[aria-label="Stift"]').first().click()
     await page.waitForSelector('.lw-drawing-board.is-input-active')
@@ -178,6 +178,7 @@ try {
   const draw = async (row) => { await page.locator('button[data-ink-tool="write"]').first().click(); const [x, y] = await place(row); await drag(Array.from({ length: 14 }, (_, k) => [x + k * 12, y + (k % 3) * 4])) }
 
   for (const [flow, name] of FLOWS) {
+    const copies = () => copiesOf(name)
     try {
       await openFile(page, name, 'Handschrift')
       await until(async () => (await board()).length === 12, `${flow}: the page on the board`, 60_000)
@@ -210,8 +211,6 @@ try {
         const lacks = (ids) => wanted.filter((id) => !ids.has(id))
         ok(`${flow}: the note and its copies have every stroke, here and on the other device`, mine && theirs, `lacks here ${lacks(await here())}, there ${lacks(await there())}`)
         console.log(`  ${flow}: ${copies().length ? `${copies().length} copy, the note has ${(await disk(name)).length} of ${wanted.length}` : 'put together, no copy'}`)
-        for (const copy of copies()) fs.rmSync(onDisk(`Handschrift/${copy}`))
-        await until(async () => { await kick(); await tabletSync(); return ![...tabletFiles.keys()].some((file) => file.includes('Konflikt')) }, 'the copies are cleared away', 40_000, 2000)
         continue
       }
       await penOn()
@@ -227,7 +226,17 @@ try {
       await sleep(2000)
       ok(`${flow}: (the page does not show it yet)`, !(await board()).includes('tablet-2'))
       await penOn()
-      if (flow === 'undo') await page.keyboard.press('Control+z')
+      if (flow === 'undo') {
+        // The hook of the checks switches the tidying of strokes on, and that is an undo step of its own: the first undo may only give
+        // the stroke back as it was drawn. An undo that changes nothing is a failure.
+        const shape = () => page.evaluate(() => JSON.stringify((window.__beautifyStrokes?.() ?? []).filter((stroke) => !/^(?:basis|tablet)-/u.test(stroke.id ?? '')).map((stroke) => stroke.points.map((point) => [point.x, point.y, point.pressure]))))
+        for (let step = 1; step <= 2 && (await board()).includes(own); step += 1) {
+          const before = await shape()
+          await page.keyboard.press('Control+z')
+          await sleep(400)
+          ok(`undo: step ${step} changes our stroke`, await shape() !== before, (await board()).includes(own) ? 'the stroke as it was drawn' : 'the stroke is gone')
+        }
+      }
       if (flow === 'erase') {
         await page.locator('.lw-draw-toolbar button[aria-label="Radierer"]').first().click()
         await sleep(500)
@@ -252,12 +261,11 @@ try {
         const ids = await idsOf(pageOf(onDisk(`Handschrift/${copy}`)))
         const all = new Set([...ids, ...stored])
         console.log(`  copy: ${ids.length} strokes; with the note ${all.size}; ${JSON.stringify([...all].filter((id) => !id.startsWith('basis-')))}`)
-        fs.rmSync(onDisk(`Handschrift/${copy}`))
       }
       if (flow === 'quit') { app = launch(profile, [...front.args, `--inspect=${inspectPort}`]); await attach(); await openFile(page, name, 'Handschrift') } else await misses(null)
       ok(`${flow}: the page shows it as soon as it can be read`, await until(async () => good(await board()), 'the board', 15_000).then(() => true, () => false), JSON.stringify((await board()).filter((id) => !id.startsWith('basis-'))))
       const both = await synced(async () => { await tabletSync(); return good(await idsOf(tabletPage(name))) }, 'the other device', 25_000).then(() => true, () => false)
-      ok(`${flow}: and the other device has the same page`, both && ![...tabletFiles.keys()].some((file) => file.includes('Konflikt')), JSON.stringify((await idsOf(tabletPage(name))).filter((id) => !id.startsWith('basis-'))))
+      ok(`${flow}: and the other device has the same page`, both && ![...tabletFiles.keys()].some((file) => file.startsWith(`Handschrift/${name}`) && file.includes('Konflikt')), JSON.stringify((await idsOf(tabletPage(name))).filter((id) => !id.startsWith('basis-'))))
     } catch (error) {
       ok(`${flow}: ${String(error?.message ?? error).split('\n')[0]}`, false, JSON.stringify(await page.evaluate(() => window.__inkExternalTrace?.slice(-6)).catch(() => null)))
       await misses(null).catch(() => undefined)
