@@ -109,7 +109,7 @@ class ShareOwnerCasesTest {
     fun aLooseFamdNeverGoesWithAnArchive() {
         val archive = "X.fanote" to typed("# Archiv\n")
         // Unclear, and one that repeats the archive's text.
-        for (ink in listOf(drawn("# Fremd\\n"), drawn("# Archiv\\n"))) for (pdf in listOf(emptyList(), listOf("X.pdf" to FanoteTestVault.pdfBytes))) {
+        for (ink in listOf(drawn("# Fremd\\n"), drawn("# Archiv\\n"))) for (pdf in listOf(listOf("X.pdf" to FanoteTestVault.pdfBytes), emptyList())) {
             val io = folder(archive, "X.famd" to ink, *pdf.toTypedArray())
             val taken = shareFilesOf(io, "X.fanote")
             assertEquals(null, taken.files[ENTRY_NOTE_FAMD])
