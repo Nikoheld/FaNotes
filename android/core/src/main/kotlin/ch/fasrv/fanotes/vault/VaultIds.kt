@@ -60,8 +60,8 @@ fun legacySafSyncStateFile(stateDir: File, treeUri: String): File = syncStateFil
  *   skipped/largeWaiting/largeRescan (the cursor reset lists them again), tooLarge (a refused file is offered once more
  *   and refused again), excluded (null: a folder that syncs again is pulled in full), foreignVault/foreignAccountId
  *   (a state held for another account is never adopted: the whole state is left alone).
- *   The engine's record of uploads without an answer lies beside the state in a slot named after the vault id and is NOT taken
- *   either: it speaks of what the session under the old name sent, and without it a clash keeps both versions.
+ *   sentKey (it names the records of uploads without an answer) is NOT taken either: they speak of what the session under the old
+ *   name sent, and without them a clash keeps both versions.
  * (Desktop-only fields such as pending renames and name twins do not exist in this state.)
  */
 fun adoptLegacySyncState(old: File, current: File, vaultLists: () -> Boolean = { true }, exists: (String) -> Boolean = { false }): Boolean {

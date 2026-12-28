@@ -533,6 +533,8 @@ private data class EngineState(
     val inkRecords: MutableSet<String> = linkedSetOf(),
     /** What a rename, move or deletion of this device was taking away when this was written: see [SyncEngine.goingFrom]. Older builds ignore it. */
     val leaving: MutableSet<String> = linkedSetOf(),
+    /** Random; names the records of uploads without an answer ([SyncEngine.rememberSent]). Null until the first one. Older builds ignore it. */
+    var sentKey: String? = null,
 )
 
 /** A metadata file's text at [revision] ([sha256] of its bytes): the version both devices had, for [mergeMetaJson]. */
@@ -2077,7 +2079,8 @@ class SyncEngine(
             // The delete means the note both devices had. One the user wrote in its place since stays, also while it is still the
             // same template: known from the mark of the rename or trash here, or from its later date.
             if (isPendingDelete(table, knownPath) && managedKindOfPath(knownPath) == null) table.replaced += knownPath
-            val another = knownPath in table.replaced || isAnotherArchive(knownPath, table, local, syncKeys, currentHost)
+            // Also our own deletion whose answer was lost, when the note was taken out of the trash or renamed back since; the lists too.
+            val another = knownPath in table.replaced || isPendingDelete(table, knownPath) || isAnotherArchive(knownPath, table, local, syncKeys, currentHost)
             // Unchanged here, apart from what never counts as an edit (a new timestamp, a re-rendered preview): the delete applies.
             if (!another && local.kind != NoteSyncKind.UNREADABLE && (local.sha256 == base.sha256 || local.rawSha256 == base.sha256 ||
                     (base.contentSha256.isNotEmpty() && local.identity == base.contentSha256))
@@ -2115,6 +2118,20 @@ class SyncEngine(
         if (pathBusy(path)) return ApplyResult("deferred", path)
         // A local file that shares its server id with another local file (Unicode-form twin) is never written to.
         if (path in unicodeTwins) return ApplyResult("deferred", path)
+        sentFrom(table, entry)?.takeIf { it.plainSha256 == meta.sha256 }?.let { sent ->
+            // This device's own upload, whose answer was lost. The file here has been changed, renamed or trashed since (an unchanged one
+            // is settled below): that is a change of the version sent. No mtime, so the next push compares the file with it.
+            val here = localSnapshot(path, currentHost)
+            if (here == null || (here.sha256 != meta.sha256 && here.rawSha256 != meta.sha256)) {
+                if (here != null) fetchSentBase(path, entry, sent, table, syncKeys, active, currentHost)
+                table.files[path] = LocalBase(entry.id, entry.revision, sent.plainSha256, sent.size, 0L, sent.identity, sent.blank, sent.created)
+                if (here != null) listSettled(table, path, sent.goneSeen)
+                table.uploads.remove(path)
+                openSent[entry.id] = sent.baseRevision
+                idIndex[entry.id] = path
+                return ApplyResult("noop", path)
+            }
+        }
         table.uploads[path]?.takeIf { it.fileId == entry.id && it.plainSha256 == meta.sha256 }?.let { pending ->
             // This device's own chunked upload, whose `complete` answer was lost: the server's revision is this file.
             // It is adopted without reading the (large) file; the next push compares the file with it.
@@ -2122,17 +2139,6 @@ class SyncEngine(
             table.uploads.remove(path)
             idIndex[entry.id] = path
             return ApplyResult("noop", path)
-        }
-        sentFrom(entry)?.takeIf { it.plainSha256 == meta.sha256 }?.let { sent ->
-            // This device's own upload, whose answer was lost. The file here has been changed, renamed or trashed since (an unchanged one
-            // is settled below): that is a change of the version sent. No mtime, so the next push compares the file with it.
-            val here = localSnapshot(path, currentHost)
-            if (here == null || (here.sha256 != meta.sha256 && here.rawSha256 != meta.sha256)) {
-                table.files[path] = LocalBase(entry.id, entry.revision, sent.plainSha256, sent.size, 0L, sent.identity, sent.blank, sent.created)
-                if (here != null) listSettled(table, path, sent.goneSeen)
-                idIndex[entry.id] = path
-                return ApplyResult("noop", path)
-            }
         }
         // A large file is neither read here nor downloaded inside the cycle: it follows in the background. Not after a
         // 409: the local copy changed then, and that clash is settled here (merge or keep both).
@@ -3082,7 +3088,7 @@ class SyncEngine(
             try {
                 phase = "upload"
                 val revision = try {
-                    sendChunked(path, id, sentBase, meta, plain, hash, blank = false, clear = false, syncKeys, active, table)
+                    sendChunked(path, id, sentBase, meta, plain, hash, contentIdentity, here, blank = false, clear = false, syncKeys, active, table)
                 } catch (_: ChunkedUnavailable) {
                     // A server without the upload routes: the file goes by PUT as before (read whole, as before).
                     return null
@@ -3170,14 +3176,14 @@ class SyncEngine(
         if (!chunked && pending != null) dropUpload(path, table, pending, active)
         if (chunked) {
             try {
-                return sendChunked(path, id, sentBase, meta, plain, plainSha, blank, clear, syncKeys, active, table)
+                return sendChunked(path, id, sentBase, meta, plain, plainSha, identity, created, blank, clear, syncKeys, active, table)
             } catch (_: ChunkedUnavailable) {
                 // An older server: a single PUT below, as before.
             }
         }
         val body = blob()
         val bodySha = sha256Hex(body)
-        rememberSent(id, SentUpload(bodySha, sentBase, plainSha, identity, plain.size, blank, created, goneCounts[path]))
+        rememberSent(table, id, SentUpload(bodySha, sentBase, plainSha, identity, plain.size, blank, created, goneCounts[path]))
         return try {
             api.upload(active, id, sentBase, meta, bodySha, body, blank, clear) { sent -> uploadSent(path, sent, body.size.toLong()) }
         } catch (error: SyncApiError) {
@@ -3186,7 +3192,7 @@ class SyncEngine(
             needsChunks += path
             diagnostic("sync upload proxy413 bytes=${body.size} chunked=1")
             try {
-                sendChunked(path, id, sentBase, meta, plain, plainSha, blank, clear, syncKeys, active, table)
+                sendChunked(path, id, sentBase, meta, plain, plainSha, identity, created, blank, clear, syncKeys, active, table)
             } catch (_: ChunkedUnavailable) {
                 throw error
             }
@@ -3194,60 +3200,90 @@ class SyncEngine(
     }
 
     /**
-     * The uploads by PUT whose answer is not in the saved state yet, by file id. The server may have one although this device never
-     * learned it: the app was killed or the connection broke. Its version is then recognised by the SHA-256 of its encrypted bytes,
-     * which no other upload has, and what was typed since is an edit of it, not a clash with it. (A chunked upload has its
-     * [PendingUpload] for that.) A small record beside the state, because the state is too large to write before every note.
+     * The uploads whose answer is not in the saved state yet are written down before they are sent: one small record per file beside
+     * the state (the state is too large to write before every note). The server may have one although this device never learned it: the
+     * app was killed or the connection broke. That version is then recognised by the SHA-256 of its encrypted bytes, which no other
+     * upload has, and what was changed here since is an edit of it, not a clash with it.
+     *
+     * [EngineState.files] never tells of such an upload: it names only what the server confirmed. The record is named after a random
+     * key inside the state ([EngineState.sentKey]), so a state that starts again never finds what an older one had sent.
      */
-    private var sentUploads = LinkedHashMap<String, MutableList<SentUpload>>()
-    private var sentSlot: String? = null
-    private val sentLock = Mutex()
+    private fun sentSlot(key: String, id: String) = sha256Hex("fanotes-sync-sent\n$key\n$id".toByteArray(Charsets.UTF_8))
 
-    /** Loads the record of the vault and account in use; the caller holds [sentLock]. Null: there is none to keep. */
-    private suspend fun sentRecord(): String? {
-        val account = engineState?.accountId ?: return null
-        val slot = sha256Hex("fanotes-sync-sent\n${vaultId ?: return null}\n$account".toByteArray(Charsets.UTF_8))
-        if (slot != sentSlot) {
-            sentUploads = parseSentUploads(host?.readMergeBase(slot))
-            sentSlot = slot
-        }
-        return slot
-    }
+    /** Files with a record not known to be settled, and the revision their last upload built on. */
+    private val openSent = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val sentKeyLock = Mutex()
 
-    /** Best effort: without the record a lost answer ends as before, with both versions kept. */
-    private suspend fun sentUploadsDo(change: () -> Boolean) = sentLock.withLock {
+    /** Best effort: without the record a lost answer ends with both versions kept. */
+    private suspend fun rememberSent(table: EngineState, id: String, upload: SentUpload) {
+        val current = host ?: return
         try {
-            val slot = sentRecord() ?: return@withLock
-            if (change()) host?.writeMergeBase(slot, encodeSentUploads(sentUploads))
+            val key = sentKeyLock.withLock {
+                table.sentKey ?: randomBytes(16).joinToString("") { "%02x".format(it) }.also {
+                    // Known to the next start before the first upload that needs it.
+                    table.sentKey = it
+                    persistState()
+                }
+            }
+            val slot = sentSlot(key, id)
+            val known = parseSentUploads(current.readMergeBase(slot)).filter { it.sha256 != upload.sha256 }
+            current.writeMergeBase(slot, encodeSentUploads((known + upload).takeLast(MAX_SENT_PER_FILE)))
+            openSent[id] = upload.baseRevision
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (_: Exception) {
         }
     }
 
-    private suspend fun rememberSent(id: String, upload: SentUpload) = sentUploadsDo {
-        val known = sentUploads.remove(id) ?: mutableListOf()
-        known += upload
-        while (known.size > MAX_SENT_PER_FILE) known.removeAt(0)
-        sentUploads[id] = known
-        while (sentUploads.size > MAX_SENT_FILES) sentUploads.remove(sentUploads.keys.first())
-        true
-    }
-
-    /** After [table] was written: an upload that built on another version than the one known now is settled. */
+    /** After [table] was written: a record of uploads that built on another version than the one known now has done its work. */
     private suspend fun forgetSettledSent(table: EngineState) {
-        if (sentSlot != null && sentUploads.isEmpty()) return
-        sentUploadsDo {
-            val revisions = table.files.values.associate { it.id to it.revision }
-            sentUploads.entries.removeAll { (id, uploads) -> uploads.removeAll { it.baseRevision != (revisions[id] ?: 0L) }; uploads.isEmpty() }
-            true
+        val key = table.sentKey ?: return
+        if (openSent.isEmpty()) return
+        val current = host ?: return
+        val revisions = table.files.values.associate { it.id to it.revision }
+        for ((id, base) in openSent.toList()) {
+            if (base == (revisions[id] ?: 0L)) continue
+            try {
+                current.writeMergeBase(sentSlot(key, id), null)
+                openSent.remove(id, base)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Left where it is: it names one version of one file and can settle nothing else.
+            }
         }
     }
 
-    private suspend fun sentFrom(entry: SyncRemoteEntry): SentUpload? {
-        var found: SentUpload? = null
-        sentUploadsDo { found = sentUploads[entry.id]?.lastOrNull { it.sha256 == entry.sha256 }; false }
-        return found
+    /** The upload of this device that [entry] is, or null. Throws [LocalReadFailed] when that cannot be told now: the entry waits. */
+    private suspend fun sentFrom(table: EngineState, entry: SyncRemoteEntry): SentUpload? {
+        val key = table.sentKey ?: return null
+        val raw = try {
+            host?.readMergeBase(sentSlot(key, entry.id))
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            throw LocalReadFailed()
+        }
+        return parseSentUploads(raw).lastOrNull { it.sha256 == entry.sha256 }
+    }
+
+    /** The version just recognised as sent becomes the base of the next merge: another device may write before the edit here goes up. */
+    private suspend fun fetchSentBase(path: String, entry: SyncRemoteEntry, sent: SentUpload, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost) {
+        if (!noteMergeable(path) && metaSyncPolicy(path) == null || sent.size > MAX_NOTE_BASE_BYTES) return
+        try {
+            val download = api.download(active, entry.id, entry.size) as? DownloadResult.Blob ?: return
+            if (download.revision != entry.revision || sha256Hex(download.bytes) != sent.sha256) return
+            val plain = decryptBytes(syncKeys, entry.id, download.bytes)
+            keepMetaBase(table, path, entry.revision, sent.plainSha256, plain)
+            keepNoteBase(path, entry.id, entry.revision, sent.plainSha256, plain, syncKeys, currentHost)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: SyncApiError) {
+            // Offline or signed out: nothing is decided yet.
+            if (error.unauthorized || error.transient || error.upgradeRequired) throw error
+        } catch (_: Exception) {
+            // Without a base the next clash keeps both versions.
+        }
     }
 
     private fun publishChunkProgress(path: String, sent: Long?, total: Long) {
@@ -3303,6 +3339,8 @@ class SyncEngine(
         meta: String,
         plain: UploadPlain,
         plainSha: String,
+        identity: String,
+        created: String,
         blank: Boolean,
         clear: Boolean,
         syncKeys: SyncKeys,
@@ -3390,6 +3428,7 @@ class SyncEngine(
                 }
                 publishChunkProgress(path, pending.size, pending.size)
                 if (!pending.completing) {
+                    rememberSent(table, id, SentUpload(pending.sha256, pending.baseRevision, plainSha, identity, plain.size, blank, created, goneCounts[path]))
                     pending = pending.copy(completing = true)
                     table.uploads[path] = pending
                     persistState()
@@ -4682,7 +4721,7 @@ class SyncEngine(
     }
 }
 
-/** An upload by PUT on its way to the server: see [SyncEngine.sentUploads]. */
+/** An upload on its way to the server: see [SyncEngine.rememberSent]. */
 private data class SentUpload(
     /** SHA-256 of the encrypted bytes, as the server names the version. */
     val sha256: String,
@@ -4698,50 +4737,40 @@ private data class SentUpload(
 )
 
 private const val MAX_SENT_PER_FILE = 8
-private const val MAX_SENT_FILES = 2_000
 
-/** Holds hashes and sizes only, no path and no text. Null when there is nothing to keep. */
-private fun encodeSentUploads(uploads: Map<String, List<SentUpload>>): String? {
-    if (uploads.isEmpty()) return null
-    val files = JsonValue.Obj()
-    for ((id, list) in uploads) files.put(
-        id,
-        JsonValue.Arr(
-            list.mapTo(mutableListOf()) {
-                jsonObject(
-                    "sha256" to jsonString(it.sha256),
-                    "base" to JsonValue.Num(it.baseRevision.toString(), it.baseRevision.toDouble()),
-                    "plain" to jsonString(it.plainSha256),
-                    "identity" to jsonString(it.identity),
-                    "size" to JsonValue.Num(it.size.toString(), it.size.toDouble()),
-                    "blank" to ch.fasrv.fanotes.json.jsonBool(it.blank),
-                    "created" to jsonString(it.created),
-                )
-            },
-        ),
-    )
-    return jsonObject("v" to jsonNumber(1.0), "files" to files).stringify()
-}
-
-private fun parseSentUploads(raw: String?): LinkedHashMap<String, MutableList<SentUpload>> {
-    val result = LinkedHashMap<String, MutableList<SentUpload>>()
-    val files = runCatching { (parseJson(raw ?: return result) as? JsonValue.Obj)?.takeIf { it.double("v") == 1.0 }?.obj("files") }.getOrNull() ?: return result
-    for ((id, list) in files.fields) {
-        val uploads = (list as? JsonValue.Arr)?.items.orEmpty().mapNotNullTo(mutableListOf()) { item ->
-            val upload = item as? JsonValue.Obj ?: return@mapNotNullTo null
-            SentUpload(
-                upload.string("sha256") ?: return@mapNotNullTo null,
-                upload.double("base")?.toLong() ?: return@mapNotNullTo null,
-                upload.string("plain") ?: return@mapNotNullTo null,
-                upload.string("identity") ?: return@mapNotNullTo null,
-                upload.double("size")?.toLong() ?: return@mapNotNullTo null,
-                upload.bool("blank") ?: return@mapNotNullTo null,
-                upload.string("created") ?: return@mapNotNullTo null,
+/** Holds hashes and sizes only, no path and no text. */
+private fun encodeSentUploads(uploads: List<SentUpload>): String = jsonObject(
+    "v" to jsonNumber(1.0),
+    "sent" to JsonValue.Arr(
+        uploads.mapTo(mutableListOf()) {
+            jsonObject(
+                "sha256" to jsonString(it.sha256),
+                "base" to JsonValue.Num(it.baseRevision.toString(), it.baseRevision.toDouble()),
+                "plain" to jsonString(it.plainSha256),
+                "identity" to jsonString(it.identity),
+                "size" to JsonValue.Num(it.size.toString(), it.size.toDouble()),
+                "blank" to ch.fasrv.fanotes.json.jsonBool(it.blank),
+                "created" to jsonString(it.created),
             )
-        }
-        if (uploads.isNotEmpty()) result[id] = uploads
+        },
+    ),
+).stringify()
+
+/** What is no record of this build (none, damaged, of a newer one) tells of nothing sent; waiting would not mend it. */
+private fun parseSentUploads(raw: String?): List<SentUpload> {
+    val record = runCatching { parseJson(raw ?: return emptyList()) as? JsonValue.Obj }.getOrNull()?.takeIf { it.double("v") == 1.0 } ?: return emptyList()
+    return record.array("sent")?.items.orEmpty().mapNotNull { item ->
+        val upload = item as? JsonValue.Obj ?: return@mapNotNull null
+        SentUpload(
+            upload.string("sha256") ?: return@mapNotNull null,
+            upload.double("base")?.toLong() ?: return@mapNotNull null,
+            upload.string("plain") ?: return@mapNotNull null,
+            upload.string("identity") ?: return@mapNotNull null,
+            upload.double("size")?.toLong() ?: return@mapNotNull null,
+            upload.bool("blank") ?: return@mapNotNull null,
+            upload.string("created") ?: return@mapNotNull null,
+        )
     }
-    return result
 }
 
 private fun encodeSecrets(secrets: Secrets): String = jsonObject(
@@ -4819,6 +4848,7 @@ private fun encodeState(state: EngineState): String {
         *(if (state.replaced.isNotEmpty()) arrayOf("replaced" to JsonValue.Arr(state.replaced.map { jsonString(it) }.toMutableList())) else emptyArray()),
         *(if (state.leaving.isNotEmpty()) arrayOf("leaving" to JsonValue.Arr(state.leaving.map { jsonString(it) }.toMutableList())) else emptyArray()),
         *(if (state.inkRecords.isNotEmpty()) arrayOf("inkRecords" to JsonValue.Arr(state.inkRecords.map { jsonString(it) }.toMutableList())) else emptyArray()),
+        *(state.sentKey?.let { arrayOf("sentKey" to jsonString(it)) } ?: emptyArray()),
         *(if (state.largeRescan) arrayOf("largeRescan" to ch.fasrv.fanotes.json.jsonBool(true)) else emptyArray()),
     ).stringify()
 }
@@ -5083,6 +5113,7 @@ private fun parseState(raw: String?, accountId: String): EngineState {
             largeWaiting,
             largeMigrated = largeList != null,
             largeRescan = parsed.bool("largeRescan") == true,
+            sentKey = parsed.string("sentKey")?.takeIf { it.length in 16..64 },
             skipsHeld = parsed.bool("skipsHeld") == true,
             replaced = parsed.array("replaced")?.items.orEmpty().mapNotNullTo(linkedSetOf()) { (it as? JsonValue.Str)?.value },
             edited = parsed.array("edited")?.items.orEmpty().mapNotNullTo(linkedSetOf()) { (it as? JsonValue.Str)?.value },
