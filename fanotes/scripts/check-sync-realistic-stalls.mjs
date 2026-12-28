@@ -10,7 +10,7 @@
 //                 changes notes too (push), once per cycle both change the same line (conflict check). Every cycle changes
 //                 PDFs of the same sizes (one up to 8 MB, one of 10-20 MB, one of 25 or 30 MB): the window is blocked by a
 //                 few ms per MB of a file, so cycles with other sizes look as if FaNotes became slower the longer it runs.
-//   large PDFs    the other device changes the PDFs of 45 and 60 MB while the user types; a limit of its own (LARGE_MAX_TASK_MS)
+//   large PDFs    the other device changes the PDFs of 45 and 60 MB while the user types
 // After every cycle, after a forced GC: renderer heap, DOM nodes, listeners, blob URLs and workers alive, ImageBitmaps,
 // renderer / main / GPU RSS (growth per sync or index cycle).
 //   SYNC_REAL_CYCLES=6        cycles after the index phase
@@ -47,16 +47,14 @@ const OPEN = process.env.SYNC_REAL_OPEN || ''
 const PROFILE = process.env.SYNC_REAL_PROFILE || ''
 const baseline = process.env.SYNC_REAL_BASELINE === '1'
 // While files arrive. The limit was 250 ms until December 2026, with the browser's meter for long tasks. That one leaves out what runs
-// right after an answer from the main process, so it showed 69 to 121 ms where the window really stood still for 143 to 315 ms per
-// cycle and up to 338 ms in the download (lib/window-pauses.mjs, same app). GitHub's machines are about 1.25 times slower: 425 ms.
-const MAX_TASK_MS = Number(process.env.SYNC_REAL_MAX_TASK_MS || 500)
-// Nothing arrives in the index phase, and nothing of 50 ms was measured in it: the old limit stays.
+// right after an answer from the main process, so it showed 69 to 121 ms per cycle where the window really stood still for 138 to
+// 399 ms (lib/window-pauses.mjs, same app). A synced file comes into the window as a whole, and the copy the browser makes of it
+// for its checksum follows at once; with the PDFs of 45 and 60 MB that was 335 to 376 ms. GitHub's machines are about 1.25 times
+// slower: 500 ms.
+const MAX_TASK_MS = Number(process.env.SYNC_REAL_MAX_TASK_MS || 600)
+// Nothing arrives in the index phase: up to 134 ms, so the old limit stays.
 const INDEX_MAX_TASK_MS = Math.min(250, MAX_TASK_MS)
-// The PDFs of 45 and 60 MB, with a limit of their own: a synced file comes into the window as a whole, and the copy the browser
-// makes of it for its checksum follows at once. With files this large that was 354 ms in December 2026, about 445 ms on GitHub,
-// whatever else the app did before.
 const LARGE_PDFS = 'large PDFs'
-const LARGE_MAX_TASK_MS = Number(process.env.SYNC_REAL_LARGE_MAX_TASK_MS || 600)
 const PASSWORD = 'korrektes pferd batterie'
 const AT = '2026-11-01T08:00:00.000Z'
 const require = createRequire(import.meta.url)
@@ -407,7 +405,7 @@ if (process.env.SYNC_REAL_OUT) fs.writeFileSync(process.env.SYNC_REAL_OUT, JSON.
 assert.deepEqual(problems, [], 'notes and typing stay whole')
 if (!baseline) {
   for (const row of rows) {
-    const limit = row.phase === LARGE_PDFS ? LARGE_MAX_TASK_MS : row.phase === 'index' ? INDEX_MAX_TASK_MS : MAX_TASK_MS
+    const limit = row.phase === 'index' ? INDEX_MAX_TASK_MS : MAX_TASK_MS
     assert.ok(row.longest <= limit, `${row.phase}: the window was blocked for ${row.longest} ms (limit ${limit} ms)`)
   }
   console.log('sync realistic stalls: ok')
