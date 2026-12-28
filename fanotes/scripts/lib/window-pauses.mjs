@@ -1,7 +1,9 @@
 // How long the window of the app could not react. The browser's own meter (PerformanceObserver, type 'longtask') is not enough in
 // the app: it leaves out what runs right after an answer from the main process (window.fanotes…, tried in December 2026 with 200 ms
 // of work: 'longtask' said nothing), and that is where opening, saving and syncing do much of their work. So this looks at how
-// late a timer comes that is due every 10 ms. Two pieces of work with no gap between them count as one pause, as they do for a person.
+// long the window gives no sign of life: a timer due every 10 ms, an input event it handles, the frame after one. The timer alone
+// is not enough: while someone writes or scrolls, the browser lets timers wait for the pen, although every frame comes in time.
+// Two pieces of work with no gap between them count as one pause, as they do for a person.
 
 /**
  * Gives the page `window.__onPause(callback)`: called with { startTime, duration } for every pause of 50 ms and more, for a check that
@@ -11,14 +13,17 @@
 export const pauseMeter = () => {
   const every = 10
   const shortest = 50
+  const input = ['pointermove', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'wheel', 'scroll']
   window.__onPause = (callback) => {
     let last = performance.now()
-    setInterval(() => {
+    const alive = () => {
       const now = performance.now()
       const duration = now - last - every
       if (duration >= shortest) callback({ startTime: last + every, duration })
       last = now
-    }, every)
+    }
+    setInterval(alive, every)
+    for (const type of input) window.addEventListener(type, () => { alive(); requestAnimationFrame(alive) }, { capture: true, passive: true })
   }
 }
 
