@@ -3310,7 +3310,6 @@ export default function App({ startupBootstrap }: AppProps) {
           officeToastedRef.current.add(result.pdfPath)
           toast('Als PDF-Notiz geöffnet. Das Original bleibt unverändert.', 'success')
         }
-        chosenNoteMoved(path, result.pdfPath)
         return await openNoteRef.current(result.pdfPath)
       } catch (error) {
         if (officeSession === vaultSessionGenerationRef.current) {
@@ -3521,10 +3520,12 @@ export default function App({ startupBootstrap }: AppProps) {
   const openNote = useCallback((path: string) => {
     const choices = choicesRef.current
     choices.count += 1
-    // What is typed from now on belongs to this note, however long it takes to open (lib/editorHandoff). Any other file takes no
-    // text, but the old note gets none of it either. The note on the screen has its editor.
+    // What is typed from now on belongs to this note, however long it takes to open (lib/editorHandoff). A web page or a story takes
+    // no text, but the old note gets none of it either. The note on the screen has its editor. A Word file or a picture is converted
+    // first, another file goes to another program: the old note stays in use meanwhile and keeps its keys.
     const note = isOpenableNotePath(path)
-    if (!note || path !== activePathRef.current || !editorRef.current) noteChosen(path, note && !isPdfNotePath(path), !drawingOpenRef.current)
+    const opensHere = note || isHtmlFilePath(path) || /\.story$/iu.test(path)
+    if (opensHere && (path !== activePathRef.current || !editorRef.current)) noteChosen(path, note && !isPdfNotePath(path), !drawingOpenRef.current)
     else {
       noSwitchTo(path)
       // Its editor is there: it has the keyboard at once, not only after this opening went through.
@@ -3533,7 +3534,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const opening = openNoteNow(path)
     choices.opening.add(opening)
     const over = () => { choices.opening.delete(opening) }
-    opening.then((shown) => { over(); if (!shown) noteNotOpened(path); else if (!note) openedWithoutEditor(path) }, () => { over(); noteNotOpened(path) })
+    opening.then((shown) => { over(); if (!shown) noteNotOpened(path); else if (opensHere && !note) openedWithoutEditor(path) }, () => { over(); noteNotOpened(path) })
     return opening
   }, [openNoteNow])
   /**
