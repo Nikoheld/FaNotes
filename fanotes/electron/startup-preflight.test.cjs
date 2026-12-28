@@ -2,13 +2,13 @@
 
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
+const { tempFolder } = require('../scripts/lib/temp-folder.cjs')
 const { readHyprlandForceZeroScaling } = require('./startup-preflight.cjs')
 
 function withConfig(files, run) {
-  const directory = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-hypr-test-'))
+  const directory = tempFolder('fanotes-hypr-test-')
   try {
     for (const [name, text] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(directory, name)), { recursive: true })

@@ -3,12 +3,12 @@
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
+const { tempFolder } = require('../scripts/lib/temp-folder.cjs')
 
 test('a sidecar that misses the deadline is stopped, so it cannot linger or serve stale documents', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-pdfium-'))
+  const dir = tempFolder('fanotes-pdfium-')
   const fake = path.join(dir, 'fanotes-pdfium')
   fs.writeFileSync(fake, '#!/bin/sh\n', { mode: 0o755 })
   process.env.FANOTES_PDFIUM_BIN = fake

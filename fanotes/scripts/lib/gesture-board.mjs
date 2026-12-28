@@ -1,10 +1,10 @@
 // One real DrawingBoard on a shared note in Chromium (live-ink-harness, `?gesture`) with a friend who draws, erases or changes
 // the page in the middle of a gesture. Used by check-live-gesture-grow.mjs and check-live-held-ink.mjs.
-import { existsSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { tempFolder } from './temp-folder.cjs'
 
 const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
@@ -13,7 +13,7 @@ if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !exists
   process.exit(77)
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
-export const vite = await createServer({ root, appType: 'spa', logLevel: 'error', cacheDir: mkdtempSync(join(tmpdir(), 'fanotes-gesture-vite-')), server: { host: '127.0.0.1', port: 0, fs: { strict: false } } })
+export const vite = await createServer({ root, appType: 'spa', logLevel: 'error', cacheDir: tempFolder('fanotes-gesture-vite-'), server: { host: '127.0.0.1', port: 0, fs: { strict: false } } })
 await vite.listen()
 const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
 const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })

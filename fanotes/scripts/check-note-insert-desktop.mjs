@@ -672,7 +672,8 @@ try {
   console.log(app.output().split('\n').filter((line) => /FaNotes|rror/u.test(line)).slice(-12).join('\n'))
 } finally {
   await stop(app, browser)
-  if (!process.env.FANOTES_KEEP_PROFILE) profile.dispose()
+  if (process.env.FANOTES_KEEP_PROFILE) process.env.KEEP_TEMP = '1'
+  profile.dispose()
 }
 console.log(`note insert desktop: ${count() - failed()} of ${count()} passed`)
 process.exit(failed() ? 1 : 0)
