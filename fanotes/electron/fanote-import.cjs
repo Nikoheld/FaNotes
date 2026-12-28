@@ -2449,7 +2449,8 @@ const createImporter = (config = {}) => {
     if (!ctx.archives.has(fold(plain)) || family.kind === 'markdown') return false
     const file = await loc.physical(ctx.names.has(plain) ? plain : ctx.archives.get(fold(plain)), famdPath)
     if ((await peekSure(file)).kind !== 'markdown') return false
-    if (family.kind === 'pdf') return !families.some((item) => item.kind === 'markdown')
+    // A PDF came with it, and nobody can say whose it is: beside a typed archive only what is certainly its own is shown.
+    if (family.kind === 'pdf' || family.unclear) return !families.some((item) => item.kind === 'markdown')
     ctx.history = await historyOf(root)
     // Everything the answer comes from. The same as in the look before: large handwriting is not read and parsed again.
     const mayCount = new Set([...ctx.names].filter((name) => fold(name).startsWith(fold(`${dir}${stem}`))).concat(ctx.history.map(({ item }) => item.target).filter((name) => ctx.names.has(name))))

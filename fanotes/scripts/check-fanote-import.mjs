@@ -1339,6 +1339,7 @@ const forget = async (root) => {
   await fsp.rm(at(root, '.fanotes/fanote-migration.json'))
 }
 const noSign = famdFor('', { ink: ink(8) })
+const drawnOnPdf = famdFor('', { ink: { ...ink(8), pdfLayout: PDF_LAYOUT } })
 const otherText = famdFor('Notiz zum PDF', { ink: ink(8) })
 const onBothDrives = async (body) => {
   await body(async (_root, action) => action(), 'a drive with links')
@@ -1386,7 +1387,7 @@ await test('late handwriting beside a text and a PDF of one name: with a sign it
     ['begun while the PDF was imported', both, begunAt(NOW), 'A (PDF).fanote'],
     ['on the PDF', both, onPdf, 'A (PDF).fanote'],
     ['repeats the text', both, text, 'A.fanote'],
-    ['an old copy of what the PDF has', { ...both, 'A.famd': noSign }, noSign, 'A (PDF).fanote'],
+    ['an old copy of what the PDF has', { ...both, 'A.famd': drawnOnPdf }, drawnOnPdf, 'A (PDF).fanote'],
     ['an old copy of what the text has', { ...both, 'A.famd': text }, text, 'A.fanote'],
     ['no PDF anywhere', { 'A.md': '# A\n' }, noSign, 'A.fanote'],
   ]) {
