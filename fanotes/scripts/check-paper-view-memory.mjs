@@ -244,7 +244,7 @@ assert.match(paperView, /if \(taken\.saveCamera\) claimUserCamera\(\)/u, 'only a
 assert.match(paperView, /applyOpenCamera\(true\)/u, 'a new note ignores the previous note\'s scroll')
 assert.match(paperView, /if \(!userInteracted\) applyOpenCamera\(true\)/u, 'the open-camera retry still yields once the user has scrolled')
 assert.match(paperView, /if \(!fromGesture \|\| !userOwned\) return/u, 'a layout scroll after a pan does not become the saved camera')
-assert.match(paperView, /registerPaperViewMemoryFlush\(saveNow\)/u, 'quit saves the camera while the sheet is still laid out')
+assert.match(paperView, /registerPaperViewMemoryFlush\(\(\) => \{ arriveNow\(\); saveNow\(\) \}\)/u, 'quit saves the camera while the sheet is still laid out')
 const app = readFileSync(join(here, '../src/App.tsx'), 'utf8')
 assert.match(app, /flushPaperViewMemory\(\)/u, 'closing the app flushes the per-note camera before the window is torn down')
 const editor = readFileSync(join(here, '../src/components/MarkdownEditor.tsx'), 'utf8')

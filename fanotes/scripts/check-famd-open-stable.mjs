@@ -25,10 +25,10 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -51,7 +51,7 @@ if (missing) {
   process.exit(77)
 }
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-famd-open-'))
+const temporary = tempFolder('fanotes-famd-open-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -260,7 +260,7 @@ try {
 try { await browser?.close() } catch {}
 try { process.kill(-child.pid, 'SIGTERM') } catch {}
 await sleep(500)
-fs.rmSync(temporary, { recursive: true, force: true })
+removeFolder(temporary)
 if (failure) {
   console.error(failure instanceof Error ? failure.message : failure)
   process.exit(1)

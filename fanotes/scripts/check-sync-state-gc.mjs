@@ -9,10 +9,10 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { root, startSite } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const { compactSyncStates, slotName } = require('../electron/sync-state-gc.cjs')
@@ -21,7 +21,7 @@ globalThis.window = Object.assign(Object.create(null), {
   addEventListener: () => undefined, removeEventListener: () => undefined,
   fanotes: { platform: 'test' }, location: { origin: 'http://127.0.0.1' },
 })
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'sync-state-gc-'))
+const temporary = tempFolder('sync-state-gc-')
 const site = await startSite(temporary)
 const vite = await createServer({ root, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const DAY = 24 * 60 * 60 * 1000
@@ -147,6 +147,6 @@ try {
 } finally {
   await vite.close()
   await site.stop()
-  fs.rmSync(temporary, { recursive: true, force: true })
+  removeFolder(temporary)
 }
 process.exit(0)

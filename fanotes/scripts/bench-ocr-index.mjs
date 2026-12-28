@@ -6,20 +6,20 @@
 import './lib/test-run.cjs'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildOcrIndexVault } from './ocr-index-fixture.mjs'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i >= 0 ? (process.argv[i + 1] ?? true) : fallback }
 const outFile = arg('out', null)
 const small = process.argv.includes('--small')
-const keep = process.argv.includes('--keep')
+if (process.argv.includes('--keep')) process.env.KEEP_TEMP = '1'
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-bench-ocr-'))
+const tmp = tempFolder('fanotes-bench-ocr-')
 const home = path.join(tmp, 'home')
 const configHome = path.join(tmp, 'config')
 const runtime = path.join(tmp, 'runtime')
@@ -267,5 +267,5 @@ if (scenario === 'restart' || scenario === 'move') {
   dump(scenario, again.index)
 }
 if (outFile) fs.writeFileSync(outFile, JSON.stringify(out, null, 2))
-if (!keep) fs.rmSync(tmp, { recursive: true, force: true })
+removeFolder(tmp)
 console.log('done')
