@@ -1,0 +1,203 @@
+/**
+ * Asks "whose X.famd is" (famdOwner.mjs; docs/FANOTE_FORMAT.md 11.3 and 11.6) for the files of a vault, and keeps the
+ * conflict copy that goes before a change nobody can be sure of. The app asks here before it shows, writes, renames, moves,
+ * deletes or shares the handwriting of a note or PDF. Every other note costs one listing of its folder and is as ever.
+ *
+ * `createFamdOwners({ namesIn, statOf, readText, readBytes, archiveText, writeNew, pendingIn, ... })`, paths relative to the vault:
+ *   namesIn(dir)             the file names of the folder; throws when it cannot be listed
+ *   statOf(relative)         { mtimeMs, size, ino } or null when it is certainly not there; throws otherwise
+ *   readText(relative), readBytes(relative)
+ *   archiveText(relative)    the text of the typed archive X.fanote, null for one of another kind; throws when unreadable
+ *   writeNew(relative, bytes)  creates the file, throws EEXIST when it is there
+ *   factsOf(relative, info)  optional: `readFamdFacts` of the file made elsewhere (another thread), null to read it here
+ *   pendingIn(dir)           names in this folder with a transfer under way
+ * and from the caller's own modules: parseFamd, stripFamdPayload, sha256(bytes) in hex. Desktop: famd-owner.cjs, web: src/lib/famdOwnerWeb.ts.
+ */
+
+import { conflictFamdName, extensionOfName, famdOwner, nameKey, ownerAsked, ownPdfName, readFamdFacts, rowOf } from './famdOwner.mjs'
+
+const TEXT = ['.md', '.markdown']
+const ASKED = [...TEXT, '.pdf', '.famd', '.fanote']
+const MOST_KEPT = 400
+const MOST_PLAIN = 20_000
+
+const partsOf = (relative) => {
+  const slash = relative.lastIndexOf('/')
+  return { dir: slash < 0 ? '' : relative.slice(0, slash), name: relative.slice(slash + 1) }
+}
+const join = (dir, name) => (dir ? `${dir}/${name}` : name)
+export const famdRefusal = (message, says) => Object.assign(new Error(message), { code: 'famd-owner', famdOwner: says })
+
+const sameBytes = (one, other) => one.length === other.length && one.every((byte, at) => byte === other[at])
+
+export function createFamdOwners({ namesIn, statOf, readText, readBytes, archiveText, writeNew, factsOf = async () => null, pendingIn = () => [], parseFamd, stripFamdPayload, sha256 }) {
+  /** relative -> { signature, value }: large handwriting is read once per version. */
+  const facts = new Map()
+  /** `.famd` -> SHA-256 this app wrote after a copy: what the PDF may have drawn is in that copy. */
+  const own = new Map()
+  /** `.famd` -> signature: beside a text without a PDF, read once, and there was nothing to ask. */
+  const plain = new Map()
+  const signatureOf = (info) => `${info.mtimeMs}:${info.size}:${info.ino ?? ''}`
+
+  const kept = async (relative, make) => {
+    const info = await statOf(relative)
+    if (!info) throw Object.assign(new Error(`ENOENT: ${relative}`), { code: 'ENOENT' })
+    const signature = signatureOf(info)
+    const known = facts.get(relative)
+    if (known?.signature === signature) return known.value
+    const value = await make(info)
+    facts.delete(relative)
+    facts.set(relative, { signature, value })
+    while (facts.size > MOST_KEPT) facts.delete(facts.keys().next().value)
+    return value
+  }
+
+  /** The files of one name. One listing can lack a file: the usual names are looked up by themselves as well. */
+  const filesOf = async (relative) => {
+    const { dir, name } = partsOf(relative)
+    const key = nameKey(name)
+    const names = new Set((await namesIn(dir)).filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other))))
+    const stem = name.slice(0, -extensionOfName(name).length)
+    await Promise.all([...TEXT, '.pdf'].map(async (extension) => {
+      const usual = `${stem}${extension}`
+      if (![...names].some((other) => extensionOfName(other) === extension) && await statOf(join(dir, usual))) names.add(usual)
+    }))
+    const all = [...names].sort()
+    const pick = (extension) => (all.includes(`${stem}${extension}`) ? `${stem}${extension}` : all.find((other) => extensionOfName(other) === extension) ?? null)
+    return { dir, name, all, pdf: pick('.pdf'), famd: pick('.famd'), texts: all.filter((other) => TEXT.includes(extensionOfName(other))), archives: all.filter((other) => extensionOfName(other) === '.fanote') }
+  }
+
+  const look = async (relative, operation = false) => {
+    const { dir, name } = partsOf(relative)
+    const key = nameKey(name)
+    const pending = pendingIn(dir).filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other)))
+    let files
+    try {
+      files = await filesOf(relative)
+    } catch {
+      // The folder cannot be listed. Is a second file of the name certainly not there, the note is as ever; else nothing is known.
+      const stem = name.slice(0, -extensionOfName(name).length)
+      const isPdf = extensionOfName(name) === '.pdf' || (extensionOfName(name) === '.famd' && await statOf(join(dir, `${stem}.pdf`)).then(Boolean, () => true))
+      const others = isPdf ? [...TEXT, '.fanote'] : ['.pdf']
+      const there = await Promise.all(others.map((extension) => statOf(join(dir, `${stem}${extension}`)).then(Boolean, () => true)))
+      if (!there.includes(true) && !pending.length) return null
+      return { dir, entry: { notes: isPdf ? [] : [{ file: name, text: '' }], famd: null, pdf: isPdf ? `${stem}.pdf` : null, unreadable: ['.'] } }
+    }
+    const { pdf, famd, texts, archives } = files
+    // Nothing of a second kind: no question, no file is read.
+    const mayPdf = pdf !== null || pending.some((other) => extensionOfName(other) === '.pdf')
+    if ((!texts.length && !archives.length) || (!mayPdf && !famd)) return null
+    const unreadable = []
+    const attempt = async (file, run) => {
+      try { return await run() } catch { unreadable.push(file); return null }
+    }
+    const famdPath = famd && join(dir, famd)
+    if (!mayPdf) {
+      const info = await statOf(famdPath).catch(() => null)
+      if (info && plain.get(famdPath) === signatureOf(info)) return null
+    }
+    const entry = { notes: [], famd: null, pdf, ...(pending.length ? { pending } : {}) }
+    if (famd) {
+      entry.famd = await attempt(famd, () => kept(famdPath, async (info) => ({ file: famd, ...(await factsOf(famdPath, info) ?? readFamdFacts(await readText(famdPath), { parseFamd, stripFamdPayload })) })))
+      // A text beside handwriting without a PDF: only handwriting on a PDF, or a damaged file, raises the question. Nobody can read
+      // it: whoever opens the note reads it as ever and says so, and a rename or delete waits.
+      if (!mayPdf && !entry.famd?.pdfFrame && !entry.famd?.damaged && (entry.famd || !operation)) {
+        const known = facts.get(famdPath)
+        facts.delete(famdPath)
+        if (known && entry.famd) plain.set(famdPath, known.signature)
+        while (plain.size > MOST_PLAIN) plain.delete(plain.keys().next().value)
+        return null
+      }
+    }
+    for (const text of texts) {
+      const value = await attempt(text, () => kept(join(dir, text), async () => ({ text: stripFamdPayload(await readText(join(dir, text))) })))
+      entry.notes.push({ file: text, text: value?.text ?? '' })
+    }
+    for (const archive of archives) {
+      const value = await attempt(archive, () => kept(join(dir, archive), async () => ({ text: await archiveText(join(dir, archive)) })))
+      if (value === null || value.text !== null) entry.notes.push({ file: archive, text: value?.text ?? '' })
+    }
+    if (unreadable.length) entry.unreadable = unreadable
+    if (!ownerAsked(entry) && !unreadable.length) return null
+    return { dir, entry }
+  }
+
+  /**
+   * Null: the question is not asked, everything is as ever. Else `{ answer, entry, row, file, pdfPath, famdPath, dir }` for the
+   * note or PDF `relative`; `row` is its line of the table in 11.6. The path of a `.famd` beside `X.pdf` stands for the PDF.
+   * `was`: the text the note had before the save under way. The `.famd` still repeats that one, so it is asked with it.
+   */
+  const ask = async (relative, { was, operation = false } = {}) => {
+    const extension = extensionOfName(relative)
+    if (![...TEXT, '.pdf', '.famd'].includes(extension)) return null
+    const seen = await look(relative, operation)
+    if (!seen) return null
+    const { dir } = seen
+    const { name } = partsOf(relative)
+    const entry = typeof was === 'string' ? { ...seen.entry, notes: seen.entry.notes.map((note) => (note.file === name ? { ...note, text: was } : note)) } : seen.entry
+    if (extension === '.famd' && entry.pdf === null) return null
+    const answer = famdOwner(entry)
+    const typedArchive = TEXT.includes(extension) && !entry.notes.some((note) => note.file === name) ? entry.notes.find((note) => extensionOfName(note.file) === '.fanote') : null
+    const file = extension === '.famd' ? entry.pdf : typedArchive?.file ?? name
+    const row = rowOf(answer, entry, file)
+    if (!row) return null
+    const at = (other) => (other ? join(dir, other) : null)
+    return { answer, entry, row, dir, file, archive: Boolean(typedArchive), pdfPath: at(entry.pdf), famdPath: at(entry.famd?.file) }
+  }
+
+  /** The bytes of `X.famd` under their own name, on the disk and read back, before somebody changes or renames something. */
+  const keepCopy = async (asked) => {
+    const { entry, famdPath, dir } = asked
+    const pdfComes = entry.pdf !== null || (entry.pending ?? []).some((name) => extensionOfName(name) === '.pdf')
+    if (!famdPath || !entry.famd?.marks || !pdfComes) return null
+    const bytes = await readBytes(famdPath)
+    const hash = await sha256(bytes)
+    if (own.get(famdPath) === hash) return null
+    const { name } = partsOf(famdPath)
+    const stem = name.slice(0, -'.famd'.length)
+    for (const whole of [false, true]) {
+      const copy = join(dir, conflictFamdName(stem, hash, whole))
+      await writeNew(copy, bytes).catch((error) => { if (error?.code !== 'EEXIST') throw error })
+      if (sameBytes(await readBytes(copy), bytes)) return copy
+    }
+    throw new Error('The conflict copy of the handwriting could not be kept.')
+  }
+
+  /** After this app wrote `X.famd` following a copy: its bytes are no version of the PDF. */
+  const wrote = async (famdPath) => {
+    own.set(famdPath, await sha256(await readBytes(famdPath)))
+    if (own.size > MOST_KEPT) own.delete(own.keys().next().value)
+  }
+
+  /** After any save of this app into `X.famd`: what was known of a file beside a text alone holds, so a save reads nothing for it. */
+  const saved = async (famdPath) => {
+    if (!plain.has(famdPath)) return
+    const info = await statOf(famdPath).catch(() => null)
+    if (info) plain.set(famdPath, signatureOf(info))
+    else plain.delete(famdPath)
+  }
+  const isPlain = (famdPath) => plain.has(famdPath)
+
+  /**
+   * What a file operation on `relative` takes along: null (as ever), or `{ follow, asked }`. Keeps the copy first where the
+   * table says so. Refuses with an error while a file of the name cannot be read.
+   */
+  const before = async (operation, relative) => {
+    const asked = await ask(relative, { operation: true })
+    if (!asked) return null
+    const rule = asked.row[operation]
+    if (rule === 'refused') throw famdRefusal('Eine Datei mit diesem Namen ist gerade nicht lesbar. Nichts wurde geändert. Versuche es gleich noch einmal.', 'unreadable')
+    if (rule.startsWith('copy-then')) await keepCopy(asked)
+    return { follow: rule.endsWith('with-famd'), asked }
+  }
+
+  /** The free name for "Give the PDF its own name", or null when nothing is in the way of it (any more). */
+  const pdfNameFor = async (pdfRelative) => {
+    const { dir, name } = partsOf(pdfRelative)
+    const taken = new Set((await namesIn(dir)).filter((other) => ASKED.includes(extensionOfName(other))).map(nameKey))
+    for (const other of pendingIn(dir)) taken.add(nameKey(other))
+    return ownPdfName(name, taken)
+  }
+
+  return { ask, before, isPlain, keepCopy, pdfNameFor, saved, wrote }
+}

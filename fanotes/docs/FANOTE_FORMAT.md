@@ -200,6 +200,10 @@ read its contents through the format core.
   `archivePath` in the encrypted share title); a `.pdf` or `.md` next to it is another note and stays out, in both
   directions: an incoming file outside the family is never written, and the owner deleting or renaming one never
   removes the friend's copy. See decision 0.5.
+  - **`X.md` and `X.pdf` side by side:** a share, by link or with a person, takes `X.famd` along only with the one it belongs to
+    (11.3 and 11.6; `src/lib/sync/shareOwner.ts`, desktop and web app). While nobody can say whose it is, it goes along as before,
+    because the note shows it too. When a file of the name cannot be read, nothing is sent this time. An `X.famd` that an older
+    version sent with the wrong one stays with the friend as it is; what the friend changes in it never reaches the owner's file.
 - **Which note an upload sends** (`src/lib/sync/shareSource.ts`, `electron/share-source.cjs`): every upload that happens
   by itself goes through one gate. It sends the exact file, the archive the share remembers (path and manifest `created`), or
   one proven to be the shared file: this device's journal says that it converted that very file into it, or its content is
@@ -1108,7 +1112,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    `electron/fanote-import.cjs`, `famdOwner` on Android, and the same in the web app). The answer is a text note, the PDF,
    or unclear. The PDF gets the file only on positive evidence; in doubt the text note keeps it. Cases as data:
    `scripts/fixtures/famd-owner-cases.json`. **Not built yet:** today's code follows the older rule "the text it mirrors,
-   else the PDF, else the first text", and only where notes are converted or imported.
+   else the PDF, else the first text", and only where notes are converted or imported. Shares ask it already
+   (2.5).
 
    - The name: same folder, same stem after NFC and lowercase. Its text notes: `X.md`, `X.markdown` and the typed archive
      `X.fanote` (its `note.md`).
