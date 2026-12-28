@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package ch.fasrv.fanotes.companion
 
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,8 +25,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ch.fasrv.fanotes.desk.CalendarDef
+import ch.fasrv.fanotes.desk.CalendarDocument
 import ch.fasrv.fanotes.desk.CalendarEvent
+import ch.fasrv.fanotes.desk.HomeworkDocument
 import ch.fasrv.fanotes.desk.HomeworkTask
+import ch.fasrv.fanotes.desk.parseCalendarMarkdown
+import ch.fasrv.fanotes.desk.parseHomeworkMarkdown
+import ch.fasrv.fanotes.desk.serializeCalendarMarkdown
+import ch.fasrv.fanotes.desk.serializeHomeworkMarkdown
 import java.time.*
 import java.util.UUID
 
@@ -82,11 +91,11 @@ fun NameDialog(title: String, label: String, confirm: String, initial: String = 
 }
 
 @Composable
-fun DateControl(label: String, value: LocalDate?, allowClear: Boolean = false, onDate: (LocalDate?) -> Unit) {
+fun DateControl(label: String, value: LocalDate?, allowClear: Boolean = false, enabled: Boolean = true, onDate: (LocalDate?) -> Unit) {
     var picking by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        FieldButton(Icons.Outlined.CalendarToday, label, value?.let { dueLabel(it.toString()) } ?: t(R.string.none), Modifier.weight(1f)) { picking = true }
-        if (allowClear && value != null) ActionIcon(Icons.Outlined.Close, t(R.string.clear, label)) { onDate(null) }
+        FieldButton(Icons.Outlined.CalendarToday, label, value?.let { dueLabel(it.toString()) } ?: t(R.string.none), Modifier.weight(1f), enabled) { picking = true }
+        if (allowClear && value != null) ActionIcon(Icons.Outlined.Close, t(R.string.clear, label), enabled) { onDate(null) }
     }
     if (picking) {
         val state = rememberDatePickerState(initialSelectedDateMillis = (value ?: LocalDate.now()).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
@@ -97,11 +106,11 @@ fun DateControl(label: String, value: LocalDate?, allowClear: Boolean = false, o
 }
 
 @Composable
-fun TimeControl(label: String, value: String, allowClear: Boolean = false, onTime: (String) -> Unit) {
+fun TimeControl(label: String, value: String, allowClear: Boolean = false, enabled: Boolean = true, onTime: (String) -> Unit) {
     var picking by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        FieldButton(Icons.Outlined.Schedule, label, value.ifBlank { t(R.string.none) }, Modifier.weight(1f)) { picking = true }
-        if (allowClear && value.isNotBlank()) ActionIcon(Icons.Outlined.Close, t(R.string.clear, label)) { onTime("") }
+        FieldButton(Icons.Outlined.Schedule, label, value.ifBlank { t(R.string.none) }, Modifier.weight(1f), enabled) { picking = true }
+        if (allowClear && value.isNotBlank()) ActionIcon(Icons.Outlined.Close, t(R.string.clear, label), enabled) { onTime("") }
     }
     if (picking) {
         val initial = runCatching { LocalTime.parse(value) }.getOrDefault(LocalTime.of(9, 0))
@@ -111,6 +120,30 @@ fun TimeControl(label: String, value: String, allowClear: Boolean = false, onTim
             dismissButton = { TextButton(onClick = { picking = false }) { Text(t(R.string.cancel)) } })
     }
 }
+
+/**
+ * Opens the form of a task, event or mark. The root holds it, so it stays over a rotation, a tab change and a
+ * notification link.
+ */
+internal class EntryForms(val task: (HomeworkTask) -> Unit, val event: (CalendarEvent) -> Unit, val grade: ((GradeForm) -> Unit)? = null)
+
+/** The save of a task or event form, kept under the entry's id: a rotation builds the form anew, and it learns the result here. */
+internal data class FormSave(val done: Boolean = false, val error: String? = null, val gone: Boolean = false)
+
+// A screen shown without the root (as a test does) only fails once a form is asked for.
+internal val LocalEntryForms = staticCompositionLocalOf { EntryForms({ error("No root holds the forms") }, { error("No root holds the forms") }) }
+
+/** An open entry is saved with the screen state as the note text it would be stored as: it survives the app being killed. */
+internal val OpenTaskSaver = Saver<HomeworkTask?, String>(
+    save = { task -> task?.let { serializeHomeworkMarkdown(HomeworkDocument(listOf(it))) } },
+    restore = { parseHomeworkMarkdown(it).tasks.firstOrNull() },
+)
+
+internal val OpenEventSaver = Saver<CalendarEvent?, String>(
+    // With its calendar: an event of an unknown calendar is dropped on reading.
+    save = { event -> event?.let { serializeCalendarMarkdown(CalendarDocument(listOf(CalendarDef(it.calendarId, it.calendarId, "#000000")), listOf(it))) } },
+    restore = { parseCalendarMarkdown(it).events.firstOrNull() },
+)
 
 @Composable
 fun TaskForm(model: CompanionModel, task: HomeworkTask? = null, onDismiss: () -> Unit) {
@@ -128,8 +161,12 @@ fun TaskForm(model: CompanionModel, task: HomeworkTask? = null, onDismiss: () ->
     var gone by rememberSaveable(id) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
-    var formError by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    val save = model.formSaves[id]
+    // Also while a finished save is about to close the form.
+    val saving = save != null && save.error == null
+    val formError = save?.error
+    fun dismiss() { model.formSaves.remove(id); onDismiss() }
+    LaunchedEffect(save) { if (save?.gone == true) gone = true; if (save?.done == true) dismiss() }
     val dirty = taskDraftDirty(
         task != null,
         title,
@@ -139,47 +176,52 @@ fun TaskForm(model: CompanionModel, task: HomeworkTask? = null, onDismiss: () ->
         notes,
         important,
         appointment,
-        task?.title.orEmpty(),
-        task?.subject.orEmpty(),
-        task?.dueDate.orEmpty(),
-        task?.dueTime.orEmpty(),
-        task?.notes.orEmpty(),
-        task?.priority == "high",
-        task?.kind == "appointment",
+        opened[0],
+        opened[1],
+        opened[2],
+        opened[3],
+        opened[4],
+        opened[5].toBoolean(),
+        opened[6].toBoolean(),
     )
+    var shownAgain by remember { mutableIntStateOf(0) }
     fun requestClose() {
-        if (dirty) discard = true else onDismiss()
+        // A running save keeps the form: if it fails, the text is still there.
+        if (!dirty && !saving) return dismiss()
+        shownAgain++
+        if (!saving) discard = true
     }
-    KantiSheet(onDismiss = { requestClose() }, full = true) {
+    KantiSheet(onDismiss = { requestClose() }, full = true, shownAgain = shownAgain) {
         SheetTitle(if (task == null) t(R.string.new_task) else t(R.string.task_details)) { requestClose() }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(title, { title = it.take(240) }, label = { Text(t(R.string.what_needs_doing)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, shape = MaterialTheme.shapes.medium, textStyle = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(subject, { subject = it.take(80) }, label = { Text(t(R.string.subject)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = MaterialTheme.shapes.medium)
-            DateControl(t(R.string.due), parseDisplayDate(date), true) { date = it?.toString().orEmpty() }
-            if (date.isNotBlank()) TimeControl(t(R.string.time_label), time, true) { time = it }
+            OutlinedTextField(title, { title = it.take(240) }, label = { Text(t(R.string.what_needs_doing)) }, enabled = !saving, modifier = Modifier.fillMaxWidth(), minLines = 2, shape = MaterialTheme.shapes.medium, textStyle = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(subject, { subject = it.take(80) }, label = { Text(t(R.string.subject)) }, enabled = !saving, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = MaterialTheme.shapes.medium)
+            DateControl(t(R.string.due), parseDisplayDate(date), true, !saving) { date = it?.toString().orEmpty() }
+            if (date.isNotBlank()) TimeControl(t(R.string.time_label), time, true, !saving) { time = it }
             Group(color = LocalCompanionSemantics.current.sunken.copy(alpha = 0.55f)) {
-                ToggleRow(t(R.string.important), t(R.string.keep_this_task_easy_to_spot), important) { important = it }
+                ToggleRow(t(R.string.important), t(R.string.keep_this_task_easy_to_spot), important, !saving) { important = it }
                 FineDivider()
-                ToggleRow(t(R.string.appointment), t(R.string.an_appointment_rather_than_homework), appointment) { appointment = it }
+                ToggleRow(t(R.string.appointment), t(R.string.an_appointment_rather_than_homework), appointment, !saving) { appointment = it }
             }
-            OutlinedTextField(notes, { notes = it.take(4000) }, label = { Text(t(R.string.details)) }, modifier = Modifier.fillMaxWidth(), minLines = 4, shape = MaterialTheme.shapes.medium)
-            if (task != null) TextButton(onClick = { confirm = true }) { Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(8.dp)); Text(t(R.string.delete_task), color = MaterialTheme.colorScheme.error) }
+            OutlinedTextField(notes, { notes = it.take(4000) }, label = { Text(t(R.string.details)) }, enabled = !saving, modifier = Modifier.fillMaxWidth(), minLines = 4, shape = MaterialTheme.shapes.medium)
+            if (task != null) TextButton(onClick = { confirm = true }, enabled = !saving) { Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error); Spacer(Modifier.width(8.dp)); Text(t(R.string.delete_task), color = MaterialTheme.colorScheme.error) }
             Spacer(Modifier.height(16.dp))
         }
         formError?.let { Text(shownText(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         PrimaryButton(if (saving) t(R.string.saving) else t(R.string.save_task), {
-            saving = true
+            model.formSaves[id] = FormSave()
             val base = task ?: HomeworkTask(id, title)
             fun draft(title: String, subject: String, date: String, time: String, notes: String, important: Boolean, appointment: Boolean) =
                 base.copy(title = title.trim(), subject = subject.trim(), dueDate = date.ifBlank { null }, dueTime = time.takeIf { date.isNotBlank() && it.isNotBlank() }, notes = notes, priority = if (important) "high" else "normal", kind = if (appointment) "appointment" else "homework")
             val edited = draft(title, subject, date, time, notes, important, appointment)
-            val before = if (task == null || gone) null else draft(opened[0], opened[1], opened[2], opened[3], opened[4], opened[5].toBoolean(), opened[6].toBoolean())
-            model.saveTask(edited, onDismiss, { formError = it; saving = false }, before, { formError = it; gone = true; saving = false })
+            val before = if (task == null) null else draft(opened[0], opened[1], opened[2], opened[3], opened[4], opened[5].toBoolean(), opened[6].toBoolean())
+            model.saveTask(edited, { model.formSaves[id] = FormSave(done = true) }, { model.formSaves[id] = FormSave(error = it) }, before,
+                { model.formSaves[id] = FormSave(error = it, gone = true) }, addAgain = gone)
         },
             Modifier.fillMaxWidth().padding(vertical = 16.dp), enabled = title.isNotBlank() && !saving)
     }
-    if (confirm && task != null) ConfirmDialog(t(R.string.delete_this_task), t(R.string.this_removes_it_from_your_kanti_task_list), t(R.string.delete), { confirm = false }) { model.deleteTask(task); onDismiss() }
-    if (discard) ConfirmDialog(t(R.string.discard_task_title), t(R.string.discard_task_body), t(R.string.discard), { discard = false }) { discard = false; onDismiss() }
+    if (confirm && task != null) ConfirmDialog(t(R.string.delete_this_task), t(R.string.this_removes_it_from_your_kanti_task_list), t(R.string.delete), { confirm = false }) { model.deleteTask(task); dismiss() }
+    if (discard) DiscardDialog(t(if (task == null) R.string.discard_task_title else R.string.discard_changes_title), { discard = false }) { discard = false; dismiss() }
 }
 
 @Composable
@@ -195,50 +237,67 @@ fun EventForm(model: CompanionModel, event: CalendarEvent? = null, onDismiss: ()
     var notes by rememberSaveable(id) { mutableStateOf(event?.notes.orEmpty()) }
     var calendar by rememberSaveable(id) { mutableStateOf(event?.calendarId ?: defaultCalendarId(model.calendar)) }
     val opened = rememberSaveable(id) { arrayListOf(title, start, end, allDay.toString(), startTime, endTime, location, notes, calendar) }
+    // The id a due task's event gets if its task is gone: the same one however often Save is pressed.
+    val ownId = rememberSaveable(id) { UUID.randomUUID().toString() }
     var gone by rememberSaveable(id) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
-    var formError by remember { mutableStateOf<String?>(null) }
-    var saving by remember { mutableStateOf(false) }
+    var discard by remember { mutableStateOf(false) }
+    val save = model.formSaves[id]
+    // Also while a finished save is about to close the form.
+    val saving = save != null && save.error == null
+    val formError = save?.error
+    fun dismiss() { model.formSaves.remove(id); onDismiss() }
+    LaunchedEffect(save) { if (save?.gone == true) gone = true; if (save?.done == true) dismiss() }
     val startValue = if (allDay) start else "${start}T$startTime"
     val endValue = if (allDay) end else "${end}T$endTime"
     val valid = title.isNotBlank() && endValue >= startValue
-    KantiSheet(onDismiss = onDismiss, full = true) {
-            SheetTitle(if (event == null) t(R.string.new_event) else t(R.string.edit_event), onDismiss)
+    val dirty = listOf(title, start, end, allDay.toString(), startTime, endTime, location, notes, calendar) != opened
+    var shownAgain by remember { mutableIntStateOf(0) }
+    fun requestClose() {
+        // As in [TaskForm].
+        if (!dirty && !saving) return dismiss()
+        shownAgain++
+        if (!saving) discard = true
+    }
+    KantiSheet(onDismiss = { requestClose() }, full = true, shownAgain = shownAgain) {
+            SheetTitle(if (event == null) t(R.string.new_event) else t(R.string.edit_event)) { requestClose() }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(title, { title = it.take(240) }, label = { Text(t(R.string.event_title)) }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, textStyle = MaterialTheme.typography.titleMedium)
-                ChoiceRow(model.calendar.calendars.map { it.id to it.name }, calendar, { calendar = it })
-                Group(color = LocalCompanionSemantics.current.sunken.copy(alpha = 0.55f)) { ToggleRow(t(R.string.all_day), checked = allDay) { allDay = it } }
-                DateControl(t(R.string.starts), parseDisplayDate(start)) { it?.let { day -> start = day.toString(); if (end < start) end = start } }
-                if (!allDay) TimeControl(t(R.string.starts_at), startTime) { startTime = it }
-                DateControl(t(R.string.ends), parseDisplayDate(end)) { it?.let { day -> end = day.toString() } }
-                if (!allDay) TimeControl(t(R.string.ends_at), endTime) { endTime = it }
+                OutlinedTextField(title, { title = it.take(240) }, label = { Text(t(R.string.event_title)) }, enabled = !saving, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, textStyle = MaterialTheme.typography.titleMedium)
+                ChoiceRow(model.calendar.calendars.map { it.id to it.name }, calendar, { calendar = it }, enabled = !saving)
+                Group(color = LocalCompanionSemantics.current.sunken.copy(alpha = 0.55f)) { ToggleRow(t(R.string.all_day), checked = allDay, enabled = !saving) { allDay = it } }
+                DateControl(t(R.string.starts), parseDisplayDate(start), enabled = !saving) { it?.let { day -> start = day.toString(); if (end < start) end = start } }
+                if (!allDay) TimeControl(t(R.string.starts_at), startTime, enabled = !saving) { startTime = it }
+                DateControl(t(R.string.ends), parseDisplayDate(end), enabled = !saving) { it?.let { day -> end = day.toString() } }
+                if (!allDay) TimeControl(t(R.string.ends_at), endTime, enabled = !saving) { endTime = it }
                 if (endValue < startValue) Text(t(R.string.end_must_be_after_the_start), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(location, { location = it }, label = { Text(t(R.string.location)) }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, leadingIcon = { Icon(Icons.Outlined.Place, null) })
-                OutlinedTextField(notes, { notes = it }, label = { Text(t(R.string.details)) }, modifier = Modifier.fillMaxWidth(), minLines = 3, shape = MaterialTheme.shapes.medium)
+                OutlinedTextField(location, { location = it }, label = { Text(t(R.string.location)) }, enabled = !saving, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, leadingIcon = { Icon(Icons.Outlined.Place, null) })
+                OutlinedTextField(notes, { notes = it }, label = { Text(t(R.string.details)) }, enabled = !saving, modifier = Modifier.fillMaxWidth(), minLines = 3, shape = MaterialTheme.shapes.medium)
                 if (event != null && event.recurrence != "none") Text(t(R.string.repeats_changes_apply_to_the_series, recurrenceLabel(event.recurrence)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (event != null) TextButton(onClick = { confirm = true }) { Text(t(R.string.delete_2, if (event.recurrence != "none") t(R.string.series_noun) else t(R.string.event_noun)), color = MaterialTheme.colorScheme.error) }
+                if (event != null) TextButton(onClick = { confirm = true }, enabled = !saving) { Text(t(R.string.delete_2, if (event.recurrence != "none") t(R.string.series_noun) else t(R.string.event_noun)), color = MaterialTheme.colorScheme.error) }
                 Spacer(Modifier.height(16.dp))
             }
             formError?.let { Text(shownText(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             PrimaryButton(if (saving) t(R.string.saving) else t(R.string.save_event), {
-                saving = true
+                model.formSaves[id] = FormSave()
                 val base = event ?: CalendarEvent(id, calendar, title, startValue, endValue)
                 fun draft(title: String, start: String, end: String, allDay: Boolean, startTime: String, endTime: String, location: String, notes: String, calendar: String) =
                     base.copy(title = title.trim(), calendarId = calendar, start = if (allDay) start else "${start}T$startTime", end = if (allDay) end else "${end}T$endTime", allDay = allDay, location = location, notes = notes)
                 val edited = draft(title, start, end, allDay, startTime, endTime, location, notes, calendar)
-                val before = if (event == null || gone) null else draft(opened[0], opened[1], opened[2], opened[3].toBoolean(), opened[4], opened[5], opened[6], opened[7], opened[8])
-                model.saveEvent(edited, onDismiss, { formError = it; saving = false }, before, { formError = it; gone = true; saving = false })
+                val before = if (event == null) null else draft(opened[0], opened[1], opened[2], opened[3].toBoolean(), opened[4], opened[5], opened[6], opened[7], opened[8])
+                model.saveEvent(edited, { model.formSaves[id] = FormSave(done = true) }, { model.formSaves[id] = FormSave(error = it) }, before,
+                    { model.formSaves[id] = FormSave(error = it, gone = true) }, ownId, addAgain = gone)
             },
                 Modifier.fillMaxWidth().padding(vertical = 16.dp), enabled = valid && !saving)
     }
-    if (confirm && event != null) ConfirmDialog(t(R.string.delete_3, if (event.recurrence != "none") t(R.string.this_series) else t(R.string.this_event)), t(R.string.this_removes_it_from_your_kanti_calendar), t(R.string.delete), { confirm = false }) { model.deleteEvent(event); onDismiss() }
+    if (confirm && event != null) ConfirmDialog(t(R.string.delete_3, if (event.recurrence != "none") t(R.string.this_series) else t(R.string.this_event)), t(R.string.this_removes_it_from_your_kanti_calendar), t(R.string.delete), { confirm = false }) { model.deleteEvent(event); dismiss() }
+    if (discard) DiscardDialog(t(if (event == null) R.string.discard_event_title else R.string.discard_changes_title), { discard = false }) { discard = false; dismiss() }
 }
 
 /** A tappable value that looks like a form field: date and time pickers. */
 @Composable
-fun FieldButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Row(modifier.heightIn(min = 56.dp).clip(MaterialTheme.shapes.medium).border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
-        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+fun FieldButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(modifier.heightIn(min = 56.dp).alpha(if (enabled) 1f else 0.5f).clip(MaterialTheme.shapes.medium).border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
+        .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
