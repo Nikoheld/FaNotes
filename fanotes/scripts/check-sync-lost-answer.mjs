@@ -9,13 +9,13 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { tempFolder } from './lib/temp-folder.cjs'
 import { listenLocal } from './lib/local-http.mjs'
 
 // Four processes side by side, each with a server and accounts of its own.
@@ -37,7 +37,7 @@ globalThis.window = Object.assign(Object.create(null), {
   location: { origin: 'http://127.0.0.1' },
 })
 const child = process.argv[2] === '--child' ? JSON.parse(process.argv[3]) : null
-const base = child?.base ?? mkdtempSync(join(tmpdir(), 'fanotes-lost-answer-'))
+const base = child?.base ?? tempFolder('fanotes-lost-answer-')
 let origin = child?.origin ?? ''
 /** Called with the request once the server has written an upload, before the answer goes out. True: no answer. */
 let onUploaded = null

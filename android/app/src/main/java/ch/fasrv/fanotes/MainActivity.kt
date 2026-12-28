@@ -199,8 +199,7 @@ class MainActivity : WatchedActivity() {
     internal val pageKeys = PageKeys(this)
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        pageKeys.beforeKey(event)
-        return super.dispatchKeyEvent(event)
+        return pageKeys.beforeKey(event) || super.dispatchKeyEvent(event)
     }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -1053,11 +1052,15 @@ fun FaNotesScreen(
         }
         activity?.pageKeys?.let { keys ->
             keys.shown = { shownPath to split }
-            keys.pageInFront = {
+            keys.opening = model::anotherNoteOpens
+            keys.asked = { model.notesAsked }
+            keys.opened = { model.shownPage }
+            keys.nothingOver = {
                 val open = currentEscapeLayer().copy(selection = false, selectedLink = false, sheet = false, pen = false, focus = false)
-                open == ch.fasrv.fanotes.desk.EscapeLayer() && (wide || !showList) && !tabsOpen && !statusOpen && !trashOpen &&
+                open == ch.fasrv.fanotes.desk.EscapeLayer() && !tabsOpen && !statusOpen && !trashOpen &&
                     movingMany == null && !model.aiAreaSelecting.value
             }
+            keys.pageInFront = { (wide || !showList) && keys.nothingOver() }
         }
     }
     val chromeBackground = ch.fasrv.fanotes.desk.workspaceBackground(desk["background"])
@@ -3265,9 +3268,11 @@ internal fun SplitPane(
     val title = path?.let { ch.fasrv.fanotes.vault.titleOf(it) }.orEmpty()
     val editable by model.splitEditable.collectAsStateWithLifecycle()
     val unloaded = model.splitUnloaded.collectAsStateWithLifecycle().value?.takeIf { it.path == path }
-    var typing by remember(path, editable) { mutableStateOf(false) }
-    val splitHistory = remember(path) { ch.fasrv.fanotes.desk.EditorHistory() }
-    var splitEditor by remember(path) { mutableStateOf<SplitEditorView?>(null) }
+    // Not by its path: the note stays the same when it is renamed or moved while somebody writes in it.
+    val turn = model.splitTurn
+    var typing by remember(turn, editable) { mutableStateOf(false) }
+    val splitHistory = remember(turn) { ch.fasrv.fanotes.desk.EditorHistory() }
+    var splitEditor by remember(turn) { mutableStateOf<SplitEditorView?>(null) }
     val splitImages by model.splitPaperImages.collectAsStateWithLifecycle()
     val splitBackdrop by model.splitBackdrop.collectAsStateWithLifecycle()
     val inkToken by model.splitCanvasToken.collectAsStateWithLifecycle()
@@ -3391,8 +3396,8 @@ internal fun SplitPane(
                         null,
                     )
                 }
-                if (view.tag != path) {
-                    view.tag = path
+                if (view.tag != model.splitTurn) {
+                    view.tag = model.splitTurn
                     val entry = path?.let { model.recallPaperCamera(it) }
                     // Another note starts at its own place, not where the last one was moved to. The start is no place to remember.
                     val remember = view.onCamera
@@ -4010,6 +4015,7 @@ private fun PageSurface(
             val noteFields = freshest(noteFields, model.noteTextFields.value)
             val links = freshest(links, model.noteLinks.value)
             val boxes = freshest(boxes, model.worksheetBoxes.value)
+            page.shows = shown
             page.attachSession(model.session)
             page.ink.onChanged = { model.noteChanged() }
             model.noteInsert.textHeight = page.ink::textHeightPx
@@ -4267,6 +4273,8 @@ private fun PageSurface(
             page.onStyle = { model.style.value = it }
             page.onToolMemory = { model.updateDesk("tool-memory", it) }
             page.toolMemoryRaw = model.effectiveDesk()["tool-memory"]
+            page.onBrushWidths = { model.updateDesk("brush-widths", it) }
+            page.brushWidthsRaw = model.effectiveDesk()["brush-widths"]
             page.toolbarPosition = ch.fasrv.fanotes.desk.toolbarPosition(toolbarPositionRaw)
             page.toolbarFloatRaw = toolbarFloatRaw
             page.chromeHidden = focusOn
