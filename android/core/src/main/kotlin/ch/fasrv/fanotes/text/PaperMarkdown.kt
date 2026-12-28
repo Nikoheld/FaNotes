@@ -207,7 +207,7 @@ fun paperImageSource(text: String): String = text.substringAfter('\u001f')
 
 /** Whole-line pictures in a note, in order, without repeats. Inline images stay in their paragraph. */
 fun paperImageSources(markdown: String): List<String> =
-    paperLines(markdown)
+    if ("![" !in markdown) emptyList() else paperLines(markdown)
         .asSequence()
         .filter { it.kind == PaperKind.IMAGE }
         .map { paperImageSource(it.text) }
