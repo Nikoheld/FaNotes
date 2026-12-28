@@ -168,7 +168,7 @@ type LocalBase = { id: string; revision: number; sha256: string; size: number; m
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** The `pendingDeletes` that the user's own rename, move or trash set (see `markGone`). */ gone?: string[]; /** What a rename, move or trash that is running takes away (see `beginLeaving`). Still here at the next start: the app ended in the middle of it. */ leaving?: string[]; /** Names whose note the user took away here, with the revision of the delete on the server: a new note there is another one, however short. */ freed?: Record<string, number>; /** Paths where another note took the name of one that is gone, until it was uploaded (see `noteReplaced`). */ replaced?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** The `pendingDeletes` that the user's own rename, move or trash set (see `markGone`). */ gone?: string[]; /** What a rename, move or trash that is running takes away (see `beginLeaving`). Still here at the next start: the app ended in the middle of it. */ leaving?: string[]; /** Names whose note the user took away here, with the revision of the delete on the server: a new note there is another one, however short. */ freed?: Record<string, number>; /** Paths where another note took the name of one that is gone, until it was uploaded (see `noteReplaced`). */ replaced?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Names the records of uploads whose answer is unknown (see `sentSlot`). Missing: nothing was sent. Older versions ignore the field and drop it. */ sentKey?: string; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -192,6 +192,11 @@ const MIN_CHUNK_BYTES = 1024 * 1024
 const CHUNK_RETRIES = 3
 const CHUNK_RETRY_DELAY_MS = 250
 
+/**
+ * An upload on its way: the server may have it although its answer never came. It is no part of the sync state's `files`, which
+ * change only once the server's version is known. `record`: what `files` says once it is.
+ */
+type SentUpload = { /** SHA-256 of the encrypted bytes, as the server names a version. No two uploads share one. */ blob: string; /** The revision it was built on. */ from: number; record: Omit<LocalBase, 'revision'> }
 type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true; /** Both sides' edits were merged into the file here; the merge still has to be uploaded. */ merged?: true }
 type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expiresAt: string; email: string; vaultSecret: string; username?: string | null; credential?: SyncCredential }
 /** Device keys stand in for the password of accounts without one. They live in a separate keychain-protected file that survives sign-out. */
@@ -309,6 +314,8 @@ export const FANOTE_VIEW_MAX_AGE_MS = 60_000
 
 /** How often the same bytes from the same base are sent after the server refused them (409) without anything settling it. */
 const MAX_UPLOAD_REFUSALS = 2
+/** Uploads of one file whose answers were lost, one after the other, that are still recognised. */
+const MAX_SENT_UPLOADS = 8
 /** How many names the user freed are remembered (`freed` in the sync state), the latest ones. */
 const MAX_FREED_NAMES = 500
 /** How many dates one note is known by at most (converted again and again). */
@@ -537,6 +544,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       ...(typeof parsed.foreignVault === 'string' ? { foreignVault: parsed.foreignVault.slice(0, 200) } : {}),
       ...(typeof parsed.foreignVault === 'string' && typeof parsed.foreignAccountId === 'string' ? { foreignAccountId: parsed.foreignAccountId.slice(0, 64) } : {}),
       ...parsePendingUploads(parsed.uploads),
+      ...(typeof parsed.sentKey === 'string' && parsed.sentKey ? { sentKey: parsed.sentKey.slice(0, 64) } : {}),
       ...synced,
     }
   } catch {
@@ -1211,6 +1219,103 @@ export class SyncEngine {
     return encryptBytes(this.keys, fileId, plain)
   }
 
+  /** Uploads of this session that the saved state does not know yet, by file id, each with its slot and the state it belongs to. */
+  private readonly sentOpen = new Map<string, { slot: string; from: number; state: PersistedState }>()
+  private sentChain: Promise<unknown> = Promise.resolve()
+
+  /** One slot per file, named after this sync state: another account or vault, or a state started again, never meets it. */
+  private sentSlot(state: PersistedState, id: string) {
+    return sha256Hex(new TextEncoder().encode(`fanotes-sync-sent\n${state.accountId}\n${this.vaultId ?? ''}\n${state.sentKey ?? ''}\n${id}`))
+  }
+
+  private async readSent(slot: string, id: string): Promise<SentUpload[]> {
+    const raw = await this.host!.readState(slot)
+    if (!raw) return []
+    try {
+      const parsed = JSON.parse(raw) as { v?: unknown; kind?: unknown; id?: unknown; uploads?: unknown }
+      if (parsed.v !== 1 || parsed.kind !== 'sent' || parsed.id !== id || !Array.isArray(parsed.uploads)) return []
+      return (parsed.uploads as SentUpload[]).filter((item) => typeof item?.blob === 'string' && typeof item.from === 'number' && item.record?.id === id && typeof item.record.sha256 === 'string' && typeof item.record.size === 'number')
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * Written down before the file is sent: an app that is killed, or a connection that breaks, between the server's write and
+   * the saved state must know its own version again. Best effort: without it both versions are kept, as for a clash.
+   */
+  private async rememberSent(upload: SentUpload) {
+    const { state, host } = this
+    if (!state || !host) return
+    const { id } = upload.record
+    if (!state.sentKey) {
+      state.sentKey = crypto.randomUUID()
+      await this.persistState().catch((error) => this.reportStateFailure(error))
+    }
+    const slot = await this.sentSlot(state, id)
+    this.sentOpen.set(id, { slot, from: upload.from, state })
+    const write = this.sentChain.then(async () => {
+      const earlier = (await this.readSent(slot, id)).filter((item) => item.from === upload.from && item.blob !== upload.blob)
+      await host.writeState(slot, JSON.stringify({ v: 1, kind: 'sent', id, uploads: [...earlier, upload].slice(-MAX_SENT_UPLOADS) }))
+    })
+    this.sentChain = write.catch(() => undefined)
+    await this.sentChain
+  }
+
+  /** The upload of this computer that the server's version `entry` is, byte for byte. A failed look throws: it decides nothing. */
+  private async sentAs(entry: SyncRemoteEntry, plainSha256: string): Promise<SentUpload | null> {
+    const { state } = this
+    if (!state?.sentKey || !this.host || !entry.sha256) return null
+    const slot = await this.sentSlot(state, entry.id)
+    await this.sentChain
+    const uploads = await this.readSent(slot, entry.id)
+    if (!uploads.length) return null
+    // Settled with this version, whoever wrote it (see `settledSent`).
+    if (this.sentOpen.get(entry.id)?.state !== state) this.sentOpen.set(entry.id, { slot, from: uploads.at(-1)!.from, state })
+    return uploads.find((item) => item.blob === entry.sha256 && item.record.sha256 === plainSha256) ?? null
+  }
+
+  /** The uploads whose file has another version in `state` than the one they were built on. Once it is saved nobody needs them. */
+  private settledSent(state: PersistedState) {
+    if (!this.sentOpen.size) return []
+    const revisions = new Map(Object.values(state.files).map((base) => [base.id, base.revision]))
+    return [...this.sentOpen].filter(([id, open]) => open.state === state && (revisions.get(id) ?? 0) !== open.from)
+  }
+
+  private forgetSent(settled: ReturnType<SyncEngine['settledSent']>) {
+    const { host } = this
+    if (!host) return
+    for (const [id, open] of settled) this.sentChain = this.sentChain.then(async () => {
+      // Sent again meanwhile, from the version that is known now.
+      if (this.sentOpen.get(id) !== open) return
+      this.sentOpen.delete(id)
+      await host.writeState(open.slot, null)
+    }).catch(() => undefined)
+  }
+
+  /**
+   * The server's version of `path` is this computer's own upload whose answer was lost, and the file here is not that version any
+   * more: changed, renamed or trashed since. From here on it is the common version, and what happened since is an edit of it.
+   */
+  private async adoptSent(path: string, entry: SyncRemoteEntry, sent: SentUpload) {
+    if (this.mergeBasesOn(path) && Number(entry.size) <= MAX_MERGE_BASE_BYTES) {
+      // For a merge with another device's later version. Its text is not here any more.
+      try {
+        const download = await this.api.download(this.session!, entry.id)
+        if (!('deleted' in download) && download.sha256 === entry.sha256 && await sha256Hex(download.blob) === entry.sha256) {
+          const plain = await decryptBytes(this.keys!, entry.id, download.blob)
+          this.rememberStoryBase(path, entry.revision, plain)
+          this.keepBase(path, entry.id, entry.revision, sent.record.sha256, { blob: download.blob, archive: plain })
+        }
+      } catch (error) {
+        if (cycleWide(error)) throw error
+      }
+    }
+    // No time: the push compares the file with it.
+    this.state!.files[path] = { ...sent.record, revision: entry.revision, mtimeMs: 0 }
+    this.uploadRefusals.delete(path)
+  }
+
   /** Forgets a chunked upload and asks the server to drop it. A failed DELETE is harmless: the server expires it. */
   private async dropPendingUpload(path: string, abort = true) {
     const pending = this.state?.uploads?.[path]
@@ -1634,12 +1739,14 @@ export class SyncEngine {
     const unchanged = last !== null && !editedDue && last.state === state && last.vaultId === vaultId && last.body === body && Date.now() - last.at < LAST_SYNC_WRITE_MS
     if (!unchanged) {
       const json = JSON.stringify(state)
+      const settled = this.settledSent(state)
       const write = this.persistChain.catch(() => undefined).then(() => host.writeState(vaultId, json))
       this.persistChain = write
       await write
       // Only a state that reached the disk counts as written.
       this.persisted = { state, vaultId, body, edited, at: Date.now() }
       this.stateFailureLogged = false
+      this.forgetSent(settled)
     }
     this.publishCounts()
   }
@@ -2141,6 +2248,8 @@ export class SyncEngine {
     }
     // The merge bases of this session are named from its account and vault, so their slots are worked out first.
     const baseSlots = this.sessionBaseSlots()
+    const sentSlots = [...this.sentOpen.values()].map((open) => open.slot)
+    this.sentOpen.clear()
     // An account that never took these notes over (the hold above was not lifted) leaves them with their owner.
     const former = this.state?.foreignVault !== undefined && this.state.foreignAccountId
       ? { accountId: this.state.foreignAccountId, label: this.state.foreignVault }
@@ -2177,7 +2286,8 @@ export class SyncEngine {
         await this.persistChain.catch(() => undefined)
         await this.host.writeState(this.vaultId, JSON.stringify({ ...kept, signedOutFrom: former }))
       } else {
-        await this.removeBaseSlots(await baseSlots)
+        await this.sentChain
+        await this.removeBaseSlots([...await baseSlots, ...sentSlots])
         // The state goes; what stays is which account these notes synced with, so the next sign-in with another account
         // does not upload them there without asking.
         if (this.host && this.vaultId && former) {
@@ -3215,7 +3325,9 @@ export class SyncEngine {
       // Unchanged here, apart from what never counts as an edit (page statistics, a new timestamp): the delete applies.
       // Not to another note that took the name, even one that still is the same template.
       if (this.state.gone) await this.noteReplacedNow(knownPath)
-      if (local.kind !== 'unreadable' && !this.isReplaced(knownPath) && !isAnotherNote(noteDate(knownPath, local.bytes) ?? null, await this.datesOf(knownPath, local)) && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
+      // Nor to one the user took away and brought back (out of the trash, renamed back): the delete is then this computer's own,
+      // whose answer was lost, and what came after it counts.
+      if (local.kind !== 'unreadable' && !this.isPendingDelete(knownPath) && !this.isReplaced(knownPath) && !isAnotherNote(noteDate(knownPath, local.bytes) ?? null, await this.datesOf(knownPath, local)) && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
         // A save that landed since the snapshot is not removed: the host refuses (SyncStale), the delete waits.
         await this.removeGuarded(knownPath, local.bytes)
         delete this.state.files[knownPath]
@@ -3274,6 +3386,15 @@ export class SyncEngine {
     const base = this.state.files[path]
     // We already hold this or a newer revision (our own upload, or a re-fetch after a held cursor).
     if (base && base.id === entry.id && entry.revision <= base.revision) return { result: 'noop', path }
+    const sent = await this.sentAs(entry, meta.sha256)
+    if (sent) {
+      const here = await this.localSnapshot(path)
+      if (!here || (here.sha256 !== meta.sha256 && here.rawSha256 !== meta.sha256)) {
+        await this.adoptSent(path, entry, sent)
+        idIndex.set(entry.id, path)
+        return { result: 'noop', path, merged: true }
+      }
+    }
     if (this.pathBusy(path)) return { result: 'deferred', path }
     // On a drive that is not connected: written beside it, the file would hide the real one, and that older copy
     // would be uploaded over this version once the drive is back. The change waits until the folder is reachable.
@@ -4283,6 +4404,17 @@ export class SyncEngine {
     let freed = false
     const blob = await this.encryptForUpload(entry.path, id, baseRevision, sent.bytes, sent.sha256)
     const blobSha256 = await sha256Hex(blob)
+    const synced: Omit<LocalBase, 'revision'> = {
+      id,
+      sha256: sent.sha256,
+      size: entry.size,
+      mtimeMs: entry.mtimeMs,
+      contentSha256: identity,
+      ...(kind === 'blank' ? { blank: true } : {}),
+      ...fanoteFacts(entry.path, raw),
+      ...noteDates(entry.path, raw, noteDate(entry.path, sent.bytes), another || replaced ? [] : dates),
+    }
+    await this.rememberSent({ blob: blobSha256, from: base?.revision ?? 0, record: synced })
     // A 409 is resolved here from the entry the server sends back. Waiting for
     // the next pull is not enough: that entry can be older than the pull cursor
     // (a tombstone from weeks ago, a change that was skipped), and then the same
@@ -4298,17 +4430,7 @@ export class SyncEngine {
         this.uploadRefusals.delete(entry.path)
         this.rememberStoryBase(entry.path, revision, sent.bytes)
         this.keepBase(entry.path, id, revision, sent.sha256, { blob, archive: sent.bytes })
-        this.state.files[entry.path] = {
-          id,
-          revision,
-          sha256: sent.sha256,
-          size: entry.size,
-          mtimeMs: entry.mtimeMs,
-          contentSha256: identity,
-          ...(kind === 'blank' ? { blank: true } : {}),
-          ...fanoteFacts(entry.path, raw),
-          ...noteDates(entry.path, raw, noteDate(entry.path, sent.bytes), another || replaced ? [] : dates),
-        }
+        this.state.files[entry.path] = { ...synced, revision }
         return 'uploaded'
       } catch (error) {
         if (error instanceof UploadSuperseded) {
@@ -5462,10 +5584,9 @@ export class SyncEngine {
     const id = base?.id ?? await fileIdFor(this.keys, path)
     const meta = await encryptMeta(this.keys, id, { path, mtimeMs, size: bytes.byteLength, sha256 })
     const blob = await this.encryptForUpload(path, id, base?.revision ?? 0, bytes, sha256)
-    const revision = await this.sendBlob(path, id, base?.revision ?? 0, meta, await sha256Hex(blob), blob, { blank: kind === 'blank', clear: true }, sha256)
-    this.state.files[path] = {
+    const blobSha256 = await sha256Hex(blob)
+    const synced: Omit<LocalBase, 'revision'> = {
       id,
-      revision,
       sha256,
       size: raw.byteLength,
       mtimeMs,
@@ -5473,6 +5594,9 @@ export class SyncEngine {
       ...(kind === 'blank' ? { blank: true } : {}),
       ...noteDates(path, raw),
     }
+    await this.rememberSent({ blob: blobSha256, from: base?.revision ?? 0, record: synced })
+    const revision = await this.sendBlob(path, id, base?.revision ?? 0, meta, blobSha256, blob, { blank: kind === 'blank', clear: true }, sha256)
+    this.state.files[path] = { ...synced, revision }
   }
 
   /** True when the file is missing here, or the server holds exactly this content as its tracked revision. */

@@ -91,7 +91,12 @@ export const createFolderHost = ({ config, guard, io, tracker, trash, ignore, re
    * as there but busy: never gone, never replaced, never converted. Throws when it is the share after all.
    */
   const spare = async (relative, error) => {
-    await confirmShare(relative, error)
+    try { await confirmShare(relative, error) } catch (worse) {
+      // So many that it looks like the share: this round ends, but these files get their pause as well. Otherwise all of them are
+      // read again at once in every round, and each round ends before anything else has left.
+      if (isFileFault(error)) readiness.unreadable(relative, tracker.entry(relative))
+      throw worse
+    }
     readiness.unreadable(relative, tracker.entry(relative))
     withheld.set(relative, 'not-ready')
   }

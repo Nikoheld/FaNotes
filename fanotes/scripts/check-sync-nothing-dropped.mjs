@@ -103,7 +103,7 @@ const makeDevice = (name, { secrets, account } = {}) => {
   const files = new Map()
   let clock = 1_700_000_000_000 + id
   const store = { state: new Map(), secrets: new Map(account ? [['account', account]] : []) }
-  const device = { name, files, store, requests: [], messages: [], notices: [], saved: [], offline: [], intercept: null }
+  const device = { name, files, store, requests: [], messages: [], notices: [], saved: [], records: [], offline: [], intercept: null }
   const host = {
     ...(secrets ? { secretsProtected: true } : {}),
     async vaultId() { return `vault-${id}` },
@@ -114,7 +114,12 @@ const makeDevice = (name, { secrets, account } = {}) => {
     async write(path, bytes, mtimeMs) { clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
     async remove(path) { files.delete(path) },
     async readState(vault) { return store.state.get(vault) ?? null },
-    async writeState(vault, json) { if (json === null) store.state.delete(vault); else { store.state.set(vault, json); if (!json.includes('"kind":"merge-base"')) device.saved.push(json) } },
+    async writeState(vault, json) {
+      // The small record of an upload on its way (`rememberSent`) is no state: counted on its own, with its removal.
+      if (json?.includes('"kind":"sent"') || store.state.get(vault)?.includes('"kind":"sent"')) device.records.push(json)
+      else if (json && !json.includes('"kind":"merge-base"')) device.saved.push(json)
+      if (json === null) store.state.delete(vault); else { store.state.set(vault, json) }
+    },
     async readSecrets(slot = 'account') { return secrets ? secrets.host.readSecrets(slot === 'account' ? undefined : slot) : store.secrets.get(slot) ?? null },
     async writeSecrets(json, slot = 'account') { if (secrets) return secrets.host.writeSecrets(json, slot === 'account' ? undefined : slot); if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json); return undefined },
   }
@@ -390,6 +395,8 @@ try {
     one.automatic = true
     await one.sync()
     await one.sync()
+    await one.engine.sentChain
+    one.records.length = 0
     for (let save = 1; save <= 4; save += 1) {
       one.saved.length = 0
       one.put('Lang.md', `${longNote('Lang')}Satz ${save}\n`)
@@ -398,12 +405,20 @@ try {
       await one.sync()
       assert.equal(one.saved.length, 1, `save ${save}: ${one.saved.length} writes`)
       assert.equal(JSON.parse(one.saved[0]).trimmed, undefined, 'the mark ended with the upload')
+      // Beside it one small record per upload, written before it and removed after the state knows the answer.
+      await one.engine.sentChain
+      const [record, removed, ...more] = one.records.splice(0)
+      assert.ok(record && removed === null && !more.length, `save ${save}: one record and its removal, not ${2 + more.length} writes`)
+      assert.equal(JSON.parse(record).uploads.length, 1)
+      assert.ok(record.length < 1024, `the record has ${record.length} bytes`)
+      if (process.env.VERBOSE) console.log(`      save ${save}: state ${one.saved[0].length} bytes, record ${record.length} bytes`)
     }
     // The upload can be faster than the mark: the next cycle finds the note as the server has it, and the mark ends.
     one.engine.markEdited('Lang.md')
     one.saved.length = 0
     await one.sync()
     assert.equal(one.saved.length, 0, `${one.saved.length} writes`)
+    assert.equal(one.records.length, 0, 'nothing was sent, so no record')
     one.put('Lang.md', '# La')
     await one.sync()
     assert.equal(one.copies().length, 1, 'a short file nobody typed is stopped again')
