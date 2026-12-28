@@ -41,6 +41,7 @@ on:
       - 'fanotes/scripts/check-two-apps-tasks-electron.mjs'
       - 'fanotes/scripts/check-school-pages-electron.mjs'
       - 'fanotes/scripts/check-calendar-any-week-electron.mjs'
+      - 'fanotes/scripts/check-school-qol-electron.mjs'
       - 'fanotes/scripts/check-typed-text-kept-electron.mjs'
       - 'fanotes/scripts/check-list-arrival-electron.mjs'
       - 'fanotes/scripts/check-late-note-writes-electron.mjs'

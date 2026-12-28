@@ -213,6 +213,19 @@ try {
   const sceneNode = () => { const found = []; const walk = (nodes) => { for (const node of nodes) { if (node.kind === 'scene') found.push(node); walk(node.children ?? []) } }; walk(JSON.parse(fs.readFileSync(path.join(folderPath, inFields, 'story.json'), 'utf8')).binder); return found[0] }
   compare('and all of it is in the file when the story is left right after the last key', JSON.stringify([sceneNode().title, sceneNode().synopsis]), JSON.stringify(['Abreise', numbers(300) + numbers(300, 500)]))
 
+  // ── Search and replace right behind the typing ────────────────────────
+  const searched = await newStory()
+  await burst([...'Hund und Hund ', ...numbers(200), 'Enter', ...'der Hund', 'Home', 'Control+f', ...'Hund'])
+  const field = page.locator('.wm-find input').first()
+  compare('typed on into the search: every letter is in its field', await field.inputValue(), 'Hund')
+  await burst(['Control+h'])
+  await page.locator('.wm-find input[placeholder="Ersetzen durch"]').fill('Kater')
+  await page.locator('.wm-find button', { hasText: /^Ersetzen$/u }).click()
+  const replaced = JSON.stringify([[`Hund und Hund ${numbers(200)}`, 'der Kater']])
+  compare('"Ersetzen" changes the one at the cursor', await saved(searched, replaced), replaced)
+  await page.keyboard.press('Escape')
+  await leave()
+
   const sheets = await newStory()
   await page.locator('.wm-toolbar button[title="Seite, Formate und Notizen"]').click()
   const manifestOf = () => JSON.parse(fs.readFileSync(path.join(folderPath, sheets, 'story.json'), 'utf8'))

@@ -9,7 +9,7 @@ import * as commands from '../editor/commands'
 import { flushStoryFields } from './StoryField'
 import { WritingController, type EditKind } from '../editor/controller'
 import { ViewFeed } from '../editor/viewFeed'
-import { blockAt, blockLength, caret, clampPos, isCollapsed, makeDoc, ordered, updateBinder, withScene, type Doc, type Pos } from '../editor/doc'
+import { blockAt, blockLength, caret, clampPos, comparePos, isCollapsed, makeDoc, ordered, updateBinder, withScene, type Doc, type Pos } from '../editor/doc'
 import { CanvasMeasurer, loadHyphenator, loadWritingFonts, type Hyphenator } from '../layout/measure'
 import { hyphenationLanguages, LayoutCache, layoutManuscript, type ManuscriptLayout } from '../layout/paginate'
 import { LANGUAGE_TYPOGRAPHY } from '../model/defaults'
@@ -62,7 +62,7 @@ type Props = {
   onSaved?: (paths: string[]) => void
 }
 
-type FindState = { open: boolean; replace: boolean; query: string; replacement: string; caseSensitive: boolean; wholeWord: boolean; regex: boolean; current: number }
+type FindState = { open: boolean; replace: boolean; query: string; replacement: string; caseSensitive: boolean; wholeWord: boolean; regex: boolean }
 
 const NO_HIGHLIGHTS: Highlight[] = []
 /** How long the first layout of a story waits for its hyphenation patterns; past that it is laid out without and once more when they arrive. */
@@ -129,7 +129,9 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   assistant.settings = assistSettings
   /** The small in-app dialog for footnote and comment text (window.prompt does not exist in Electron). */
   const [noteDialog, setNoteDialog] = useState<{ kind: 'footnote' | 'comment'; text: string; selection: commands.EditorState['selection'] } | null>(null)
-  const [find, setFind] = useState<FindState>({ open: false, replace: false, query: '', replacement: '', caseSensitive: false, wholeWord: false, regex: false, current: 0 })
+  const findInput = useRef<HTMLInputElement>(null)
+  const [findAsked, setFindAsked] = useState(0)
+  const [find, setFind] = useState<FindState>({ open: false, replace: false, query: '', replacement: '', caseSensitive: false, wholeWord: false, regex: false })
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved')
   const [caretOn, setCaretOn] = useState(true)
   const [focused, setFocused] = useState(false)
@@ -639,6 +641,17 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     controller.select(extend ? { anchor: current.anchor, head, ...(result.upstream ? { upstream: true as const } : {}) } : caret(head, Boolean(result.upstream)))
   }
 
+  /** Ctrl+F / Ctrl+H in the text: takes what is marked in one paragraph, and leads back into a search that is open already. */
+  const openFind = (replace: boolean) => {
+    const marked = controller && !isCollapsed(controller.state.selection) ? commands.selectedText(controller.state) : ''
+    const query = marked.trim() && marked.length <= 200 && !marked.includes('\n') ? marked : null
+    setFind((value) => ({ ...value, open: true, replace, ...(query && query !== value.query ? { query, regex: false } : {}) }))
+    setFindAsked((value) => value + 1)
+  }
+  // With the drawing of the bar, before the next key: a frame later it would select, and so lose, what is typed quickly.
+  useLayoutEffect(() => { if (findAsked) { findInput.current?.focus(); findInput.current?.select() } }, [findAsked])
+  const closeFind = () => { setFind((value) => ({ ...value, open: false })); refocus() }
+
   // ── Keyboard ───────────────────────────────────────────────────────────
   const typing = <R,>(work: () => R) => (feed ? feed.typing(work) : work())
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -675,8 +688,8 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
         if (lower === 'n' && event.shiftKey) return run(commands.setParagraphStyle(st, 'body'), 'format'), true
         if (lower === 'a') return run(commands.selectAll(st)), true
         if (lower === 'g' && !event.shiftKey) return setQuickOpen(true), true
-        if (lower === 'f') return setFind((value) => ({ ...value, open: true, replace: false })), true
-        if (lower === 'h') return setFind((value) => ({ ...value, open: true, replace: true })), true
+        if (lower === 'f') return openFind(false), true
+        if (lower === 'h') return openFind(true), true
         if (lower === 's') return void save(), true
         if (key === 'Enter' && event.shiftKey) return run(commands.splitScene(st, { titles: titles() }), 'structure'), true
         if (key === 'Enter') return run(commands.insertPageBreak(st), 'structure'), true
@@ -897,7 +910,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   }
 
   // ── Find & replace ─────────────────────────────────────────────────────
-  const matches = useMemo<Highlight[]>(() => {
+  const matchesIn = useCallback((doc: Doc | null): Highlight[] => {
     if (!doc || !find.open || !find.query) return NO_HIGHLIGHTS
     let pattern: RegExp
     try {
@@ -917,19 +930,35 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
       }
     }
     return out
-  }, [doc, find.open, find.query, find.regex, find.wholeWord, find.caseSensitive])
-  const currentMatch = matches.length ? Math.min(find.current, matches.length - 1) : -1
+  }, [find.open, find.query, find.regex, find.wholeWord, find.caseSensitive])
+  const matches = useMemo(() => matchesIn(doc), [matchesIn, doc])
+  /** The current match is the one at or after the caret from the start, and wraps round behind the last one: what is highlighted is what "Ersetzen" changes. */
+  const currentIn = (list: Highlight[], st: commands.EditorState | null) => {
+    if (!list.length || !st) return -1
+    const { from } = ordered(st.doc, st.selection)
+    return Math.max(0, list.findIndex((match) => comparePos(st.doc, { block: match.block, offset: match.from }, from) >= 0))
+  }
+  const currentMatch = useMemo(() => currentIn(matches, state), [matches, state])
   const highlights = useMemo(() => matches.map((match, index) => (index === currentMatch ? { ...match, current: true } : match)), [matches, currentMatch])
-  const goToMatch = (index: number) => {
-    if (!controller || !matches.length) return
-    const wrapped = (index + matches.length) % matches.length
-    const match = matches[wrapped]
-    setFind((value) => ({ ...value, current: wrapped }))
-    controller.select({ anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } })
+  /** The matches of the newest text, which the window may not show yet: stepping and replacing work on these. */
+  const newestMatches = () => {
+    const st = controller?.state ?? null
+    const list = st && st.doc !== doc ? matchesIn(st.doc) : matches
+    return { list, current: currentIn(list, st) }
+  }
+  const selectMatch = (match: Highlight) => controller?.select({ anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } })
+  /** Forwards: to the current match, and once it is selected to the next one. Backwards: to the one before. */
+  const stepMatch = (direction: 1 | -1) => {
+    const { list, current } = newestMatches()
+    if (!controller || !list.length) return
+    const { from, to } = ordered(controller.state.doc, controller.state.selection)
+    const match = list[current]
+    const selected = from.block === match.block && to.block === match.block && from.offset === match.from && to.offset === match.to
+    selectMatch(list[(direction > 0 && !selected ? current : current + direction + list.length) % list.length])
   }
   const replacementFor = (match: Highlight) => {
-    if (!find.regex || !doc) return find.replacement
-    const block = blockAt(doc, match.block)
+    if (!find.regex || !controller) return find.replacement
+    const block = blockAt(controller.state.doc, match.block)
     const text = block ? runsText(block.runs).slice(match.from, match.to) : ''
     try {
       return text.replace(new RegExp(find.query, `u${find.caseSensitive ? '' : 'i'}`), find.replacement)
@@ -938,16 +967,22 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     }
   }
   const replaceOne = () => {
-    if (!controller || currentMatch < 0) return
-    const match = matches[currentMatch]
+    const { list, current } = newestMatches()
+    if (!controller || current < 0) return
+    const match = list[current]
+    // Nothing is changed unseen: a match on another page is shown first, the next click replaces it.
+    const shown = scroller.current?.querySelector('.wm-highlight.is-current')?.getBoundingClientRect()
+    const view = scroller.current?.getBoundingClientRect()
+    if (controller.state !== state || !shown || !view || shown.bottom <= view.top || shown.top >= view.bottom) { selectMatch(match); return }
     const st = { ...controller.state, selection: { anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } } }
     run(commands.insertText(st, replacementFor(match)) ?? commands.deleteSelection(st), 'paste')
   }
   const replaceAll = async () => {
-    if (!controller || !matches.length) return
+    const { list } = newestMatches()
+    if (!controller || !list.length) return
     // A version of every touched scene first, so a wrong pattern is one restore away. No backup, no replacing.
     const before = controller.state.doc
-    const touched = new Set(matches.map((match) => blockAt(controller.state.doc, match.block)?.sceneId).filter((id): id is string => Boolean(id)))
+    const touched = new Set(list.map((match) => blockAt(controller.state.doc, match.block)?.sceneId).filter((id): id is string => Boolean(id)))
     const jobs: Array<() => Promise<unknown>> = []
     for (const sceneId of touched) {
       const scene = controller.state.doc.scenes.get(sceneId)
@@ -964,13 +999,13 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     }
     let st = controller.state
     // From the end, so earlier offsets stay valid.
-    for (const match of [...matches].reverse()) {
+    for (const match of [...list].reverse()) {
       const selected = { ...st, selection: { anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } } }
       const replacement = replacementFor(match)
       st = (replacement ? commands.insertText(selected, replacement) : commands.deleteSelection(selected)) ?? st
     }
     run(st, 'paste')
-    setNotice(L(`${matches.length} Stellen ersetzt.`, `Replaced ${matches.length} occurrences.`))
+    setNotice(L(`${list.length} Stellen ersetzt.`, `Replaced ${list.length} occurrences.`))
   }
 
   // ── Derived values for the chrome ──────────────────────────────────────
@@ -1325,24 +1360,34 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
       />
 
       {find.open && (
-        <div className="wm-find" role="search">
+        <div
+          className="wm-find"
+          role="search"
+          onKeyDown={(event) => {
+            const key = event.key.toLowerCase()
+            if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || (key !== 'f' && key !== 'h')) return
+            event.preventDefault()
+            setFind((value) => ({ ...value, replace: key === 'h' || value.replace }))
+            findInput.current?.select()
+          }}
+        >
           <Search size={14} />
-          <input autoFocus placeholder={L('Suchen', 'Find')} value={find.query} data-i18n-ignore onChange={(event) => setFind((value) => ({ ...value, query: event.target.value, current: 0 }))} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); goToMatch(currentMatch + (event.shiftKey ? -1 : 1)) } if (event.key === 'Escape') { setFind((value) => ({ ...value, open: false })); refocus() } }} />
+          <input ref={findInput} autoFocus placeholder={L('Suchen', 'Find')} value={find.query} data-i18n-ignore onChange={(event) => { setFind((value) => ({ ...value, query: event.target.value })) }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); stepMatch(event.shiftKey ? -1 : 1) } if (event.key === 'Escape') closeFind() }} />
           <span className="wm-find-count">{find.query ? (matches.length ? L(`${currentMatch + 1} von ${matches.length}`, `${currentMatch + 1} of ${matches.length}`) : L('Keine Treffer', 'No matches')) : ''}</span>
-          <button type="button" className="wm-icon" title={L('Vorheriger Treffer (Umschalt+Enter)', 'Previous (Shift+Enter)')} onClick={() => goToMatch(currentMatch - 1)}><ChevronDown size={14} style={{ transform: 'rotate(180deg)' }} /></button>
-          <button type="button" className="wm-icon" title={L('Nächster Treffer (Enter)', 'Next (Enter)')} onClick={() => goToMatch(currentMatch + 1)}><ChevronDown size={14} /></button>
+          <button type="button" className="wm-icon" title={L('Vorheriger Treffer (Umschalt+Enter)', 'Previous (Shift+Enter)')} onClick={() => stepMatch(-1)}><ChevronDown size={14} style={{ transform: 'rotate(180deg)' }} /></button>
+          <button type="button" className="wm-icon" title={L('Nächster Treffer (Enter)', 'Next (Enter)')} onClick={() => stepMatch(1)}><ChevronDown size={14} /></button>
           <label><input type="checkbox" checked={find.caseSensitive} onChange={(event) => setFind((value) => ({ ...value, caseSensitive: event.target.checked }))} /> Aa</label>
           <label><input type="checkbox" checked={find.wholeWord} onChange={(event) => setFind((value) => ({ ...value, wholeWord: event.target.checked }))} /> {L('Ganzes Wort', 'Whole word')}</label>
           <label><input type="checkbox" checked={find.regex} onChange={(event) => setFind((value) => ({ ...value, regex: event.target.checked }))} /> .*</label>
           <button type="button" className="wm-icon" title={L('Ersetzen', 'Replace')} onClick={() => setFind((value) => ({ ...value, replace: !value.replace }))}><Replace size={14} /></button>
           {find.replace && (
             <>
-              <input placeholder={L('Ersetzen durch', 'Replace with')} value={find.replacement} data-i18n-ignore onChange={(event) => setFind((value) => ({ ...value, replacement: event.target.value }))} />
+              <input placeholder={L('Ersetzen durch', 'Replace with')} value={find.replacement} data-i18n-ignore onChange={(event) => setFind((value) => ({ ...value, replacement: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Escape') closeFind() }} />
               <button type="button" className="secondary-button" onClick={replaceOne} disabled={currentMatch < 0}>{L('Ersetzen', 'Replace')}</button>
               <button type="button" className="secondary-button" onClick={() => { void replaceAll() }} disabled={!matches.length}>{L('Alle ersetzen', 'Replace all')}</button>
             </>
           )}
-          <button type="button" className="wm-icon" title={L('Schliessen', 'Close')} onClick={() => { setFind((value) => ({ ...value, open: false })); refocus() }}><X size={14} /></button>
+          <button type="button" className="wm-icon" title={L('Schliessen', 'Close')} onClick={closeFind}><X size={14} /></button>
         </div>
       )}
 
