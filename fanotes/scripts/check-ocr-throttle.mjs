@@ -22,6 +22,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const skip = (why) => { console.log(`ocr-throttle: skipped (${why})`); process.exit(77) }
@@ -96,9 +97,7 @@ const installRecorder = () => {
   if (window.__ocrPerf) return
   const state = { tasks: [], on: false, bursts: [], pings: [] }
   window.__ocrPerf = state
-  try {
-    new PerformanceObserver((list) => { for (const entry of list.getEntries()) state.tasks.push({ start: entry.startTime, ms: entry.duration }) }).observe({ type: 'longtask', buffered: false })
-  } catch { /* long tasks are not reported */ }
+  window.__onPause((entry) => { state.tasks.push({ start: entry.startTime, ms: entry.duration }) })
   // Round trip to the Electron main process: a stalled main loop shows up as a slow answer.
   const ping = async () => {
     const started = performance.now()
@@ -127,6 +126,7 @@ const runOnce = async (profile, { first }) => {
     const page = connected.page
     await sleep(1000)
     await dismissNotices(page)
+    await page.evaluate(pauseMeter)
     await page.evaluate(`(${installRecorder.toString()})()`)
     const cdp = await page.context().newCDPSession(page)
     const profileTo = first ? process.env.FANOTES_OCR_PROFILE : ''

@@ -966,7 +966,7 @@ class NoteStore(
         requireIntact(copyFamd, famdBytes)
         if (note.kind == NoteKind.PDF && had == null) {
             // Only the PDF this was drawn on. Without it nothing is written: the caller keeps the work in a recovery copy.
-            val pdf = (if (note.pdf != null) note.pdf.find(io, note) else io.read(note.path)) ?: throw IllegalStateException("The PDF of this note is missing.")
+            val pdf = (if (note.pdf != null) note.pdf.find(io, note) else io.read(note.path)) ?: throw IllegalStateException(note.pdf?.whyNotFound(io, note.path) ?: if (io.exists(note.path)) PDF_UNCHECKED else PDF_MISSING)
             io.write(copyPath, pdf)
         }
         io.write(copyFamd, famdBytes)

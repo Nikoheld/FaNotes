@@ -8,7 +8,7 @@
 //   merge          both devices added a stroke to the same note: one note with both strokes, no conflict copy (a note
 //                  too big for a stored common version, above 6 MB, is kept twice instead)
 //   conflict       both changed the same line: the other version keeps the name, this device's is kept beside it
-// Recorded per phase: the window's tasks of 50 ms or more (PerformanceObserver), and the slowest key press.
+// Recorded per phase: the window's pauses of 50 ms or more (lib/window-pauses.mjs), and the slowest key press.
 // Checked besides the times: every stroke of both devices, every typed character, no conflict copy after the merge.
 //   SYNC_INK_POINTS=30000,120000,300000  note sizes (default 120000)
 //   SYNC_INK_KINDS=famd,fanote           which formats
@@ -24,6 +24,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { connect, createProfile, dismissNotices, electronBinary, launch, openFile, root, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !has('openssl') ? 'no openssl' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -148,10 +149,11 @@ const run = async (kind) => {
     await dismissNotices(page)
     const cdp = await page.context().newCDPSession(page)
     if (PROFILE) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 1000 }) }
+    await page.evaluate(pauseMeter)
     await page.evaluate(() => {
       window.__tasks = []
       window.__keys = []
-      new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' })
+      window.__onPause((entry) => { window.__tasks.push(Math.round(entry.duration)) })
       new PerformanceObserver((list) => { for (const entry of list.getEntries()) if (entry.name === 'keydown') window.__keys.push(Math.round(entry.duration)) }).observe({ type: 'event', durationThreshold: 16 })
     })
     const phase = async (name, work, { settle = 4000 } = {}) => {
