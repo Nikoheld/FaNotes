@@ -2698,6 +2698,8 @@
   "Die Handschrift ist gerade in Gebrauch. Versuche es gleich noch einmal. Es wurde nichts überschrieben.": "The handwriting is in use right now. Try again in a moment. Nothing was overwritten.",
   "Die Handschrift ist noch nicht auf diesem Tablet angekommen. Sie erscheint nach der Synchronisierung von selbst.": "The handwriting has not reached this tablet yet. It appears by itself after the sync.",
   "Die Handschrift liess sich nicht zurückholen. Der Text bleibt stehen.": "The handwriting could not be brought back. The text stays.",
+  "Die Handschrift unter dem Namen „{p1}“ ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.": "The handwriting saved as “{p1}” is damaged. It stays as it is, so you cannot write by hand here.",
+  "Die Handschrift unter diesem Namen ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.": "The handwriting under this name is damaged. It stays as it is, so you cannot write by hand here.",
   "Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.": "The handwriting is still loading — please wait a moment and save again.",
   "Die Handschrift wird noch geladen – bitte kurz warten.": "The handwriting is still loading — please wait a moment.",
   "Die Handschrift-Vorschau ist abgestürzt": "The handwriting preview crashed",

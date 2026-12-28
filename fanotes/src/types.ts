@@ -1120,7 +1120,7 @@ export type FaNotesApi = {
   /** Desktop only: the other files that the last rename, move or trash of this path really took along; null when there was none. */
   filesGoneWith?: (relativePath: string) => Promise<string[] | null>
   /** A note or PDF whose name the other kind has too: null when it has its handwriting for itself (docs/FANOTE_FORMAT.md 11.6). */
-  famdOwner?: (relativePath: string) => Promise<FamdOwnerInfo | null>
+  famdOwner?: (relativePath: string, operation?: 'share' | 'duplicate', copyTo?: string) => Promise<FamdOwnerInfo | null>
   /** The name for "Give the PDF its own name": `X (PDF).pdf`, or the next free one. The rename takes `X.famd` along only when it is the PDF's. */
   pdfOwnName?: (pdfPath: string) => Promise<string | null>
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
@@ -1575,8 +1575,8 @@ export type FanoteConvertHostApi = {
 
 /** What a note or PDF may do with the `.famd` of its name. `says`: why nothing can be written there, null when it can. */
 export type FamdOwnerInfo = {
-  outcome: 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'pending-claimed' | 'unreadable'
-  says: 'maybe-hidden' | 'name-taken' | 'pdf-has-name' | 'note-has-name' | 'pdf-not-here' | 'unreadable' | null
+  outcome: 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'pending-claimed' | 'damaged' | 'unreadable'
+  says: 'maybe-hidden' | 'name-taken' | 'pdf-has-name' | 'note-has-name' | 'pdf-not-here' | 'damaged' | 'unreadable' | null
   /** The handwriting goes along with this note or PDF (sharing, duplicating). */
   withFamd: boolean
   /** The PDF of the name, when it is here: the one the button gives its own name. */

@@ -9,15 +9,17 @@
  *   readText(relative), readBytes(relative)
  *   archiveText(relative)    the text of the typed archive X.fanote, null for one of another kind; throws when unreadable
  *   writeNew(relative, bytes)  creates the file, throws EEXIST when it is there
+ *   factsOf(relative, info)  optional: `readFamdFacts` of the file made elsewhere (another thread), null to read it here
  *   pendingIn(dir)           names in this folder with a transfer under way
  * and from the caller's own modules: parseFamd, stripFamdPayload, sha256(bytes) in hex. Desktop: famd-owner.cjs, web: src/lib/famdOwnerWeb.ts.
  */
 
-import { conflictFamdName, extensionOfName, famdFacts, famdOwner, nameKey, ownerAsked, ownPdfName, rowOf } from './famdOwner.mjs'
+import { conflictFamdName, extensionOfName, famdOwner, nameKey, ownerAsked, ownPdfName, readFamdFacts, rowOf } from './famdOwner.mjs'
 
 const TEXT = ['.md', '.markdown']
 const ASKED = [...TEXT, '.pdf', '.famd', '.fanote']
 const MOST_KEPT = 400
+const MOST_PLAIN = 20_000
 
 const partsOf = (relative) => {
   const slash = relative.lastIndexOf('/')
@@ -28,19 +30,22 @@ export const famdRefusal = (message, says) => Object.assign(new Error(message), 
 
 const sameBytes = (one, other) => one.length === other.length && one.every((byte, at) => byte === other[at])
 
-export function createFamdOwners({ namesIn, statOf, readText, readBytes, archiveText, writeNew, pendingIn = () => [], parseFamd, stripFamdPayload, sha256 }) {
+export function createFamdOwners({ namesIn, statOf, readText, readBytes, archiveText, writeNew, factsOf = async () => null, pendingIn = () => [], parseFamd, stripFamdPayload, sha256 }) {
   /** relative -> { signature, value }: large handwriting is read once per version. */
   const facts = new Map()
   /** `.famd` -> SHA-256 this app wrote after a copy: what the PDF may have drawn is in that copy. */
   const own = new Map()
+  /** `.famd` -> signature: beside a text without a PDF, read once, and there was nothing to ask. */
+  const plain = new Map()
+  const signatureOf = (info) => `${info.mtimeMs}:${info.size}:${info.ino ?? ''}`
 
   const kept = async (relative, make) => {
     const info = await statOf(relative)
     if (!info) throw Object.assign(new Error(`ENOENT: ${relative}`), { code: 'ENOENT' })
-    const signature = `${info.mtimeMs}:${info.size}:${info.ino ?? ''}`
+    const signature = signatureOf(info)
     const known = facts.get(relative)
     if (known?.signature === signature) return known.value
-    const value = await make()
+    const value = await make(info)
     facts.delete(relative)
     facts.set(relative, { signature, value })
     while (facts.size > MOST_KEPT) facts.delete(facts.keys().next().value)
@@ -62,7 +67,7 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     return { dir, name, all, pdf: pick('.pdf'), famd: pick('.famd'), texts: all.filter((other) => TEXT.includes(extensionOfName(other))), archives: all.filter((other) => extensionOfName(other) === '.fanote') }
   }
 
-  const look = async (relative) => {
+  const look = async (relative, operation = false) => {
     const { dir, name } = partsOf(relative)
     const key = nameKey(name)
     const pending = pendingIn(dir).filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other)))
@@ -86,16 +91,23 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     const attempt = async (file, run) => {
       try { return await run() } catch { unreadable.push(file); return null }
     }
+    const famdPath = famd && join(dir, famd)
+    if (!mayPdf) {
+      const info = await statOf(famdPath).catch(() => null)
+      if (info && plain.get(famdPath) === signatureOf(info)) return null
+    }
     const entry = { notes: [], famd: null, pdf, ...(pending.length ? { pending } : {}) }
     if (famd) {
-      entry.famd = await attempt(famd, () => kept(join(dir, famd), async () => {
-        const source = await readText(join(dir, famd))
-        // Handwriting that cannot be parsed can still be told by its text; what it holds counts as marks.
-        try { return { file: famd, ...famdFacts(stripFamdPayload(source), parseFamd(source, { unpack: false }).payload) } } catch { return { file: famd, ...famdFacts(stripFamdPayload(source), null), marks: true } }
-      }))
-      // A text beside handwriting without a PDF: only handwriting on a PDF raises the question.
-      // Nobody can read it: whoever opens the note reads it as ever and says so.
-      if (!mayPdf && !entry.famd?.pdfFrame) return null
+      entry.famd = await attempt(famd, () => kept(famdPath, async (info) => ({ file: famd, ...(await factsOf(famdPath, info) ?? readFamdFacts(await readText(famdPath), { parseFamd, stripFamdPayload })) })))
+      // A text beside handwriting without a PDF: only handwriting on a PDF, or a damaged file, raises the question. Nobody can read
+      // it: whoever opens the note reads it as ever and says so, and a rename or delete waits.
+      if (!mayPdf && !entry.famd?.pdfFrame && !entry.famd?.damaged && (entry.famd || !operation)) {
+        const known = facts.get(famdPath)
+        facts.delete(famdPath)
+        if (known && entry.famd) plain.set(famdPath, known.signature)
+        while (plain.size > MOST_PLAIN) plain.delete(plain.keys().next().value)
+        return null
+      }
     }
     for (const text of texts) {
       const value = await attempt(text, () => kept(join(dir, text), async () => ({ text: stripFamdPayload(await readText(join(dir, text))) })))
@@ -115,10 +127,10 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
    * note or PDF `relative`; `row` is its line of the table in 11.6. The path of a `.famd` beside `X.pdf` stands for the PDF.
    * `was`: the text the note had before the save under way. The `.famd` still repeats that one, so it is asked with it.
    */
-  const ask = async (relative, { was } = {}) => {
+  const ask = async (relative, { was, operation = false } = {}) => {
     const extension = extensionOfName(relative)
     if (![...TEXT, '.pdf', '.famd'].includes(extension)) return null
-    const seen = await look(relative)
+    const seen = await look(relative, operation)
     if (!seen) return null
     const { dir } = seen
     const { name } = partsOf(relative)
@@ -157,12 +169,21 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     if (own.size > MOST_KEPT) own.delete(own.keys().next().value)
   }
 
+  /** After any save of this app into `X.famd`: what was known of a file beside a text alone holds, so a save reads nothing for it. */
+  const saved = async (famdPath) => {
+    if (!plain.has(famdPath)) return
+    const info = await statOf(famdPath).catch(() => null)
+    if (info) plain.set(famdPath, signatureOf(info))
+    else plain.delete(famdPath)
+  }
+  const isPlain = (famdPath) => plain.has(famdPath)
+
   /**
    * What a file operation on `relative` takes along: null (as ever), or `{ follow, asked }`. Keeps the copy first where the
    * table says so. Refuses with an error while a file of the name cannot be read.
    */
   const before = async (operation, relative) => {
-    const asked = await ask(relative)
+    const asked = await ask(relative, { operation: true })
     if (!asked) return null
     const rule = asked.row[operation]
     if (rule === 'refused') throw famdRefusal('Eine Datei mit diesem Namen ist gerade nicht lesbar. Nichts wurde geändert. Versuche es gleich noch einmal.', 'unreadable')
@@ -178,5 +199,5 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     return ownPdfName(name, taken)
   }
 
-  return { ask, before, keepCopy, pdfNameFor, wrote }
+  return { ask, before, isPlain, keepCopy, pdfNameFor, saved, wrote }
 }

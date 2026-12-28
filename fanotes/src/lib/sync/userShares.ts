@@ -1221,7 +1221,7 @@ export class UserShareManager {
   private async askWhoseInk(entry: Opened) {
     const { role, kind, sourcePath, vault } = entry.view
     if (role !== 'owner' || kind !== 'note' || vault !== 'here' || !sourcePath || !/\.(?:md|markdown|pdf)$/iu.test(sourcePath) || this.archiveOfShare(entry)) return
-    const info = await window.fanotes?.famdOwner?.(sourcePath)
+    const info = await window.fanotes?.famdOwner?.(sourcePath, 'share')
     if (info && !info.withFamd) this.withoutInk.add(sourcePath)
     else this.withoutInk.delete(sourcePath)
   }

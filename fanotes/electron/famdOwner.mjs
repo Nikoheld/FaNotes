@@ -32,25 +32,51 @@ const inked = (value, depth = 0) => {
 }
 
 /** What the rule needs of a `.famd`: `text` stands in front of the payload. `marks`: it holds something somebody drew or set. */
-export const famdFacts = (text, payload) => {
+export const famdFacts = (text, payload, damaged = false) => {
   const ink = payload?.ink
   return {
+    ...(damaged ? { damaged } : {}),
     text: String(text ?? ''),
     inkId: typeof ink?.id === 'string' ? ink.id : null,
     pdfLayout: Boolean(ink?.pdfLayout),
     pdfFrame: Boolean(payload?.pdfFrame),
     // A line that names a drawing counts: the web app keeps the strokes beside the `.famd`.
-    marks: inked(ink) || inkLines(text ?? '').length > 0 || filled(payload?.textFields) || filled(payload?.annotations) || filled(payload?.noteLinks) || String(text ?? '').includes('<!-- fanotes-pdf-marks-'),
+    marks: damaged || inked(ink) || inkLines(text ?? '').length > 0 || filled(payload?.textFields) || filled(payload?.annotations) || filled(payload?.noteLinks) || String(text ?? '').includes('<!-- fanotes-pdf-marks-'),
   }
+}
+
+/** A payload that a newer app version wrote whole: not understood here, and not damaged. */
+const isNewer = (source, cut) => {
+  const start = source.indexOf('\n{', cut)
+  if (start < 0) return false
+  try { return Number(/^fanotes-famd-v(\d+)$/u.exec(JSON.parse(source.slice(start)).schema)?.[1]) > 2 } catch { return false }
+}
+
+/**
+ * `famdFacts` of a whole file with the caller's own parser (famd.cjs, src/lib/famd.ts). `damaged`: it was read, it names a
+ * payload, and that cannot be understood. A failed read never gets here.
+ */
+export const readFamdFacts = (source, { parseFamd, stripFamdPayload }) => {
+  const text = stripFamdPayload(source)
+  // Zeros are what a power cut leaves of a file.
+  if (source.includes('\0')) return famdFacts(text, null, true)
+  let payload = null
+  try { payload = parseFamd(source, { unpack: false }).payload } catch { /* looked at below */ }
+  if (payload) return famdFacts(text, payload)
+  // The sign by which a save refuses to write over it (famd.cjs `famdLooksStored`).
+  const cut = Math.max(source.lastIndexOf('fanotes-famd:v1'), source.lastIndexOf('fanotes-famd:v2'))
+  if (cut < 0) return famdFacts(text, null)
+  return isNewer(source, cut) ? { ...famdFacts(text, null), marks: true } : famdFacts(text, null, true)
 }
 
 /** Whether the question is asked at all: every other note is read and written as ever. */
 export const ownerAsked = ({ notes, pdf, famd, pending = [] }) => (
-  notes.length > 0 && (pdf !== null || Boolean(famd?.pdfFrame) || pending.some((name) => extensionOfName(name) === '.pdf'))
+  notes.length > 0 && (pdf !== null || Boolean(famd?.pdfFrame) || Boolean(famd?.damaged) || pending.some((name) => extensionOfName(name) === '.pdf'))
 )
 
-const outcomeOf = ({ owner, noteSide }, { pdf, notes, unreadable = [] }) => {
+const outcomeOf = ({ owner, noteSide }, { pdf, notes, famd, unreadable = [] }) => {
   if (unreadable.length) return 'unreadable'
+  if (famd?.damaged && notes.length) return 'damaged'
   if (noteSide === 'note') return 'pending-claimed'
   if (owner === 'unclear') return 'unclear'
   if (owner === 'pdf') return pdf === null ? 'pdf-not-here' : notes.length ? 'pdf' : 'no-note'
@@ -63,12 +89,14 @@ const decide = ({ notes, famd, pdf, pending = [], unreadable = [] }) => {
   const toPdf = (step) => ({ owner: 'pdf', step })
   const unclear = (step) => ({ owner: 'unclear', step })
   const ids = famd ? [...inkLines(famd.text), ...(famd.inkId ? [famd.inkId] : [])] : []
-  const claim = famd && (byKind.find(({ text }) => plain(text).length > 0 && plain(text) === plain(famd.text))
+  // A damaged file is nobody's by its text: that would let somebody write into it.
+  const claim = famd && !famd.damaged && (byKind.find(({ text }) => plain(text).length > 0 && plain(text) === plain(famd.text))
     ?? byKind.find(({ text }) => inkLines(text).some((id) => ids.includes(id))))
   if (unreadable.length) return unclear(1)
   // A transfer alone does not take the file on disk from the note that claims it.
   if (pending.length) return claim ? { ...unclear(1), noteSide: 'note', note: claim.file } : unclear(1)
   if (!famd) return byKind.length ? note(2, byKind[0].file) : toPdf(2)
+  if (famd.damaged && byKind.length) return unclear(2)
   if (claim) return note(3, claim.file)
   if (!byKind.length) return pdf !== null ? toPdf(4) : note(4, famd.file)
   if (famd.pdfFrame && (!typedText(famd.text) || pdf === null)) return toPdf(5)
@@ -109,6 +137,8 @@ export const FAMD_OUTCOMES = Object.freeze({
   'pdf-not-here': { note: side({ show: 'record', writeText: 'md', write: 'refused' }, 'alone'), pdf: null },
   unclear: { note: side({ show: 'famd', writeText: 'md', write: 'copy-then-famd' }, { all: 'with-famd', ...copied, ...waits }), pdf: barePdf(leftBehind) },
   'pending-claimed': { note: side({ show: 'famd', writeText: 'md+famd', write: 'famd' }, { all: 'with-famd', ...waits }), pdf: barePdf(leftBehind) },
+  // Read, but the payload cannot be understood: it goes along byte for byte, and nobody writes into it.
+  damaged: { note: side({ show: 'famd', writeText: 'md', write: 'refused' }, { all: 'copy-then-with-famd', ...waits }), pdf: barePdf(leftBehind) },
   unreadable: { note: side({ show: 'none', writeText: 'md', write: 'refused' }, { all: 'refused', ...waits }), pdf: barePdf({ all: 'alone', ...waits }) },
   'no-pdf': { note: full, pdf: null },
   'no-note': { note: null, pdf: fullPdf },

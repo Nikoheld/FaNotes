@@ -205,6 +205,7 @@ const {
   composeMarkdown: composeMarkdownOffThread,
   inspectDrawing: inspectDrawingOffThread,
   openFile: openFamdOffThread,
+  ownerFacts: famdFactsOffThread,
   rewriteText: rewriteFamdTextOffThread,
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
@@ -2919,6 +2920,7 @@ const famdOwners = createFamdOwners({
     const { target } = await resolveVaultPathPhysical(relative, { allowMissing: true, expected: 'file' })
     return queueFileWrite(target, () => atomicWrite(target, bytes, { mode: 0o600, exclusive: true }))
   },
+  factsOf: async (relative, info) => (info.size >= FAMD_ASYNC_CHARS && info.size <= MAX_FAMD_BYTES ? famdFactsOffThread(await looseFile(relative)) : null),
   pendingIn: (dir) => arrivingFiles.namesIn(currentVaultPath, dir),
 })
 
@@ -2930,10 +2932,13 @@ async function inkSideOf(notePath, was = undefined) {
   return asked && !asked.archive ? asked : null
 }
 
+/** `isForeign` looks for a sign of a PDF in the text of the file: `famdOwners` has read it just now and found none. */
+const knownPlain = (notePath) => (famdOwners.isPlain(companionNotePath(notePath, '.famd')) ? '' : null)
+
 /** Whether the loose `X.famd` is not the handwriting of this note or PDF. */
 async function inkIsForeign(notePath, text = null) {
   const asked = await famdOwners.ask(notePath)
-  if (!asked) return foreignInk.isForeign(notePath, text)
+  if (!asked) return foreignInk.isForeign(notePath, text ?? knownPlain(notePath))
   // Beside a typed archive only what is certainly its own is shown with it (docs/FANOTE_FORMAT.md 11.6).
   return asked.archive ? asked.answer.note !== asked.file : asked.row.show !== 'famd'
 }
@@ -2941,7 +2946,9 @@ async function inkIsForeign(notePath, text = null) {
 const blockedInk = (asked) => famdRefusal({
   'maybe-hidden': 'Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben. Das PDF hat vielleicht Handschrift, die hier nicht angezeigt wird; sie liegt bei der Notiz.',
   'name-taken': 'Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben.',
-}[asked.file === asked.entry.pdf ? asked.answer.pdfSays : null] ?? (asked.answer.outcome === 'unreadable'
+}[asked.file === asked.entry.pdf ? asked.answer.pdfSays : null] ?? (asked.answer.outcome === 'damaged'
+  ? 'Die Handschrift unter diesem Namen ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.'
+  : asked.answer.outcome === 'unreadable'
   ? 'Eine Datei mit diesem Namen ist gerade nicht lesbar. Darum lässt sich hier noch nicht von Hand schreiben.'
   : asked.answer.owner !== 'pdf' ? 'Es gibt noch eine andere Notiz mit diesem Namen. Darum lässt sich in dieser Notiz nicht von Hand schreiben. Unter einem anderen Namen geht es.'
   : asked.entry.pdf
@@ -3738,7 +3745,7 @@ async function noteInkFile(notePath) {
   const asked = await famdOwners.ask(notePath)
   // A PDF and a loose note of one name: the one the file is not certainly for has none (docs/FANOTE_FORMAT.md 11.6).
   if (asked && !asked.archive && asked.row.show !== 'famd') return { target: null, apart: true, asked }
-  const foreign = asked ? asked.archive && asked.answer.note !== asked.file : await foreignInk.isForeign(notePath)
+  const foreign = asked ? asked.archive && asked.answer.note !== asked.file : await foreignInk.isForeign(notePath, knownPlain(notePath))
   if (!foreign) {
     const held = await inkOfArchiveBeside(notePath, famdRelative)
     if (held) return { target: held, apart: true }
@@ -4226,6 +4233,7 @@ async function mutateFamdCompanionNow(notePath, mutate) {
       const written = await atomicWrite(target, serializeFamd(nextBody, nextPayload, famdEncodingForSave(existingSource)), { encoding: 'utf8', mode: 0o600, keepAttributes: true, unchangedSince: since })
       if (sameInk) inkVersions.sameInk(target, since, written)
       await foreignInk.wrote(notePath)
+      await famdOwners.saved(famdRelative)
       await inkChanged(asked)
       return next.result
     })
@@ -4316,6 +4324,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     })
   }
   await foreignInk.wrote(markdownRelativePath)
+  await famdOwners.saved(famdRelativePath)
   if (extension === '.famd') {
     const prose = body.endsWith('\n') ? body : `${body}\n`
     for (const proseTarget of proseOfInk) {
@@ -4535,9 +4544,10 @@ async function followImportedNote(root, moves) {
  * Whether a loose `X.famd` beside the archive of a text or PDF note is this note's handwriting (the app shows it with
  * the note until the import puts it into the archive). Not when a loose note of the name is there as well.
  */
-async function hasLooseCompanion(archived) {
+async function hasLooseCompanion(archived, operation) {
   if (!archived || !['markdown', 'pdf'].includes(archived.kind)) return false
-  const asked = archived.kind === 'markdown' ? await famdOwners.ask(archived.logical) : null
+  const asked = archived.kind === 'markdown' ? await famdOwners.ask(archived.logical, { operation: true }) : null
+  if (asked?.archive && asked.answer.outcome === 'damaged') return (await famdOwners.before(operation, archived.logical)).follow
   if (asked) return Boolean(asked.famdPath) && asked.archive && asked.answer.note === asked.file
   if (await foreignInk.isForeign(archived.logical)) return false
   const there = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then(() => true, () => false)
@@ -7262,14 +7272,26 @@ function registerIpcHandlers() {
   }
 
   handle(IPC.filesGoneWith, (_event, relativePath) => (typeof relativePath === 'string' ? goneFiles.take(relativePath) : null))
-  handle(IPC.famdOwner, async (_event, relativePath) => {
+  // With an `operation` ('share', 'duplicate') the conflict copy is kept first where the table wants one, and it is refused while
+  // a file of the name cannot be read. `copyTo`: the duplicate gets a damaged file byte for byte.
+  handle(IPC.famdOwner, async (_event, relativePath, operation, copyTo) => {
     if (typeof relativePath !== 'string' || !isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return null
     await ensureBootstrap()
-    const asked = await inkSideOf(normalizeRelativePath(relativePath).split(path.sep).join('/'))
+    const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
+    if (operation === 'share' || operation === 'duplicate') await holdingNote(companionNotePath(notePath, '.famd'), async () => {
+      const plan = await famdOwners.before(operation, notePath)
+      if (operation !== 'duplicate' || !plan?.follow || plan.asked.answer.outcome !== 'damaged' || typeof copyTo !== 'string') return
+      assertNotePath(copyTo)
+      const from = await looseFile(plan.asked.famdPath)
+      const { target: to } = await resolveVaultPathPhysical(companionNotePath(normalizeRelativePath(copyTo).split(path.sep).join('/'), '.famd'), { allowMissing: true, expected: 'file' })
+      await atomicWrite(to, await readRegularFileNoFollow(from, MAX_FAMD_BYTES), { mode: 0o600, exclusive: true })
+    })
+    const asked = await inkSideOf(notePath)
     if (!asked) return null
     const { answer, row, pdfPath } = asked
     const says = row.write === 'famd' || row.write === 'copy-then-famd' ? null
       : asked.file === asked.entry.pdf ? answer.pdfSays
+      : answer.outcome === 'damaged' ? 'damaged'
         : answer.outcome === 'unreadable' ? 'unreadable' : answer.outcome === 'pdf-not-here' ? 'pdf-not-here' : answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
     return { outcome: answer.outcome, says, withFamd: row.share.endsWith('with-famd'), pdfPath }
   })
@@ -7296,7 +7318,7 @@ function registerIpcHandlers() {
         throw new Error('Der Vault wurde während des Umbenennens verändert.')
       }
       const archived = resolvedEntry.fanote ?? null
-      const looseInk = await hasLooseCompanion(archived)
+      const looseInk = await hasLooseCompanion(archived, 'rename')
       // Handwriting of the name that is not this note's stays where it is.
       const companionsFollow = archived ? looseInk : await companionsGoWith('rename', logicalIdentity(root, target))
       // Working copies at or below the entry are packed and closed first: the archive must hold every edit.
@@ -7478,7 +7500,7 @@ function registerIpcHandlers() {
         throw new Error('Der Vault wurde während des Verschiebens verändert.')
       }
       const archived = resolvedEntry.fanote ?? null
-      const looseInk = await hasLooseCompanion(archived)
+      const looseInk = await hasLooseCompanion(archived, 'move')
       // Handwriting of the name that is not this note's stays where it is.
       const companionsFollow = archived ? looseInk : await companionsGoWith('move', logicalIdentity(root, target))
       await releaseFanoteSessions(root, target)
@@ -7600,7 +7622,7 @@ function registerIpcHandlers() {
       const trashedRelativePath = archived ? archived.logical : logicalIdentity(root, target)
       const trashedFileRelativePath = logicalIdentity(root, target)
       const trashedInfo = await fsp.lstat(target)
-      const looseInk = await hasLooseCompanion(archived)
+      const looseInk = await hasLooseCompanion(archived, 'trash')
       // Handwriting of the name that is not this note's stays where it is.
       const companionsFollow = archived ? looseInk : await companionsGoWith('trash', logicalIdentity(root, target))
       // Keep a private copy for a short undo window (null when too large: no undo is offered).

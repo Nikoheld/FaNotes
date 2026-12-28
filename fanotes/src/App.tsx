@@ -5696,9 +5696,11 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const sourceTab = tabsRef.current.find((item) => item.path === path)
       const sourceMarkdown = stripFamdPayload(sourceTab?.content ?? await window.fanotes.readFile(path))
-      const ink = await readNoteInk(path, sourceMarkdown)
-      const links = window.fanotes.readNoteLinks ? await window.fanotes.readNoteLinks(path) : []
-      const paper = window.fanotes.readNotePaperStyle ? await window.fanotes.readNotePaperStyle(path) : null
+      // A damaged `.famd` goes along byte for byte once the duplicate is written. The web app has the strokes beside it.
+      const damaged = (await window.fanotes.famdOwner?.(path, 'duplicate'))?.outcome === 'damaged'
+      const ink = damaged && !isWeb ? null : await readNoteInk(path, sourceMarkdown)
+      const links = damaged ? [] : window.fanotes.readNoteLinks ? await window.fanotes.readNoteLinks(path) : []
+      const paper = !damaged && window.fanotes.readNotePaperStyle ? await window.fanotes.readNotePaperStyle(path) : null
       const parent = parentPath(path)
       const stem = duplicatePreferredStem(fileName(path), translateUiText('Kopie'))
       vaultStructureRevisionRef.current += 1
@@ -5764,7 +5766,8 @@ export default function App({ startupBootstrap }: AppProps) {
         }))).catch(() => undefined)
       }
       let textFields: NoteTextField[] = []
-      if (path === activePathRef.current) {
+      if (damaged) await window.fanotes.famdOwner!(path, 'duplicate', created.relativePath)
+      else if (path === activePathRef.current) {
         await flushNoteTextFieldsRef.current()
         textFields = noteTextFieldsRef.current
       } else if (window.fanotes.readNoteCompanion) {

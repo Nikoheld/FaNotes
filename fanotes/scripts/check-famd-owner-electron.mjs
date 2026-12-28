@@ -43,6 +43,13 @@ const make = (name, whose) => {
 }
 // Without a window: one name per question, so no answer is made by the step before.
 for (const kind of ['zeigen', 'schreiben', 'umbenennen', 'verschieben', 'loeschen']) for (const whose of ['pdf', 'note', 'unclear']) make(`${kind}-${whose}`, whose)
+// Read, but damaged: the text in front still is the note's, the payload is cut off. `kaputt`: a PDF is here, `allein`: none.
+for (const kind of ['kaputt', 'allein']) for (const what of ['schreiben', 'umbenennen', 'verschieben', 'loeschen', 'doppelt']) {
+  const name = `${kind}-${what}`
+  make(name, 'note')
+  fs.writeFileSync(inVault(`${name}.famd`), fs.readFileSync(inVault(`${name}.famd`)).subarray(0, -60))
+  if (kind === 'allein') fs.rmSync(inVault(`${name}.pdf`))
+}
 // With the pen.
 make('Papier', 'pdf')
 make('Heft', 'note')
@@ -125,6 +132,27 @@ try {
         ok(`undo, ${whose}: everything is back as it was`, !back.error && Boolean(bytes(`${name}.pdf`)) && untouched(`${name}.famd`), back.error)
       } else if (operation === 'loeschen') ok(`undo, ${whose}: is offered`, false, JSON.stringify(done))
     }
+  }
+
+  // Read, but damaged: it goes along byte for byte, and nobody writes into it.
+  for (const kind of ['kaputt', 'allein']) {
+    const kept = (name) => (kind === 'kaputt' ? copies(name).length === 1 && hash(bytes(copies(name)[0])) === hash(originals[`${name}.famd`]) : copies(name).length === 0)
+    const text = `${kind}-schreiben`
+    const saved = await call('writeFile', `${text}.md`, `${textOf(text)}\nMehr.\n`)
+    ok(`damaged, ${kind}: the text is saved, the .famd stays`, !saved.error && bytes(`${text}.md`).toString().includes('Mehr.') && untouched(`${text}.famd`), saved.error)
+    const boxed = await call('writeNoteTextFields', `${text}.md`, [{ id: 'new-box', page: 1, x: 0.2, y: 0.3, width: 0.3, fontSize: 16, text: 'Neu', updatedAt: 9 }])
+    ok(`damaged, ${kind}: nobody writes into it`, Boolean(boxed.error) && untouched(`${text}.famd`), boxed.error)
+    const renamed = `${kind}-umbenennen`
+    const rename = await call('renameEntry', `${renamed}.md`, `${renamed}-neu.md`)
+    ok(`damaged, ${kind}: renamed with its note`, !rename.error && !bytes(`${renamed}.famd`) && untouched(`${renamed}.famd`, `${renamed}-neu.famd`) && kept(renamed), rename.error)
+    const moved = `${kind}-verschieben`
+    const move = await call('moveEntry', `${moved}.md`, 'Ordner')
+    ok(`damaged, ${kind}: moved with its note`, !move.error && !bytes(`${moved}.famd`) && untouched(`${moved}.famd`, `Ordner/${moved}.famd`) && kept(moved), move.error)
+    const gone = `${kind}-loeschen`
+    const trash = await call('trashEntry', `${gone}.md`)
+    ok(`damaged, ${kind}: deleted with its note`, !trash.error && !bytes(`${gone}.famd`) && !bytes(`${gone}.md`) && kept(gone), trash.error)
+    const back = await call('restoreTrashed', trash.value)
+    ok(`damaged, ${kind}: and back with it`, !back.error && untouched(`${gone}.famd`) && bytes(`${gone}.md`)?.toString() === textOf(gone), back.error)
   }
 
   // ---- 2. with the pen -----------------------------------------------------------------------------------------------
@@ -222,6 +250,20 @@ try {
   await sleep(1500)
   ok('the PDF deleted: the ink of the note is still there, byte for byte', !bytes('Weg.pdf') && untouched('Weg.famd'), hash(bytes('Weg.famd')).slice(0, 8))
   ok('and the note shows it', await strokesShown('Weg.md') === OLD)
+
+  // Duplicated in the window: the damaged file goes into the copy byte for byte.
+  for (const kind of ['kaputt', 'allein']) {
+    const name = `${kind}-doppelt`
+    await row(`${name}.md`).click()
+    await page.waitForFunction((title) => document.querySelector('.note-tab.active')?.textContent?.includes(title), name, { timeout: 20_000 })
+    await sleep(1000)
+    const before = new Set(fs.readdirSync(profile.vault))
+    await page.keyboard.press('Alt+Shift+D')
+    const made = () => fs.readdirSync(profile.vault).filter((file) => !before.has(file) && file.endsWith('.famd') && !file.includes('(Konflikt'))
+    await until(() => made().length === 1, 'the duplicate', 15_000).catch(() => {})
+    await sleep(1500)
+    ok(`damaged, ${kind}: duplicated byte for byte`, made().length === 1 && untouched(`${name}.famd`, made()[0]) && untouched(`${name}.famd`) && copies(name).length === (kind === 'kaputt' ? 1 : 0), `${made().join()}; ${copies(name).join()}; ${(await toasts()).slice(0, 160)}`)
+  }
 
   // Nobody can say.
   await open('Offen.pdf')

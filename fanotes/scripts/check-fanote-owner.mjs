@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { FAMD_OUTCOMES, famdFacts, famdOwner, ownerAsked, rowOf } from '../electron/famdOwner.mjs'
+import { FAMD_OUTCOMES, famdFacts, famdOwner, ownerAsked, readFamdFacts, rowOf } from '../electron/famdOwner.mjs'
 import { fakePdf, T0, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
@@ -157,7 +157,8 @@ const factsOf = (entry) => {
 }
 
 test('famdOwner gives every expected answer', () => {
-  assert.deepEqual(FAMD_OUTCOMES, data.outcomes)
+  // `damaged` is tested below until the case file has it.
+  assert.deepEqual({ ...FAMD_OUTCOMES, ...(data.outcomes.damaged ? {} : { damaged: undefined }) }, { ...data.outcomes, ...(data.outcomes.damaged ? {} : { damaged: undefined }) })
   for (const entry of data.cases) {
     const input = { ...entry, famd: factsOf(entry) }
     assert.deepEqual(famdOwner(input), entry.expect, entry.name)
@@ -256,4 +257,108 @@ test('the importer and the conversion decide the same', async () => {
     })
     assert.equal(answer, entry.expect.owner === 'note' ? `note:${entry.expect.note}` : entry.expect.owner, entry.name)
   }
+})
+
+// ── Read, but damaged ────────────────────────────────────────────────────────────────────────────────────────────
+
+const INK = famdText({ text: '# A\n', holds: ['ink'], pdfFrame: undefined })
+const v1 = famdFormat.serializeFamd('# A\n', { updatedAt: data.payload.updatedAt, ink: { ...data.payload.ink, strokes: [data.payload.stroke] } }, 'v1')
+const headerAt = (text) => text.lastIndexOf('<!-- fanotes-famd')
+/** The same text in front, so the note claims the file by its text; only the payload is broken. */
+const DAMAGED = {
+  'cut off': INK.slice(0, -40),
+  'one byte changed (checksum)': INK.replace('"schema"', '"schemo"'),
+  'cut in the header': INK.slice(0, headerAt(INK) + 30),
+  'v1, cut off': v1.slice(0, -40),
+  'v1, no JSON': v1.replace(/\{/u, '['),
+  'zeros after a power cut': '\0'.repeat(300),
+}
+const NEWER = v1.replaceAll('fanotes-famd-v1', 'fanotes-famd-v3')
+const withFiles = async (files, run) => {
+  const root = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'famd-damaged-'))
+  try { for (const [file, content] of Object.entries(files)) await write(root, file, content); return await run(root) } finally { rmSync(root, { recursive: true, force: true }) }
+}
+const copiesIn = async (root) => (await readdir(root)).filter((name) => name.includes('(Konflikt'))
+
+test('a damaged file is told from a sound one, from one without a payload and from a newer version', () => {
+  assert.ok(headerAt(INK) > 0 && headerAt(v1) > 0)
+  for (const [what, text] of Object.entries(DAMAGED)) {
+    const facts = readFamdFacts(text, famdFormat)
+    assert.deepEqual([facts.damaged, facts.marks], [true, true], what)
+  }
+  for (const [what, text] of Object.entries({ sound: INK, 'sound v1': v1, 'text alone': '# A\n', empty: '', newer: NEWER })) assert.equal(readFamdFacts(text, famdFormat).damaged, undefined, what)
+})
+
+test('damaged: unclear before any claim; the note takes it along with a copy first when a PDF is here or comes, the PDF goes alone', async () => {
+  for (const [what, content] of Object.entries(DAMAGED)) for (const [where, pdf, pending] of [['PDF here', true, []], ['PDF comes', false, ['A.pdf']], ['no PDF', false, []]]) {
+    await withFiles({ 'A.md': '# A\n', 'A.famd': content, ...(pdf ? { 'A.pdf': fakePdf(64, 1) } : {}) }, async (root) => {
+      const label = `${what}, ${where}`
+      const owners = readerOf(root, { pending })
+      const bytes = await readFile(path.join(root, 'A.famd'))
+      const note = await owners.ask('A.md')
+      assert.deepEqual([note.answer.owner, note.answer.outcome, note.row.write, note.row.writeText, note.row.convert, note.row.import], ['unclear', 'damaged', 'refused', 'md', 'waits', 'waits'], label)
+      if (pdf) {
+        assert.equal((await owners.before('trash', 'A.pdf')).follow, false, label)
+        assert.deepEqual([(await owners.ask('A.pdf')).row.show, (await owners.ask('A.pdf')).answer.pdfSays], ['none', 'maybe-hidden'], label)
+      }
+      for (const operation of ['rename', 'move', 'delete', 'trash', 'duplicate', 'share']) {
+        assert.equal((await owners.before(operation, 'A.md')).follow, true, `${label}: ${operation}`)
+        const copies = await copiesIn(root)
+        assert.equal(copies.length, pdf || pending.length ? 1 : 0, `${label}: ${operation}`)
+        for (const copy of copies) assert.ok((await readFile(path.join(root, copy))).equals(bytes), `${label}: ${operation}`)
+        for (const copy of copies) rmSync(path.join(root, copy))
+      }
+      assert.ok((await readFile(path.join(root, 'A.famd'))).equals(bytes), label)
+    })
+  }
+  // Newer: as every file whose payload says nothing here. Without a PDF the question is not asked.
+  await withFiles({ 'A.md': '# A\n', 'A.famd': NEWER }, async (root) => assert.equal(await readerOf(root, {}).ask('A.md'), null))
+  await withFiles({ 'A.md': '# A\n', 'A.famd': NEWER, 'A.pdf': fakePdf(64, 1) }, async (root) => assert.equal((await readerOf(root, {}).ask('A.md')).answer.outcome, 'note'))
+})
+
+test('damaged, converting and importing: every file of the name stays byte for byte', async () => {
+  for (const pdf of [true, false]) for (const [what, content] of Object.entries(DAMAGED)) await withFiles({ 'A.md': '# A\n', 'A.famd': content, ...(pdf ? { 'A.pdf': fakePdf(64, 1) } : {}) }, async (root) => {
+    const names = (await readdir(root)).sort()
+    const before = await Promise.all(names.map((name) => readFile(path.join(root, name))))
+    const { left } = await createImporter({ appVersion: 'test', deviceName: 'Testgerät', now: () => T0 + 86_400_000, settleMs: 0 }).run(root, { exclude: [] })
+    assert.deepEqual((await readdir(root)).filter((name) => !name.startsWith('.')).sort(), names, `${what}, PDF ${pdf}`)
+    for (const [at, name] of names.entries()) assert.ok((await readFile(path.join(root, name))).equals(before[at]), `${what}: ${name}`)
+    assert.ok(left.some((item) => item.reason === 'damaged'), `${what}: ${JSON.stringify(left)}`)
+  })
+})
+
+test('a file that cannot be read refuses every operation of the note, also without a PDF', async () => {
+  for (const pdf of [true, false]) await withFiles({ 'A.md': '# A\n', 'A.famd': INK, ...(pdf ? { 'A.pdf': fakePdf(64, 1) } : {}) }, async (root) => {
+    const owners = readerOf(root, { unreadable: ['A.famd'] })
+    for (const operation of ['rename', 'move', 'delete', 'trash', 'duplicate', 'share']) await assert.rejects(owners.before(operation, 'A.md'), { code: 'famd-owner' }, `${operation}, PDF ${pdf}`)
+  })
+})
+
+test('a save reads nothing for this question; a rename reads the file once', async () => {
+  await withFiles({ 'A.md': '# A\n', 'A.famd': INK }, async (root) => {
+    let read = 0
+    const files = {
+      namesIn: async () => readdir(root), statOf: async (relative) => lstat(path.join(root, relative)).catch((error) => { if (error.code === 'ENOENT') return null; throw error }),
+      readText: async (relative) => { if (relative === 'A.famd') read += 1; return readFile(path.join(root, relative), 'utf8') },
+      readBytes: async (relative) => { read += 1; return readFile(path.join(root, relative)) }, archiveText: async () => null, writeNew: async () => assert.fail('no copy'),
+    }
+    const owners = createFamdOwners(files)
+    assert.equal(await owners.ask('A.md'), null)
+    assert.equal(read, 1, 'when the note is opened')
+    for (let save = 0; save < 5; save += 1) {
+      assert.equal(await owners.ask('A.md'), null)
+      await writeFile(path.join(root, 'A.famd'), `${famdText({ text: `# A ${save}\n`, holds: ['ink'] })}${' '.repeat(save)}`)
+      await owners.saved('A.famd')
+    }
+    assert.equal(read, 1, 'five saves')
+    // Somebody else wrote it: looked at again.
+    await writeFile(path.join(root, 'A.famd'), DAMAGED['cut off'])
+    assert.equal((await owners.ask('A.md')).answer.outcome, 'damaged')
+    assert.equal(read, 2)
+    await owners.before('rename', 'A.md')
+    assert.equal(read, 2)
+    const fresh = createFamdOwners(files)
+    await fresh.before('rename', 'A.md')
+    assert.equal(read, 3, 'a rename without anything known')
+  })
 })

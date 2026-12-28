@@ -29,6 +29,7 @@ const blocked = (asked: AskedOwner) => {
       : says === 'name-taken' ? 'Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben.'
         : says === 'pdf-has-name' ? 'Es gibt auch ein PDF mit diesem Namen, und die Handschrift unter diesem Namen gehört zu ihm. Darum lässt sich in dieser Notiz nicht von Hand schreiben.'
           : says === 'note-has-name' ? 'Es gibt noch eine andere Notiz mit diesem Namen. Darum lässt sich in dieser Notiz nicht von Hand schreiben. Unter einem anderen Namen geht es.'
+            : says === 'damaged' ? 'Die Handschrift unter diesem Namen ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.'
             : says === 'unreadable' ? 'Eine Datei mit diesem Namen ist gerade nicht lesbar. Darum lässt sich hier noch nicht von Hand schreiben.'
               : 'Neben dieser Notiz liegt eine Handschrift mit demselben Namen, die wahrscheinlich zu einem PDF gehört. Benenne die Notiz um, dann kann hier geschrieben werden.',
     asked.answer.outcome,
@@ -38,6 +39,7 @@ const blocked = (asked: AskedOwner) => {
 const saysOf = ({ row, file, entry, answer }: AskedOwner): FamdOwnerInfo['says'] => {
   if (row.write === 'famd' || row.write === 'copy-then-famd') return null
   if (file === entry.pdf) return answer.pdfSays
+  if (answer.outcome === 'damaged') return 'damaged'
   if (answer.outcome === 'unreadable') return 'unreadable'
   if (answer.outcome === 'pdf-not-here') return 'pdf-not-here'
   return answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
@@ -94,6 +96,7 @@ export function createWebFamdOwners({ files, assets, archiveText, createFile }: 
     for (const candidate of assets.keys()) if (other(candidate)) return false
     return !arriving.some(other)
   }
+  const famdOf = (path: string) => `${path.slice(0, path.length - extensionOfName(path).length)}.famd`
   const ask = async (path: string) => (alone(path) ? null : await owners.ask(path))
 
   return {
@@ -108,7 +111,7 @@ export function createWebFamdOwners({ files, assets, archiveText, createFile }: 
     /** Before the user's box, mark, link or version goes into `X.famd`, and before a stroke of this note or PDF is saved. */
     beforeChange: async (path: string, touchesFamd = true) => {
       const asked = await ask(path)
-      if (!asked || asked.archive) return () => Promise.resolve()
+      if (!asked || asked.archive) return () => owners.saved(famdOf(path))
       if (asked.row.write === 'blocked' || asked.row.write === 'refused') throw blocked(asked)
       if (!touchesFamd || asked.row.write !== 'copy-then-famd') return () => Promise.resolve()
       await owners.keepCopy(asked)
@@ -116,7 +119,7 @@ export function createWebFamdOwners({ files, assets, archiveText, createFile }: 
       return async () => { if (famdPath) await owners.wrote(famdPath) }
     },
     /** True: `X.famd` goes along. The conflict copy is kept first where the rule wants one. */
-    goesAlong: async (operation: 'rename' | 'move' | 'trash', path: string) => {
+    goesAlong: async (operation: 'rename' | 'move' | 'trash' | 'share' | 'duplicate', path: string) => {
       if (alone(path)) return { follow: true, asked: false }
       const answer = await owners.before(operation, path)
       return { follow: answer?.follow ?? true, asked: answer !== null }

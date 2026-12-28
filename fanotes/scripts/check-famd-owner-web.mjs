@@ -49,6 +49,14 @@ const make = (name, whose) => {
 }
 const WHOSE = ['pdf', 'note', 'unclear']
 for (const kind of ['zeigen', 'schreiben', 'umbenennen', 'verschieben', 'loeschen']) for (const whose of WHOSE) make(`${kind}-${whose}`, whose)
+// Read, but damaged. `kaputt`: a PDF is here, `allein`: none.
+for (const kind of ['kaputt', 'allein']) for (const what of ['schreiben', 'umbenennen', 'verschieben', 'loeschen', 'doppelt']) {
+  const name = `${kind}-${what}`
+  make(name, 'note')
+  files[`${name}.famd`] = files[`${name}.famd`].slice(0, -40)
+  if (kind === 'allein') pdfs.splice(pdfs.indexOf(`${name}.pdf`), 1)
+}
+files['Kopie.md'] = files['Kopie 2.md'] = '# Kopie\n'
 const original = { ...files }
 const stored = () => page.evaluate(async () => {
   const out = { files: {}, pdfs: [] }
@@ -127,6 +135,31 @@ try {
       const again = await stored()
       ok(`undo, ${whose}: everything is back as it was`, !back.error && again.pdfs.includes(`${name}.pdf`) && again.files[`${name}.famd`] === original[`${name}.famd`], back.error)
     }
+  }
+  // Read, but damaged: it goes along byte for byte, and nobody writes into it.
+  for (const kind of ['kaputt', 'allein']) {
+    const kept = (after, name) => {
+      const copies = Object.entries(after.files).filter(([file]) => file.startsWith(`${name} (Konflikt`))
+      return kind === 'kaputt' ? copies.length === 1 && copies[0][1] === original[`${name}.famd`] : copies.length === 0
+    }
+    const name = (what) => `${kind}-${what}`
+    const boxed = await call('mergeNoteTextFields', `${name('schreiben')}.md`, { upserts: [box], deletes: [] })
+    const saved = await call('writeFile', `${name('schreiben')}.md`, 'Neuer Text\n')
+    const renamed = await call('renameEntry', `${name('umbenennen')}.md`, `${name('umbenennen')}-neu.md`)
+    const moved = await call('moveEntry', `${name('verschieben')}.md`, 'Ordner')
+    const copyTo = kind === 'kaputt' ? 'Kopie' : 'Kopie 2'
+    const doubled = await call('famdOwner', `${name('doppelt')}.md`, 'duplicate', `${copyTo}.md`)
+    const after = await stored()
+    const same = (what, at) => after.files[at] === original[`${name(what)}.famd`]
+    ok(`damaged, ${kind}: nobody writes into it, the text is saved`, Boolean(boxed.error) && !saved.error && same('schreiben', `${name('schreiben')}.famd`) && after.files[`${name('schreiben')}.md`] === 'Neuer Text\n', boxed.error ?? 'written')
+    ok(`damaged, ${kind}: renamed with its note`, !renamed.error && same('umbenennen', `${name('umbenennen')}-neu.famd`) && kept(after, name('umbenennen')), renamed.error)
+    ok(`damaged, ${kind}: moved with its note`, !moved.error && same('verschieben', `Ordner/${name('verschieben')}.famd`) && kept(after, name('verschieben')), moved.error)
+    ok(`damaged, ${kind}: duplicated byte for byte`, !doubled.error && same('doppelt', `${copyTo}.famd`) && same('doppelt', `${name('doppelt')}.famd`) && kept(after, name('doppelt')), doubled.error)
+    const trashed = await call('trashEntry', `${name('loeschen')}.md`)
+    const without = await stored()
+    const back = await call('restoreTrashed', trashed.value)
+    const again = await stored()
+    ok(`damaged, ${kind}: deleted with its note and back`, !trashed.error && !back.error && !(`${name('loeschen')}.famd` in without.files) && again.files[`${name('loeschen')}.famd`] === original[`${name('loeschen')}.famd`] && kept(again, name('loeschen')), trashed.error ?? back.error)
   }
 } catch (error) {
   ok('the check ran to its end', false, error?.stack ?? error)

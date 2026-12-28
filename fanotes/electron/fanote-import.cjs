@@ -24,7 +24,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { makeFolders } = require('./folder-guard.cjs')
 const store = require('./fanote-store.cjs')
-const { famdFacts, famdOwner } = require('./famdOwner.mjs')
+const { famdOwner, readFamdFacts } = require('./famdOwner.mjs')
 const layout = require('./fanote-layout.cjs')
 const { ALIASES_PATH, UNREADABLE, assertReadable, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 const { planCompanion } = require('./fanote-companion.cjs')
@@ -486,13 +486,8 @@ const companionOwnerOf = async (loc, mains, famdPath, archives = null) => {
   return answer.owner === 'pdf' ? Math.max(0, pdf) : mains.indexOf(answer.note)
 }
 
-/** What the rule needs of handwriting. What cannot be parsed is told by its text alone. */
-const famdFactsOf = (text) => {
-  const { parseFamd, stripFamdPayload } = require('./famd.cjs')
-  let payload = null
-  try { payload = parseFamd(text, { unpack: false }).payload } catch { /* the text in front counts */ }
-  return famdFacts(stripFamdPayload(text), payload)
-}
+/** What the rule needs of handwriting. */
+const famdFactsOf = (text) => readFamdFacts(text, require('./famd.cjs'))
 
 /** Handwriting on a PDF that is not here, beside a text it is no drawing of (copied before its PDF): it is not the text's. */
 const waitsForPdf = async (loc, famdPath, textPath, read = (file) => fsp.readFile(file, 'utf8')) => {
@@ -2321,7 +2316,7 @@ const createImporter = (config = {}) => {
         if (ctx.loc.offlineUnder(family.main.path)) return left('offline')
         if (family.problem) return left(family.problem)
         // One line for the name (docs/FANOTE_FORMAT.md 11.6), not one for each file.
-        if (family.unclear) return left(family.kind === 'famd' ? 'same-name' : 'nothing')
+        if (family.unclear) return left(family.kind !== 'famd' ? 'nothing' : famdProblem(await fsp.readFile(await ctx.loc.physical(family.main.path))) ?? 'same-name')
         if (ctx.inkWaits && family.kind === 'famd' && !family.side) return left(ctx.inkWaits)
         if (ctx.waiting.has(fold(`${family.dir}${family.stem}`)) || (unsure && (family.famd || family.kind === 'famd')) || inUnreadable(family)) return left('unreadable')
         // The drive takes nothing now: like a write that fails further on, and not a folder that is read-only.

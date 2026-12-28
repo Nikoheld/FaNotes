@@ -2698,6 +2698,8 @@
   "Die Handschrift ist gerade in Gebrauch. Versuche es gleich noch einmal. Es wurde nichts überschrieben.": "La scrittura a mano è in uso in questo momento. Riprova tra poco. Non è stato sovrascritto nulla.",
   "Die Handschrift ist noch nicht auf diesem Tablet angekommen. Sie erscheint nach der Synchronisierung von selbst.": "La scrittura a mano non è ancora arrivata su questo tablet. Apparirà da sola dopo la sincronizzazione.",
   "Die Handschrift liess sich nicht zurückholen. Der Text bleibt stehen.": "Non è stato possibile recuperare la scrittura a mano. Il testo resta.",
+  "Die Handschrift unter dem Namen „{p1}“ ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.": "La scrittura salvata con il nome «{p1}» è danneggiata. Resta com’è, quindi qui non puoi scrivere a mano.",
+  "Die Handschrift unter diesem Namen ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.": "La scrittura con questo nome è danneggiata. Resta com’è, quindi qui non puoi scrivere a mano.",
   "Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.": "La scrittura a mano è ancora in caricamento – attendi un attimo e salva di nuovo.",
   "Die Handschrift wird noch geladen – bitte kurz warten.": "La scrittura a mano è ancora in caricamento – attendi un attimo.",
   "Die Handschrift-Vorschau ist abgestürzt": "L’anteprima della scrittura a mano si è bloccata",

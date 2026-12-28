@@ -67,6 +67,11 @@ function openFile(filePath, maxChars) {
   return ask({ op: 'open', filePath, maxChars })
 }
 
+/** What "whose is it" needs of a large file (famdOwner.mjs `readFamdFacts`). */
+function ownerFacts(filePath) {
+  return ask({ op: 'ownerFacts', filePath })
+}
+
 /** A new text or new statistics beside the stored ink. `expect` as for `composeMarkdown`. */
 function composeFile(filePath, markdown, paperStyle, maxChars, expect = null) {
   return ask({ op: 'compose', filePath, markdown, paperStyle, maxChars, ...(expect ? { expect } : {}) })
@@ -97,6 +102,7 @@ module.exports = {
   composeInk,
   inspectDrawing,
   openFile,
+  ownerFacts,
   rewriteText,
   composeMarkdown,
 }

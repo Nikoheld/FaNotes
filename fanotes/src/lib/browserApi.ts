@@ -1074,7 +1074,20 @@ export function createBrowserApi(): FaNotesApi {
     getFastTree: async () => { await ready; return buildTree() },
     getTree: async () => { await ready; return buildTree() },
     entryMissing: async () => false,
-    famdOwner: async (rawPath) => { await ready; return famdOwners.info(resolveStored(normalizePath(rawPath), true)) },
+    famdOwner: async (rawPath, operation, copyTo) => {
+      await ready
+      const path = resolveStored(normalizePath(rawPath), true)
+      if (operation) {
+        const { follow } = await famdOwners.goesAlong(operation, path)
+        const info = await famdOwners.info(path)
+        const damaged = files.get(companionNotePath(path, '.famd'))?.content
+        if (operation === 'duplicate' && copyTo && follow && info?.outcome === 'damaged' && damaged !== undefined) {
+          const target = companionNotePath(resolveStored(normalizePath(copyTo), true), '.famd')
+          await rewriteRecord(target, (stored) => (stored === undefined ? damaged : null))
+        }
+      }
+      return famdOwners.info(path)
+    },
     pdfOwnName: async (rawPath) => { await ready; return famdOwners.pdfNameFor(resolveStored(normalizePath(rawPath), true)) },
     readFile: async (rawPath) => {
       await ready
