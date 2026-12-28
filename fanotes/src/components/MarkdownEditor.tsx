@@ -1392,7 +1392,8 @@ const livePreview = ViewPlugin.fromClass(class {
 
   update(update: ViewUpdate) {
     const reparsed = syntaxTree(update.startState) !== syntaxTree(update.state)
-    const modeChanged = update.startState.facet(showMarksFacet) !== update.state.facet(showMarksFacet)
+    // Pictures are found from the note's folder: they are drawn anew when it moves.
+    const modeChanged = update.startState.facet(showMarksFacet) !== update.state.facet(showMarksFacet) || update.startState.facet(notePathFacet) !== update.state.facet(notePathFacet)
     if (update.docChanged || update.selectionSet || update.viewportChanged || reparsed || modeChanged) {
       if (update.docChanged) primeDocFlags(update.startState.doc, update.state.doc, update.changes)
       const built = buildLivePreviewDecorations(update.view)
@@ -2210,6 +2211,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       history: new Compartment(),
       live: new Compartment(),
       marks: new Compartment(),
+      path: new Compartment(),
     }),
     [],
   )
@@ -2417,15 +2419,25 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     },
   }), [readOnly, notePath])
 
+  /**
+   * What is remembered for the note goes by its path, and a renamed or moved note keeps this editor (its key is the note's name,
+   * lib/noteMoves). A text box: no remembered caret, folds or sheet anchoring (they belong to a whole note), its own undo key.
+   */
+  const keptUnderRef = useRef({ caret: '', history: '', folds: foldKey })
+  const boxHistory = embedded?.historyKey
+  useLayoutEffect(() => {
+    Object.assign(keptUnderRef.current, { caret: boxHistory === undefined ? notePath : '', history: boxHistory ?? notePath, folds: foldKey })
+    const view = viewRef.current
+    if (view && view.state.facet(notePathFacet) !== notePath) view.dispatch({ effects: compartments.path.reconfigure(notePathFacet.of(notePath)) })
+  }, [boxHistory, compartments, foldKey, notePath])
+
   // The note tab is visible in the same commit. CodeMirror's content node has
   // to exist before that commit yields, or the first keystrokes miss the editor.
   useLayoutEffect(() => {
     const host = hostRef.current
     if (!host) return
-    // A text box: no remembered caret, folds or sheet anchoring (they belong to a whole note), its own undo key.
     const box = embeddedRef.current
-    const caretKey = box ? '' : notePath
-    const historyKey = box ? box.historyKey : notePath
+    const kept = keptUnderRef.current
     const changeScheduler = createTrailingValueScheduler((readContent: () => string) => {
       const nextContent = readContent()
       appTextRef.current = nextContent
@@ -2450,7 +2462,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     ])
 
     // Heading folds: restored once the document has text, saved (debounced) when a fold or the text changes.
-    const foldPath = foldKeyRef.current
+    const foldPath = kept.folds
     const storedFolds = foldPath ? recallHeadingFolds(foldPath) : []
     keptFoldsRef.current = new Set(foldPath ? recallKeptHeadingFolds(foldPath) : [])
     let foldsReady = !storedFolds.length
@@ -2459,17 +2471,17 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     let caretToRemember: { anchor: number; head: number } | null = null
     const persistCaret = () => {
       if (caretTimer !== null) { window.clearTimeout(caretTimer); caretTimer = null }
-      if (caretToRemember && caretKey) rememberNoteCaret(caretKey, caretToRemember)
+      if (caretToRemember && kept.caret) rememberNoteCaret(kept.caret, caretToRemember)
       caretToRemember = null
     }
     let foldView: EditorView | null = null
     const persistFolds = () => {
       foldTimer = null
-      if (!foldPath || !foldView) return
+      if (!kept.folds || !foldView) return
       const { state: current } = foldView
       const lines: number[] = []
       foldedRanges(current).between(0, current.doc.length, (from) => { lines.push(current.doc.lineAt(from).number) })
-      rememberHeadingFolds(foldPath, foldKeysForLines(current.doc.toString(), lines), undefined, undefined, keptFoldsRef.current)
+      rememberHeadingFolds(kept.folds, foldKeysForLines(current.doc.toString(), lines), undefined, undefined, keptFoldsRef.current)
     }
     keepFoldsRef.current = persistFolds
     const applyStoredFolds = () => {
@@ -2493,7 +2505,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         compartments.history.of(history()),
         tableWidgetState,
         compartments.live.of([]),
-        notePathFacet.of(notePath),
+        compartments.path.of(notePathFacet.of(notePath)),
         // The paper scroller (not .cm-scroller) pans the sheet. "Fixed" gutters
         // are `position: sticky; left: 0` and would ride over the first glyphs
         // (82% white) whenever the zoomed sheet is scrolled sideways.
@@ -2615,7 +2627,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         }),
         EditorView.updateListener.of((update) => {
           if (update.transactions.some((transaction) => transaction.docChanged && transaction.annotation(Transaction.addToHistory) !== false && !transaction.isUserEvent('undo') && !transaction.isUserEvent('redo'))) onNewStepRef.current?.()
-          if (update.selectionSet && caretKey) {
+          if (update.selectionSet && kept.caret) {
             // The caret is remembered per note on this device (not in the note file, no edit).
             const { anchor, head } = update.state.selection.main
             caretToRemember = { anchor, head }
@@ -2654,14 +2666,14 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           }
         }),
     ]
-    const remembered = caretKey ? recallNoteCaret(caretKey) : null
+    const remembered = kept.caret ? recallNoteCaret(kept.caret) : null
     const rememberedSelection = remembered
       ? EditorSelection.single(snapOutOfInkMarkers(content, Math.min(remembered.anchor, content.length)), snapOutOfInkMarkers(content, Math.min(remembered.head, content.length)))
       : undefined
     const boxSelection = box
       ? (box.caret === 'all' ? EditorSelection.single(0, content.length) : EditorSelection.single(box.caret === 'end' ? content.length : Math.max(0, Math.min(box.caret, content.length))))
       : undefined
-    const restored = restoreHistoryState(historyKey, content, stateExtensions)
+    const restored = restoreHistoryState(kept.history, content, stateExtensions)
     // A new note under a name that was in use before: its selected title counts, not the caret kept with the old undo history.
     const state = (restored && rememberedSelection && !boxSelection ? restored.update({ selection: rememberedSelection }).state : restored)
       ?? EditorState.create({ doc: content, selection: boxSelection ?? rememberedSelection, extensions: stateExtensions })
@@ -2744,7 +2756,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       changeSchedulerRef.current = null
       viewRef.current = null
       typeHereRef.current = null
-      rememberHistoryState(historyKey, view.state)
+      rememberHistoryState(kept.history, view.state)
       // Only a switch to a note that mounts a text editor holds keys; a PDF, or an editor closed on its own, holds nothing.
       view.destroy()
     }

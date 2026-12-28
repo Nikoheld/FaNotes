@@ -240,6 +240,22 @@ const run = async () => {
     const next = save(versions, versions.add('/Alt.famd', { ino: 1, size: 5, mtimeMs: 1 }, file), '/Neu.famd', file, page([B, O]), 2)
     assert.deepEqual([inkOf(next.text), next.seen, next.theirs], [['b', 'o'], undefined, undefined])
   })
+  await test('the app renamed the note or its folder: the open page stays a version of that file, also after its text was saved', () => {
+    const versions = createInkVersions()
+    const at = { ino: 1, size: 5, mtimeMs: 1 }
+    const name = versions.add('/fach/Alt.famd', at, famd(NOTE, page([A, B])))
+    const beside = versions.add('/fachlich/Alt.famd', at, 'x')
+    versions.moved('/fach/Alt.famd', '/fach/Neu.famd')
+    versions.moved('/fach', '/kurs')
+    assert.deepEqual(versions.get(name, '/kurs/Neu.famd').identity, at)
+    assert.equal(versions.get(name, '/kurs/Neu.famd').apart, undefined)
+    assert.equal(versions.get(beside, '/fachlich/Alt.famd').apart, undefined, 'another folder that only begins alike')
+    assert.deepEqual([versions.knowsIn('/kurs'), versions.knowsIn('/fach')], [true, false])
+    // The text was typed on and saved under the new name since the board was made: that is no other note.
+    const typed = famd('# N\n\nAlt. Und weiter.\n', page([A, B]))
+    const next = save(versions, name, '/kurs/Neu.famd', typed, page([B, O]), 2)
+    assert.deepEqual([inkOf(next.text), next.theirs], [['b', 'o'], undefined])
+  })
   await test('a page that is known no more: what is in the file stays, unless it is the very file the window wrote', () => {
     const versions = createInkVersions({ maxCount: 1 })
     const name = versions.add('/n.famd', { ino: 1, size: 5, mtimeMs: 1 }, famd(NOTE, page([A, B])))
