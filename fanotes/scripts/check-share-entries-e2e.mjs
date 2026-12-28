@@ -6,12 +6,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, quit, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_000, previewIdleMs: 600_000 })
 const { ok, failed } = createReporter()
 const flag = process.env.FANOTES_SHARE_ENTRIES_FLAG !== '0'
 const label = process.env.FANOTES_SHARE_ENTRIES_LABEL || (flag ? 'converted' : 'loose')
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'share-entries-'))
+const base = tempFolder('share-entries-')
 const PASSWORD = 'correct horse battery staple'
 const site = await startSite(base)
 const owner = createProfile('se-owner-', { experimentalFanoteFormat: flag })
@@ -164,6 +165,6 @@ try {
   await site.stop().catch(() => undefined)
   owner.dispose()
   friend.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 process.exit(failed() ? 1 : 0)

@@ -7,9 +7,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import { createServer } from 'vite'
 import { connectApp } from './lib/connect-app.mjs'
+import { tempFolder } from './lib/temp-folder.cjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const lesson = (id, day, from, to, subject, extra = {}) => ({ id, start: `${day}T${from}:00`, end: `${day}T${to}:00`, text: subject, comment: '', room: 'B101', teachers: ['MUE'], courseId: subject, courseName: subject, status: '', eventType: '0_stp', timetableText: subject, marker: '', substitute: '', ...extra })
@@ -99,8 +99,7 @@ if (process.env.FANOTES_KANTI_DESKTOP === '1' && fs.existsSync(join(root, 'dist'
 }
 if (!playwright || !xvfb || !fs.existsSync(electron)) { console.log('kanti tab: desktop part skipped'); process.exit(process.env.FANOTES_KANTI_DESKTOP === '1' ? 77 : 0) }
 const chromium = playwright.chromium ?? playwright.default.chromium
-const temporary = fs.mkdtempSync(join(process.env.TMPDIR || os.tmpdir(), 'fanotes-kanti-'))
-process.on('exit', () => { try { fs.rmSync(temporary, { recursive: true, force: true }) } catch { /* best effort */ } })
+const temporary = tempFolder('fanotes-kanti-')
 const home = join(temporary, 'home'), configHome = join(temporary, 'config'), runtime = join(temporary, 'runtime')
 const vault = join(home, 'Notizen'), userData = join(configHome, 'FaNotes')
 for (const directory of [home, configHome, runtime, vault, userData, join(vault, 'Mathe')]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 })

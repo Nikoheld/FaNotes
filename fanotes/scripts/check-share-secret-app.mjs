@@ -8,12 +8,14 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, launch, openFile, quit, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const { ok, failed } = createReporter()
 const keyring = process.env.FANOTES_KEYRING === '1'
 // Nothing of this run may reach a real server, not even before the test routes the site.
 const ARGS = ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', ...(keyring ? ['--password-store=gnome-libsecret'] : [])]
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'share-secret-app-'))
+const base = tempFolder('share-secret-app-')
 const site = await startSite(base)
 
 const made = ['Alpha', 'Beta', 'Gamma'].map((name) => ({ name, id: randomBytes(16).toString('hex'), ownerKey: randomBytes(32).toString('base64url'), text: `# ${name}\n\nSynthetischer Text ${name}.` }))
@@ -47,14 +49,11 @@ fs.utimesSync(interrupted, past, past)
 const sealedValue = () => { try { return JSON.parse(fs.readFileSync(configPath, 'utf8')).settings.shareRecent } catch { return '' } }
 const prefix = keyring ? /^fanotes-secret-v1:/u : /^fanotes-secret(-file)?-v1:/u
 /** Files of the profile that contain one of the owner keys (the ids of shares also appear in Chromium's caches). */
-const readable = (directory = profile.userData) => fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-  const file = path.join(directory, entry.name)
-  if (entry.isDirectory()) return readable(file)
-  if (!entry.isFile()) return []
+const readable = () => vaultFiles(profile.userData, { hidden: true }).filter((name) => {
   let bytes
-  try { bytes = fs.readFileSync(file) } catch { return [] }
-  const named = /^(config\.json|\.fanotes-)/u.test(entry.name)
-  return made.some((share) => bytes.includes(share.ownerKey) || (named && bytes.includes(share.id))) ? [path.relative(profile.userData, file)] : []
+  try { bytes = fs.readFileSync(path.join(profile.userData, name)) } catch { return false }
+  const named = /^(config\.json|\.fanotes-)/u.test(path.basename(name))
+  return made.some((share) => bytes.includes(share.ownerKey) || (named && bytes.includes(share.id)))
 })
 
 let running = null
@@ -169,6 +168,6 @@ try {
   if (running) await stop(running.app, running.browser).catch(() => undefined)
   await site.stop().catch(() => undefined)
   profile.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 process.exit(failed() ? 1 : 0)

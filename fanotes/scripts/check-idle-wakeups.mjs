@@ -10,10 +10,10 @@ import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -30,7 +30,7 @@ const chromium = playwright.chromium ?? playwright.default.chromium
 const seconds = Number(process.env.FANOTES_IDLE_SECONDS || 12)
 const report = process.env.FANOTES_IDLE_REPORT === '1'
 const sendingOff = process.env.FANOTES_IDLE_SENDING === 'off'
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-idle-'))
+const temporary = tempFolder('fanotes-idle-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -308,7 +308,7 @@ try {
   await browser?.close().catch(() => {})
   try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
   await sleep(800)
-  fs.rmSync(temporary, { recursive: true, force: true })
+  removeFolder(temporary)
 }
 
 for (const r of results) {

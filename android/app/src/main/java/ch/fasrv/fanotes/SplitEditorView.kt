@@ -59,6 +59,9 @@ class SplitEditorView(context: Context, private val embedded: Boolean = false) :
     private var escapeArmed = false
     internal var onFocusLeft: () -> Unit = {}
     val spelling = SpellingController(this)
+
+    /** As in the main view: Android's own spell checker holds up the main thread in a large note; [spelling] goes on. */
+    override fun isSuggestionsEnabled(): Boolean = !ch.fasrv.fanotes.desk.isLargeNote(length()) && super.isSuggestionsEnabled()
     private var touchX = 0f
     private var touchY = 0f
     var onVisibleEdit: (String, String) -> Unit = { _, _ -> }
