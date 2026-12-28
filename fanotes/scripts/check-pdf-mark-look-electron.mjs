@@ -101,6 +101,11 @@ const popout = (file) => until(async () => {
 /** The paint before this change, for the pictures: the colour lies over the letters. */
 const OLD = `.pdf-note-marks{display:none!important}
 .pdf-anchored-mark[style*="--pdf-mark"]:not(.pdf-anchored-mark-partial,.pdf-anchored-mark-underline),.pdf-anchored-mark-part[style*="--pdf-mark"]:not(.pdf-anchored-mark-underline){background:color-mix(in srgb,var(--pdf-mark) 55%,transparent);box-shadow:inset 0 -1px 0 color-mix(in srgb,var(--pdf-mark) 65%,#000)}`
+/** Opens a PDF and waits until it is the one in the view: the pages of the one before have the same numbers. */
+const openPdf = async (name) => {
+  await openFile(page, name)
+  await page.locator('.pdf-note-identity strong').getByText(name, { exact: true }).waitFor({ state: 'attached', timeout: 30_000 })
+}
 const show = async (where, pageNo) => {
   await where.waitForSelector(`[data-pdf-page="${pageNo}"]`, { state: 'attached', timeout: 30_000 })
   await where.evaluate((n) => document.querySelector(`[data-pdf-page="${n}"]`).scrollIntoView({ block: 'start' }), pageNo)
@@ -156,7 +161,7 @@ try {
   await sleep(600)
   await dismissNotices(page)
   if (process.env.FANOTES_MARK_LOOK_SPEED) {
-    await openFile(page, 'Viel')
+    await openPdf('Viel')
     await show(page, 1)
     const run = () => page.evaluate(async () => {
       const scroller = document.querySelector('.unified-note-view')
@@ -187,7 +192,7 @@ try {
     const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)].toFixed(1)
     for (const [name, list] of Object.entries(rows)) console.log(`  300 marks a page, ${name}: frame median ${middle(list.map((row) => row.median))} ms, 95 % ${middle(list.map((row) => row.p95))} ms`)
   } else {
-    await openFile(page, 'Farben')
+    await openPdf('Farben')
     await show(page, 1)
     await check('light paper: five colours, black letters stay black', async () => {
       await colours(page, 1, SHEETS[0], 7, 25)
@@ -270,12 +275,16 @@ try {
     })
     await check('zoomed out to the limit the page starts at the top, and the marks stay on their words', async () => {
       await page.evaluate(() => document.querySelector('[data-pdf-page="1"]').scrollIntoView({ block: 'start' }))
+      const percent = () => page.locator('.pdf-zoom-button').first().textContent()
       for (let step = 0; step < 14; step += 1) {
         const button = page.locator('button[aria-label="Verkleinern"]').first()
-        if (await button.isDisabled().catch(() => true)) break
+        const before = await percent()
+        if (await button.isDisabled()) break
         await button.click()
-        await sleep(120)
+        // The percentage and the button's own state change together: only then the button says whether there is a next step.
+        await until(async () => await percent() !== before, `the zoom leaves ${before}`)
       }
+      assert.ok(await page.locator('button[aria-label="Verkleinern"]').first().isDisabled(), `the limit is reached (${await percent()})`)
       await sleep(900)
       const gap = await gapAbove(page)
       assert.ok(gap <= 20, `${gap} px above the page`)
@@ -317,14 +326,14 @@ try {
       await sleep(900)
     })
     await check('dark theme: the page and its marks stay as they are', async () => {
-      await openFile(page, 'Farben')
+      await openPdf('Farben')
       await show(page, 1)
       await page.evaluate(() => { document.documentElement.classList.add('theme-dark'); document.documentElement.style.colorScheme = 'dark' })
       await sleep(300)
       await colours(page, 1, SHEETS[0], 7, 25)
     })
     await check('300 marks on a page are one blended layer', async () => {
-      await openFile(page, 'Viel')
+      await openPdf('Viel')
       await show(page, 1)
       assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('[data-pdf-page="1"] .pdf-note-marks')].map((layer) => layer.childElementCount)), [300])
     })

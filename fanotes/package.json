@@ -161,6 +161,7 @@
     "check:cpu-profile": "node scripts/check-cpu-profile.mjs",
     "check:sync-state-writes": "node scripts/check-sync-state-writes.mjs",
     "check:sync-old-name": "node scripts/check-sync-old-name.mjs",
+    "check:sync-lost-answer": "node scripts/check-sync-lost-answer.mjs",
     "check:another-note-cases": "node scripts/check-another-note-cases.mjs",
     "check:old-name-electron": "node scripts/check-old-name-electron.mjs",
     "check:closed-ink-canvases-electron": "node scripts/check-closed-ink-canvases-electron.mjs",

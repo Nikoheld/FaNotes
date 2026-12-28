@@ -1387,7 +1387,9 @@ await check('input/output errors that are about the share still pause', async ()
   const states = []
   for (let turn = 0; turn < 3; turn += 1) states.push(await nas.turns(1))
   assert.ok(states.includes('paused:io-error'), states.join(' '))
-  // Five bad files for ever do not stop the rest for ever.
+  // Five bad files for ever do not stop the rest for ever, not even one that takes longer than their errors.
+  const bad = unreadableFiles(nas, ...five)
+  nas.context.fault = async (call) => { if (call.target === nas.at('good.md') && call.op !== 'lstat') await sleep(50); return bad(call) }
   nas.write('good.md', '# good\n')
   await until(nas, async () => (await inAccount(account)).includes('good.md'), 'the good file arrives')
   assert.equal((await inAccount(account)).length, 13)
