@@ -2,10 +2,10 @@
 
 require('./lib/test-run.cjs')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { spawnSync } = require('node:child_process')
+const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 const args = Object.fromEntries(process.argv.slice(2).flatMap((value, index, values) => value.startsWith('--') ? [[value.slice(2), values[index + 1]]] : []))
 const executable = path.resolve(args.executable || path.join(__dirname, '..', 'release', 'linux-unpacked', 'fanotes'))
@@ -22,7 +22,7 @@ const clockTicks = Number(spawnSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }
 if (process.platform !== 'linux') throw new Error('Die Linux-Startmessung kann nur unter Linux ausgeführt werden.')
 if (!fs.statSync(executable).isFile()) throw new Error(`FaNotes-Programm nicht gefunden: ${executable}`)
 
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-startup-measure-'))
+const temporary = tempFolder('fanotes-startup-measure-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -345,7 +345,7 @@ void (async () => {
     if (slowestEditor >= budgetMs) throw new Error(`Startbudget überschritten: langsamster Editor ${slowestEditor.toFixed(0)} ms, Ziel < ${budgetMs} ms.`)
     if (highestStartupCpu >= cpuBudgetSeconds) throw new Error(`CPU-Startbudget überschritten: höchster Lauf ${highestStartupCpu.toFixed(2)} s, Ziel < ${cpuBudgetSeconds.toFixed(2)} s.`)
   } finally {
-    fs.rmSync(temporary, { recursive: true, force: true })
+    removeFolder(temporary)
   }
 })().catch((error) => {
   console.error(error instanceof Error ? error.stack : String(error))

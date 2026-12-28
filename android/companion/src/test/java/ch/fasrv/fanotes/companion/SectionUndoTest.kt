@@ -64,6 +64,25 @@ class SectionUndoTest {
         return editor
     }
 
+    /**
+     * The note [name] with its readings in the test's hand: after [hold] the next one ends only behind [go]. Without that it can
+     * be over the moment it is started, though the main looper stands still: `withContext` goes on at once, without the looper,
+     * when its block on the other thread has ended before the caller gives way.
+     */
+    private inner class HeldReading(name: String, doc: InkDocument) {
+        private var latch = CountDownLatch(0)
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val editor: NoteEditorController
+
+        init {
+            assertTrue(runBlocking { open(name, doc).close() })
+            editor = ready(NoteEditorController(model.graph, scope, "$name.md", beforeParse = { latch.await(30, TimeUnit.SECONDS) }))
+        }
+        fun hold() { latch = CountDownLatch(1) }
+        fun go() = latch.countDown()
+        fun close() { go(); assertTrue(runBlocking { editor.close() }); scope.cancel() }
+    }
+
     private fun reopen(editor: NoteEditorController, name: String): NoteEditorController {
         assertTrue(runBlocking { editor.close() })
         idle()
@@ -421,31 +440,28 @@ class SectionUndoTest {
 
     @Test fun undoAndRedoDoNothingWhileTheNoteIsReadAgain() {
         for (redo in listOf(false, true)) {
-            assertTrue(runBlocking { open("Reading$redo", two()).close() })
-            // The reading waits for [go]: on a busy machine it could else be over before the test goes on.
-            var go = CountDownLatch(0)
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-            val editor = ready(NoteEditorController(model.graph, scope, "Reading$redo.md", beforeParse = { go.await(30, TimeUnit.SECONDS) }))
+            val reading = HeldReading("Reading$redo", two())
+            val editor = reading.editor
             editor.toggleSection("b")
             if (redo) editor.undo()
             assertTrue(runBlocking { editor.save() })
             val page = editor.page()
-            go = CountDownLatch(1)
+            reading.hold()
             editor.load()
             assertTrue(editor.loading)
             if (redo) editor.redo() else editor.undo()
             assertEquals(page, editor.page())
             assertFalse(editor.dirty)
-            go.countDown()
+            reading.go()
             ready(editor)
             assertEquals(page, editor.page())
-            assertTrue(runBlocking { editor.close() })
-            scope.cancel()
+            reading.close()
         }
     }
 
     @Test fun aTitleThatAReadingTakesAwayIsSaid() {
-        val editor = open("Said", two())
+        val reading = HeldReading("Said", two())
+        val editor = reading.editor
         editor.setSectionTitle("b", "Mitose")
         val hand = Rubbing(editor)
         // Rests where nothing is written.
@@ -458,12 +474,15 @@ class SectionUndoTest {
         runBlocking { editor.save() }
         assertFalse("the reading waits for the hand", editor.loading)
         assertEquals(null, editor.sectionNotice)
+        reading.hold()
         editor.setSectionTitle("a", "Zellkern")
         assertTrue(editor.loading)
         assertEquals(t(R.string.note_changed_meanwhile), editor.sectionNotice)
+        reading.go()
         ready(editor)
         assertEquals(3, editor.ink().size)
         assertFalse("Zellkern" in editor.words())
+        reading.close()
     }
 
     // ---- one order for everything ------------------------------------------------------------------------------------------

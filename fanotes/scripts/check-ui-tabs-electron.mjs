@@ -3,6 +3,7 @@
 import fs from 'node:fs'
 import { sleep, until } from './lib/desktop-flow.mjs'
 import { uiFlow } from './lib/ui-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 await uiFlow('ui tabs electron', { 'Kurz.md': '# Kurz\n' }, async ({ page, vault, file, ok, step, row, editorText, endOf }) => {
   const tabs = () => page.evaluate(() => [...document.querySelectorAll('.note-tab')].map((tab) => `${tab.title.replace(/\.md$/u, '')}${tab.classList.contains('is-preview') ? '*' : ''}${tab.classList.contains('active') ? '!' : ''}`).join(' '))
@@ -44,20 +45,20 @@ await uiFlow('ui tabs electron', { 'Kurz.md': '# Kurz\n' }, async ({ page, vault
     await page.keyboard.press('End'); await page.keyboard.press('Enter'); await page.keyboard.type('Licht bricht sich.')
     await sleep(300)
     await row('Alpha').click()
-    const named = () => fs.readdirSync(vault, { recursive: true }).find((name) => /(?:^|\/)Optik\.md$/u.test(String(name)))
+    const named = () => vaultFiles(vault).find((name) => /(?:^|\/)Optik\.md$/u.test(name))
     await until(() => Boolean(named()), 'the note under its title')
     await until(() => fs.readFileSync(file(named()), 'utf8').includes('Licht bricht sich.'), 'its text on disk', 8000).catch(() => undefined)
     const text = fs.readFileSync(file(named()), 'utf8')
     ok('it takes that title as its name when it is left', text.startsWith('# Optik\n') && text.includes('Licht bricht sich.'), JSON.stringify(text.slice(0, 80)))
     ok('leaving it shows no error', await page.locator('.toast.error').count() === 0, (await page.locator('.toast.error').allInnerTexts()).join(' | '))
-    ok('and no copy under the old name stays', !fs.readdirSync(vault, { recursive: true }).some((name) => /Unbenannt/u.test(String(name))))
+    ok('and no copy under the old name stays', !vaultFiles(vault, { hidden: true, folders: true }).some((name) => /Unbenannt/u.test(name)))
 
     // Names a note does not take by itself: the calendar's in the main folder, a conflict copy's. No message either.
     for (const title of ['Kalender', 'Optik (Konflikt Laptop 2026-12-25 20-15)']) {
-      const before = new Set(fs.readdirSync(vault, { recursive: true }).map(String))
+      const before = new Set(vaultFiles(vault))
       await page.locator('.cm-content').click()
       await page.keyboard.press('Control+n')
-      const added = () => fs.readdirSync(vault, { recursive: true }).map(String).find((name) => /(?:^|\/)Unbenannt[^/]*\.md$/u.test(name) && !before.has(name))
+      const added = () => vaultFiles(vault).find((name) => /(?:^|\/)Unbenannt[^/]*\.md$/u.test(name) && !before.has(name))
       await until(() => Boolean(added()), 'another new note')
       await until(async () => /Unbenannt/u.test(await editorText()), 'it in the editor'); await sleep(700)
       const first = added()

@@ -2,9 +2,9 @@
 
 require('./lib/test-run.cjs')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const { spawn, spawnSync } = require('node:child_process')
+const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 const args = Object.fromEntries(process.argv.slice(2).flatMap((value, index, values) => value.startsWith('--') ? [[value.slice(2), values[index + 1]]] : []))
 const executable = path.resolve(args.executable || path.join(__dirname, '..', 'release', 'linux-unpacked', 'fanotes'))
@@ -12,7 +12,7 @@ const strokeCount = Math.max(100, Math.min(5_000, Number(args.strokes) || 2_000)
 const useDefaultEffects = args.effects === 'default'
 const timeoutMs = 25_000
 const clockTicks = Number(spawnSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).stdout.trim()) || 100
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-efficiency-measure-'))
+const temporary = tempFolder('fanotes-efficiency-measure-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -287,7 +287,7 @@ void (async () => {
   } finally {
     socket?.close()
     if (child.exitCode === null) child.kill('SIGKILL')
-    fs.rmSync(temporary, { recursive: true, force: true })
+    removeFolder(temporary)
   }
 })().catch((error) => {
   console.error(error instanceof Error ? error.stack : String(error))
