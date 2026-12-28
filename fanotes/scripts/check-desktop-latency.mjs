@@ -15,12 +15,13 @@ import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildVault, UNICODE_NOTE, todayStem } from './lib-latency-vault.mjs'
 import { referenceLoopMs } from './lib/convert-page-probe.mjs'
 import { connectApp } from './lib/connect-app.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -46,7 +47,7 @@ const CPU_THROTTLE = Number(process.env.FANOTES_LATENCY_THROTTLE || 4)
 const MAX_HEAP_GROWTH_MB = Number(process.env.FANOTES_LATENCY_MAX_HEAP_GROWTH_MB || 120)
 const NOTES_TO_OPEN = Number(process.env.FANOTES_LATENCY_NOTES || 60)
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-latency-'))
+const temporary = tempFolder('fanotes-latency-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -71,7 +72,7 @@ let output = ''
 child.stdout.on('data', (chunk) => { output += chunk })
 child.stderr.on('data', (chunk) => { output += chunk })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } fs.rmSync(temporary, { recursive: true, force: true }) }
+const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } removeFolder(temporary) }
 const fail = (message) => { console.error(`${message}\nelectron output (tail):\n${output.slice(-1500)}`); cleanup(); process.exit(1) }
 const watchdog = setTimeout(() => fail('watchdog: check did not finish in time'), Number(process.env.FANOTES_LATENCY_WATCHDOG_MS) || 8 * 60_000)
 
@@ -110,9 +111,10 @@ for (let attempt = 0; attempt < 90 && !page; attempt += 1) {
 }
 if (!page) fail('no app window')
 await page.waitForSelector('[role=treeitem]', { timeout: 90_000 }).catch(() => fail('file tree did not appear'))
+await page.evaluate(pauseMeter)
 await page.evaluate(() => {
   window.__long = []
-  new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__long.push({ at: entry.startTime, ms: entry.duration }) }).observe({ type: 'longtask', buffered: false })
+  window.__onPause((entry) => { window.__long.push({ at: entry.startTime, ms: entry.duration }) })
 })
 const SLOW_MS = Number(process.env.FANOTES_LATENCY_SLOW_MS || 0)
 // Runs at the end of the very task that puts the editor there, so that task gets longer.

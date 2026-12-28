@@ -3,13 +3,13 @@ import noLiveHost from './lib/no-live-host.cjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const executable = path.join(root, 'release/linux-unpacked/fanotes')
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-packaged-neural-'))
+const profile = tempFolder('fanotes-packaged-neural-')
 const debugPort = 29_000 + Math.floor(Math.random() * 5_000)
 const liveUrl = process.env.FANOTES_NEURAL_URL?.trim()
 const asset = fs.readdirSync(path.join(root, 'dist/assets'))
@@ -205,5 +205,5 @@ try {
     stop('SIGKILL')
     await Promise.race([closed, wait(1_000)])
   }
-  fs.rmSync(profile, { recursive: true, force: true })
+  removeFolder(profile)
 }

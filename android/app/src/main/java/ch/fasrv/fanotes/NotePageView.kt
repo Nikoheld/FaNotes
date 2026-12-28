@@ -103,6 +103,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
         // EditText.setText runs from the constructor and reports a selection
         // before the fields below exist. Stay quiet until init finishes.
         private var constructed = false
+
+        /**
+         * Android's own spell checker reads the whole text again for every word it finds: in a large note that holds up the main
+         * thread for minutes after a key. The app's own one ([spelling]) works beside it and goes on.
+         */
+        override fun isSuggestionsEnabled(): Boolean = !ch.fasrv.fanotes.desk.isLargeNote(length()) && super.isSuggestionsEnabled()
         private var detailsDownX = 0f
         private var detailsDownY = 0f
         private var touchX = 0f
@@ -1280,7 +1286,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
         foldMarks.setOnTouchListener { _, event ->
             if (event.actionMasked != MotionEvent.ACTION_UP) return@setOnTouchListener true
             val layout = foldMarks.layout ?: return@setOnTouchListener true
-            val line = layout.getLineForVertical((event.y + foldMarks.scrollY).toInt()).coerceAtLeast(0)
+            val at = (event.y + foldMarks.scrollY).toInt()
+            // The column ends with its last mark.
+            if (at >= layout.height) return@setOnTouchListener true
+            val line = layout.getLineForVertical(at).coerceAtLeast(0)
             onToggleHeading(line + 1)
             true
         }
@@ -2030,12 +2039,13 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 // A change made by the app (replace all, AI, a reload) is one undo step, not the end of the history (A-8).
                 editor.rememberChange(shown, visible, editor.selectionEnd.coerceAtLeast(0), selection.second)
             }
+            val another = path != boundPath
             boundPath = path
             boundFolds = folded
             writing = true
             batchingPreview = true
             try {
-                replaceEditorText(shown, visible)
+                replaceEditorText(shown, visible, another)
                 editor.setSelection(selection.first, selection.second)
             } finally {
                 batchingPreview = false
@@ -2065,11 +2075,14 @@ class NotePageView(context: Context) : FrameLayout(context) {
     /**
      * Applies an external note the way the desktop editor does: only the span
      * that differs is replaced, then the selection is mapped through it.
+     *
+     * A large text of [another] note is set as a whole. Android draws a text in blocks of a few lines; what replaces another text
+     * in one go becomes one single block, and every frame would draw all lines of the note.
      */
-    private fun replaceEditorText(current: String, next: String) {
+    private fun replaceEditorText(current: String, next: String, another: Boolean = false) {
         val editable = editor.text
         val change = ch.fasrv.fanotes.desk.minimalReplacement(current, next)
-        if (editable == null || change.from == 0 && change.to == current.length) {
+        if (editable == null || change.from == 0 && change.to == current.length || another && ch.fasrv.fanotes.desk.isLargeNote(change.insert.length)) {
             editor.setText(next)
             return
         }
@@ -2607,10 +2620,35 @@ class NotePageView(context: Context) : FrameLayout(context) {
             toolMemory = toolMemory.copy(recentColors = ch.fasrv.fanotes.ink.pushRecentColor(toolMemory.recentColors, hex))
             scheduleToolMemorySave()
         }
+        // With ink held by the lasso a colour is for that ink, as on the computer; the pen keeps its own.
+        if (builtTool == InkTool.LASSO && ink.session?.selection?.isNotEmpty() == true) {
+            paintSelection(hex)
+            if (custom && penCard.cardId == "color") closeCard()
+            return
+        }
         val next = if (toolMemory.drawingMode) latestStyle.copy(color = hex, colorEffect = "solid") else latestStyle.copy(color = hex)
         changePenStyle(next)
         if (builtTool != InkTool.PEN && ink.placingSymbol == null) onTool(InkTool.PEN)
         if (custom && penCard.cardId == "color") closeCard()
+    }
+
+    /** Paints the selected ink as one undo step; it stays selected. Construction lines keep the colour of their layer (desktop `recolorSelectedInk`). */
+    private fun paintSelection(color: String) {
+        val session = ink.session ?: return
+        val held = session.selection
+        val strokes = session.document.strokes
+        val painted = held.filterTo(HashSet()) { index ->
+            strokes.getOrNull(index)?.let { (it.extras["construction"] as? ch.fasrv.fanotes.json.JsonValue.Bool)?.value != true } == true
+        }
+        if (painted.all { strokes[it].color.equals(color, true) }) return
+        session.selectIndices(painted)
+        val changed = session.commitLasso("recolor", java.time.Instant.now().toString(), color)
+        session.selectIndices(held)
+        if (!changed) return
+        ink.refresh()
+        ink.onChanged()
+        ink.onInkNotice(ch.fasrv.fanotes.ink.InkNotice("success", ch.fasrv.fanotes.ink.lassoActionNotice("recolor")))
+        ink.onSelection(held.size)
     }
 
     /** Desktop `chooseQuickMenuColor`: the drawing pen keeps drawing; otherwise a colour is for writing. */
@@ -2955,9 +2993,13 @@ class NotePageView(context: Context) : FrameLayout(context) {
             listOf("ink-convert" to "Konvertieren", "ink-solve" to "Mathe-Löser", "ink-check" to "Mathe-Korrigierer").forEach { (action, label) ->
                 tools.addView(chip(label) { onToolbarAction(action) })
             }
-            listOf("move" to "Verschieben", "copy" to "Kopieren", "recolor" to "Färben", "delete" to "Löschen").forEach { (action, label) ->
+            listOf("copy" to "Kopieren", "recolor" to "Färben", "delete" to "Löschen").forEach { (action, label) ->
                 tools.addView(chip(label) {
                     val session = ink.session ?: return@chip
+                    if (action == "recolor") {
+                        paintSelection(style.color)
+                        return@chip
+                    }
                     // The copies stay selected, ready to be dragged to their place.
                     val copied = action == "copy" && session.selection.isNotEmpty()
                     if (copied) session.duplicateSelection(java.time.Instant.now().toString())
@@ -2967,7 +3009,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                         ink.onInkNotice(ch.fasrv.fanotes.ink.InkNotice("success", ch.fasrv.fanotes.ink.lassoActionNotice(action)))
                         ink.onSelection(session.selection.size)
                     }
-                }.also { if (action != "move") keepOnBar += it })
+                }.also { keepOnBar += it })
             }
             // Quarter turns about the middle of the selection (the round handle above it turns freely); one undo step each.
             listOf(Triple("rotate-ccw", "-90° drehen", -90.0), Triple("rotate-cw", "90° drehen", 90.0)).forEach { (icon, label, degrees) ->
@@ -4113,7 +4155,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
         foldGlyphSource = source
         foldGlyphFolds = folds
         foldGlyphList = glyphs
-        foldGlyphText = glyphs.joinToString("\n")
+        // Without the empty lines after the last mark: every line of this column is laid out while the note opens.
+        foldGlyphText = glyphs.joinToString("\n").trimEnd('\n')
         foldStructural = false
         return glyphs
     }

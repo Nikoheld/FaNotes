@@ -81,9 +81,9 @@ for (const [source, needle, label] of checks) {
 const assert = require('node:assert/strict')
 const { spawnSync } = require('node:child_process')
 const fsp = require('node:fs/promises')
-const os = require('node:os')
 const { assertDownloadSize, createQwenVisionService } = require('../electron/qwen-vision.cjs')
 const { assertModelDownloadUrl } = require('../electron/download-hosts.cjs')
+const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 assert.throws(() => assertDownloadSize(10, 4), /unvollständig/u)
 assert.throws(() => assertDownloadSize(3_000_000_000, 3_000_000_000), /gross/u)
@@ -107,7 +107,7 @@ assert.match(badTokens.stdout, /"code": "tokens-invalid"/u)
 assert.doesNotMatch(badTokens.stderr, /Traceback/u)
 
 async function assertRecognitionLockClears() {
-  const userData = await fsp.mkdtemp(path.join(os.tmpdir(), 'fanotes-qwen-lock-'))
+  const userData = tempFolder('fanotes-qwen-lock-')
   try {
     const service = createQwenVisionService({
       userDataPath: userData,
@@ -121,7 +121,7 @@ async function assertRecognitionLockClears() {
     assert.match(second.message, /nicht installiert/u)
     assert.doesNotMatch(second.message, /läuft bereits/u)
   } finally {
-    await fsp.rm(userData, { recursive: true, force: true })
+    removeFolder(userData)
   }
 }
 

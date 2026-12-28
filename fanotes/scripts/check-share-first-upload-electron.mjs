@@ -11,6 +11,8 @@ import { createProfile, createReporter, sleep, startSite, startSyncFront, until 
 import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
 import { Device, acceptShare, shareToEdit } from './lib/share-device.mjs'
 import { registerAccount } from './lib/user-share-steps.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1500, previewIdleMs: 600_000 })
 const { emptyFamdPayload, serializeFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
@@ -31,7 +33,7 @@ const tally = (strokes) => {
 
 const run = async (format, restart) => {
   const ok = (name, pass, detail) => report(`${format}${restart ? ', the owner quits before it was sent' : ''}: ${name}`, pass, detail)
-  const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'share-first-upload-'))
+  const base = tempFolder('share-first-upload-')
   const site = await startSite(base)
   const profiles = [createProfile('sfu-owner-', { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote', shapeSnapSensitivity: 0 }), createProfile('sfu-friend-', { diagnosticsNoticeSeen: true, shapeSnapSensitivity: 0 })]
   const folder = path.join(profiles[0].vault, 'Fach')
@@ -44,7 +46,7 @@ const run = async (format, restart) => {
   const [owner, friend] = [new Device(profiles[0], fronts[0].args), new Device(profiles[1], fronts[1].args)]
   /** The strokes in the friend's file; null while there is none (or none that can be read), which is not the same as an empty one. */
   const inFile = async (device) => { const { strokes } = await device.file(); return strokes ? tally(strokes) : null }
-  const inboxOf = (device) => fs.readdirSync(device.profile.vault, { recursive: true }).filter((name) => !/(?:^|\/)\./u.test(name))
+  const inboxOf = (device) => vaultFiles(device.profile.vault)
   try {
     await Promise.all([owner.start(), friend.start()])
     if (format === 'fanote') await until(() => fs.existsSync(path.join(folder, 'Heft.fanote')), 'the note in the new format', 60_000)
@@ -103,7 +105,7 @@ const run = async (format, restart) => {
     for (const front of fronts) await front.stop().catch(() => undefined)
     await site.stop()
     for (const profile of profiles) profile.dispose()
-    fs.rmSync(base, { recursive: true, force: true })
+    removeFolder(base)
   }
 }
 

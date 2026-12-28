@@ -7,12 +7,15 @@ import { companionNotePath, isPdfNotePath } from '../famd'
 import { parseNoteTextFields, type NoteTextField } from '../noteTextField'
 import { parsePdfSidePages } from '../pdfSidePages'
 import { readWholeCompanion } from '../sync/share'
+import { inkIsOfAnother } from '../sync/shareOwner'
 import type { PublicSharePage } from './publicShareLive'
 
 /** Null: this page is not for here. Rejects when the handwriting is there (or named by the text) but cannot be read. */
 export const readSharedNotePage = async (path: string): Promise<PublicSharePage | null> => {
   const api = window.fanotes
   if (!api?.readFamdInk || !api.saveDrawing || !api.readNoteCompanion || !api.writeNoteTextFields) return null
+  // Neither shown to the others nor written over with what they drew.
+  if (await inkIsOfAnother(path)) return null
   if (isPdfNotePath(path)) {
     if (!api.readPdfSidePages) return null
     let side: string | null

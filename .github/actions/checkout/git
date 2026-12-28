@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Stands in front of git while actions/checkout runs (action.yml beside it). A `git fetch` that does nothing any more is ended, and
+# actions/checkout tries it again by itself, up to three times. Everything else goes to the real git unchanged.
+#
+# Why: twice on 28 December 2026 a fetch stood still for 30 minutes, until the time limit of its job. GIT_HTTP_LOW_SPEED_* was set,
+# but it only counts once the encrypted connection stands: against a server that accepts the connection and then says nothing, git
+# waits on (fanotes/scripts/check-checkout-guard.mjs shows it).
+#
+# "Nothing any more" is not "slow": the fetch goes on as long as its processes hand on a single byte or compute.
+set -u
+# The first git on the PATH that is not this file. Compared as files, not as text: GitHub writes the folder as "…/FaNotes/./.github/…".
+real=''
+while IFS= read -r one; do [ "$one" -ef "${BASH_SOURCE[0]}" ] || { real=$one; break; }; done < <(type -ap git)
+[ -n "$real" ] || { echo 'git is missing' >&2; exit 127; }
+fetch=''
+for word in "$@"; do [ "$word" = fetch ] && fetch=1; done
+[ -n "$fetch" ] || exec "$real" "$@"
+
+[ -z "${RUNNER_TEMP:-}" ] || echo fetch >> "$RUNNER_TEMP/checkout-guard.log" # checkout-guard.yml looks whether this was used
+quiet=${FANOTES_FETCH_QUIET_SECONDS:-120}
+look=${FANOTES_FETCH_LOOK_SECONDS:-5}
+set -m # the fetch and its helpers form a group of their own, so that all of them can be ended
+"$real" "$@" &
+fetch=$!
+trap 'kill -TERM -- "-$fetch" 2>/dev/null; exit 143' TERM INT HUP
+of_group() { ps -A -o pgid=,pid= | awk -v g="$fetch" -v f="$1" '$1 == g { print "/proc/" $2 "/" f }' | xargs -r cat 2>/dev/null; }
+# What the processes of the fetch have handed on: what comes from the network goes through a pipe to the one that unpacks it. (The
+# size of .git does not tell: a big file is only written when it is there completely.)
+moved() { of_group io | awk '/^[rw]char/ { sum += $2 } END { print sum + 0 }'; }
+# What they have computed, in hundredths of a second.
+computed() { of_group stat | sed 's/^.*) //' | awk '{ sum += $12 + $13 } END { print sum + 0 }'; }
+before=$(moved)
+work=$(computed)
+since=$SECONDS
+while kill -0 "$fetch" 2>/dev/null; do
+  for ((n = 0; n < look * 5; n += 1)); do kill -0 "$fetch" 2>/dev/null || break; sleep 0.2; done
+  now=$(moved)
+  did=$(computed)
+  # Waiting costs git a little time too: only more than 1 % counts as computing.
+  if [ "$now" != "$before" ] || ((did - work > look)); then since=$SECONDS; fi
+  before=$now
+  work=$did
+  if ((SECONDS - since >= quiet)) && kill -0 "$fetch" 2>/dev/null; then
+    echo "::warning::git fetch did nothing for $quiet s and was ended; the checkout tries again."
+    kill -TERM -- "-$fetch" 2>/dev/null
+    sleep 2
+    kill -KILL -- "-$fetch" 2>/dev/null
+    wait "$fetch" 2>/dev/null
+    exit 124
+  fi
+done
+wait "$fetch"

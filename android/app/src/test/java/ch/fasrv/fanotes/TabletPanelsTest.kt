@@ -119,6 +119,7 @@ class TabletPanelsTest {
     fun close() {
         FaNotesViewModel.vaultIo = kotlinx.coroutines.Dispatchers.IO
         FaNotesViewModel.noteIo = kotlinx.coroutines.Dispatchers.IO
+        FaNotesViewModel.reminderClock = java.time.ZonedDateTime::now
         if (::window.isInitialized) window.pause().stop().destroy()
         idle()
     }
@@ -1621,6 +1622,8 @@ class TabletPanelsTest {
 
     @Test
     fun aDeletedSeriesComesBackWhole() {
+        // Shortly before the event the page says so, and that moves what the test presses.
+        FaNotesViewModel.reminderClock = { java.time.LocalDate.now().atTime(9, 0).atZone(java.time.ZoneId.systemDefault()) }
         note("Notiz", "alt")
         start("Notiz.md")
         model.showDestination("calendar")
