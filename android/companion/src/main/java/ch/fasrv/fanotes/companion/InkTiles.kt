@@ -273,11 +273,19 @@ class InkTileCache(
         stamp += 1
         snapshot = Snapshot(stamp, next, width, height, originX, originY)
         if (current.originX != originX || current.originY != originY) {
-            // The ink moved on the page: the old levels stay as fallback only (drawn shifted), no tile is reused.
+            // The ink moved on the page: the old levels stay as fallback only (drawn shifted), no tile is reused. A level
+            // already at the new origin is from an earlier state of the page (an undone grow): it would pass for current.
+            levels.filter { it.originX == originX && it.originY == originY }.forEach(::dropLevel)
             changes.clear()
             changesFrom = stamp
             pendingStrokes = emptyList()
             return
+        }
+        // The view draws the pending strokes on the sheet of now, so they have to be the strokes of now: a grow keeps a
+        // stroke's key and reads its points through a new frame.
+        if (pendingStrokes.isNotEmpty() && (current.width != width || current.height != height)) {
+            val keys = pendingStrokes.mapTo(HashSet()) { it.key }
+            pendingStrokes = next.filter { it.key in keys }
         }
         if (next === current.strokes) return
         val change = delta?.takeIf { it.before === current.strokes && it.after === next } ?: inkDelta(current.strokes, next)
@@ -286,16 +294,17 @@ class InkTileCache(
         var right = Double.NEGATIVE_INFINITY
         var bottom = Double.NEGATIVE_INFINITY
         var unknown = false
-        fun cover(stroke: InkStroke) {
+        // A stroke's points are fractions of its sheet, so each is measured on the sheet it lies on.
+        fun cover(stroke: InkStroke, sheetWidth: Double, sheetHeight: Double) {
             val box = stroke.bounds()
             if (stroke.pointCount == 0) return
             if (box.any { !it.isFinite() }) { unknown = true; return }
             val pad = maxRibbonHalfWidth(stroke) + 2.0
-            left = minOf(left, box[0] * width - pad); right = maxOf(right, box[2] * width + pad)
-            top = minOf(top, box[1] * height - pad); bottom = maxOf(bottom, box[3] * height + pad)
+            left = minOf(left, box[0] * sheetWidth - pad); right = maxOf(right, box[2] * sheetWidth + pad)
+            top = minOf(top, box[1] * sheetHeight - pad); bottom = maxOf(bottom, box[3] * sheetHeight + pad)
         }
-        change.removed.forEach(::cover)
-        change.added.forEach(::cover)
+        change.removed.forEach { cover(it, current.width, current.height) }
+        change.added.forEach { cover(it, width, height) }
         if (unknown) { left = -1e12; top = -1e12; right = 1e12; bottom = 1e12 }
         if (left > right) return
         val record = Change(stamp, left, top, right, bottom)
