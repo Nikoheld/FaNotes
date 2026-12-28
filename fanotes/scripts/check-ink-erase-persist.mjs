@@ -93,7 +93,7 @@ assert.equal(remoteAfterSave, 'mergeRemote', 'a remote stroke on the saved drawi
 const load = section(board, '    const sourceId = drawingId ?? null\n    if (loadedDrawingIdRef.current === sourceId) return', 'const document: unknown = JSON.parse(initialDrawingJson)', 'document load guard')
 assert.match(board, /const authored = echo \? \{ id: openId, drawingJson: initialDrawingJson \} : authoredSaveRef\.current/, 'the echo of a save before the last one is the board\'s own as well')
 assert.match(load, /if \(inkDocumentIsOwnSave\(authored, sourceId, initialDrawingJson\)\) \{/)
-assert.match(load, /loadedDrawingIdRef\.current = sourceId\s*if \(sourceId\) drawingIdRef\.current = sourceId\s*return/)
+assert.match(load, /loadedDrawingIdRef\.current = sourceId\s*if \(sourceId\) drawingIdRef\.current = sourceId\s*\/\/[^\n]*\s*onPageBoxAppliedRef\.current\?\.\(\)\s*return/, 'and says that its page is on the sheet, without loading it')
 
 // Source: one write path notes the snapshot before the app can echo it, and adopts the id.
 const write = section(board, 'const writeInkPage = useCallback(async (payload: DrawingSavePayload) => {', '}, [onSaveDrawing])', 'writeInkPage')

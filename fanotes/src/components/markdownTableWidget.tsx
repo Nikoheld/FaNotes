@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { translateUiText } from '../i18n'
 import { createRoot, type Root as ReactRoot } from 'react-dom/client'
 import { isolateHistory, redo, undo } from '@codemirror/commands'
+import { getSearchQuery, setSearchQuery } from '@codemirror/search'
 import { EditorSelection, EditorState, StateField } from '@codemirror/state'
 import { EditorView, runScopeHandlers, WidgetType } from '@codemirror/view'
 import {
@@ -38,6 +39,7 @@ import {
 import { cellEditText, cellRawToEdit, domPositionAt, editOffsetOf, renderInlineMarkdown, tabularText, type InlineRenderContext } from '../lib/markdownTableDom'
 
 import { docFlags } from '../lib/cmDocFlags'
+import { buildFindQuery } from '../lib/editorFindBar'
 import { windowIsInactive } from '../lib/windowFocus'
 
 const blockCache = new WeakMap<object, TableBlock[]>()
@@ -637,10 +639,12 @@ class TableController {
         if (length && (cell.ownerDocument.getSelection()?.toString().length ?? 0) < length) { stop(); selectInCell(cell, 0, length) }
         return
       }
+      if ((lower === 'f' || lower === 'h') && !event.shiftKey) { this.find(event); return }
       const action = event.shiftKey ? undefined : ({ b: 'bold', i: 'italic', u: 'underline', k: 'link' } as Partial<Record<string, string>>)[lower]
       if (action) { stop(); this.format(action) }
       return
     }
+    if (key === 'F3' && !event.altKey) { this.find(event); return }
     if (key === 'Tab') {
       stop()
       if (event.shiftKey) {
@@ -697,6 +701,31 @@ class TableController {
       } else {
         this.exit('down')
       }
+    }
+  }
+
+  /**
+   * Strg+F, Strg+H and F3 in a cell are the note's own: the search starts at this table, with the word selected in the cell.
+   * The caret of the note goes beside the table first, because inside it the table would turn into its source.
+   */
+  private find(event: KeyboardEvent) {
+    const picked = this.dom.ownerDocument.getSelection()?.toString().trim() ?? ''
+    this.commit(false)
+    const block = this.locate()
+    if (!block) return
+    const { doc } = this.view.state
+    const beside = block.from > 0 ? block.from - 1 : Math.min(doc.length, block.to + 1)
+    this.view.dispatch({ selection: EditorSelection.cursor(beside) })
+    if (!runScopeHandlers(this.view, event, 'editor')) return
+    event.preventDefault()
+    event.stopPropagation()
+    // F3 went to a match without opening the bar: the keyboard goes on in the note, the cell may be gone.
+    const focused = this.view.root.activeElement
+    if (!focused?.closest('.fanotes-find')) this.view.focus()
+    if (picked && picked.length < 80 && !picked.includes('\n') && event.key !== 'F3') {
+      const { replace, caseSensitive, wholeWord, regexp } = getSearchQuery(this.view.state)
+      this.view.dispatch({ effects: setSearchQuery.of(buildFindQuery({ search: picked, replace, caseSensitive, wholeWord, regexp })) })
+      this.view.dom.querySelector<HTMLInputElement>('.fanotes-find input[name="search"]')?.select()
     }
   }
 
