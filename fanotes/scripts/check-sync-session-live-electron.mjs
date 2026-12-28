@@ -13,6 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
 import { readNoteBytes } from './lib/fanote-fixture.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -30,7 +31,7 @@ const PASSWORD = 'correct horse battery staple'
 const ACCOUNT = 'sync.live'
 const at = '2026-11-01T00:00:00.000Z'
 
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'sync-live-e2e-'))
+const base = tempFolder('sync-live-e2e-')
 // The account moves to the .fanote format through the app's own migration (claim, progress, done).
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 const site = await startSite(base)
@@ -200,7 +201,7 @@ try {
   for (const [index, app] of apps.entries()) await stop(app, browsers[index]).catch(() => undefined)
   await site.stop().catch(() => undefined)
   for (const profile of [profileA, profileB]) profile.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 if (failed()) { console.log(`sync session live (electron): ${failed()} check(s) failed`); process.exit(1) }
 console.log('sync session live (electron): ok')

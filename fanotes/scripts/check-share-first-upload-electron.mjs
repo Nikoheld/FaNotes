@@ -11,6 +11,7 @@ import { createProfile, createReporter, sleep, startSite, startSyncFront, until 
 import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
 import { Device, acceptShare, shareToEdit } from './lib/share-device.mjs'
 import { registerAccount } from './lib/user-share-steps.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1500, previewIdleMs: 600_000 })
 const { emptyFamdPayload, serializeFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
@@ -31,7 +32,7 @@ const tally = (strokes) => {
 
 const run = async (format, restart) => {
   const ok = (name, pass, detail) => report(`${format}${restart ? ', the owner quits before it was sent' : ''}: ${name}`, pass, detail)
-  const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'share-first-upload-'))
+  const base = tempFolder('share-first-upload-')
   const site = await startSite(base)
   const profiles = [createProfile('sfu-owner-', { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote', shapeSnapSensitivity: 0 }), createProfile('sfu-friend-', { diagnosticsNoticeSeen: true, shapeSnapSensitivity: 0 })]
   const folder = path.join(profiles[0].vault, 'Fach')
@@ -103,7 +104,7 @@ const run = async (format, restart) => {
     for (const front of fronts) await front.stop().catch(() => undefined)
     await site.stop()
     for (const profile of profiles) profile.dispose()
-    fs.rmSync(base, { recursive: true, force: true })
+    removeFolder(base)
   }
 }
 

@@ -9,13 +9,14 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, quit, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
 import { registerAccount, shareToRead } from './lib/user-share-steps.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const { ok, failed } = createReporter()
 const shots = process.env.FANOTES_SHOT_DIR || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'box-start-e2e-'))
+const base = tempFolder('box-start-e2e-')
 // A local model that always answers the same.
 const model = http.createServer((request, response) => {
   request.resume()
@@ -167,6 +168,6 @@ try {
   model.close()
   owner.dispose()
   friend.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 process.exit(failed() ? 1 : 0)

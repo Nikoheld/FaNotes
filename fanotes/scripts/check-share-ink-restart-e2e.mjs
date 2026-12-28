@@ -8,6 +8,7 @@ import path from 'node:path'
 import { createProfile, createReporter, sleep, startSite, startSyncFront, until } from './lib/desktop-flow.mjs'
 import { Device, acceptShare, shareToEdit } from './lib/share-device.mjs'
 import { registerAccount } from './lib/user-share-steps.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1500, previewIdleMs: 600_000 })
 const require = createRequire(import.meta.url)
@@ -30,7 +31,7 @@ const apart = (left, right) => {
 }
 
 const run = async (format) => {
-  const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'share-ink-restart-'))
+  const base = tempFolder('share-ink-restart-')
   const site = await startSite(base)
   const profiles = [createProfile('sir-owner-', { experimentalFanoteFormat: format === 'fanote', shapeSnapSensitivity: 0 }), createProfile('sir-friend-', { shapeSnapSensitivity: 0 })]
   fs.mkdirSync(path.join(profiles[0].vault, 'Fach'), { recursive: true })
@@ -96,7 +97,7 @@ const run = async (format) => {
     await owner.kill().catch(() => undefined); await friend.kill().catch(() => undefined)
     await site.stop()
     for (const profile of profiles) profile.dispose()
-    fs.rmSync(base, { recursive: true, force: true })
+    removeFolder(base)
   }
 }
 

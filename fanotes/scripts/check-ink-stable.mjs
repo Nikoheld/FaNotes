@@ -27,12 +27,12 @@
 // screenshots, INK_STABLE_VERBOSE=1 for detail.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { createServer as createNetServer } from 'node:net'
-import { tmpdir } from 'node:os'
 import { inflateSync } from 'node:zlib'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -185,7 +185,7 @@ const decodePng = (buffer) => {
 // The production build, as the desktop app ships it (dev mode differs: React
 // StrictMode effects, and the dependency optimizer reloads the page mid-run).
 const { build, preview } = await import('vite')
-const dist = process.env.INK_STABLE_DIST || mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'fanotes-ink-stable-web-'))
+const dist = process.env.INK_STABLE_DIST || tempFolder('fanotes-ink-stable-web-')
 if (!process.env.INK_STABLE_DIST || !existsSync(join(dist, 'index.html'))) {
   await build({ root, logLevel: 'error', build: { outDir: dist, emptyOutDir: true, reportCompressedSize: false } })
 }
@@ -541,8 +541,8 @@ const buildPdf = (count) => {
 }
 
 // ---- Chromium over CDP -------------------------------------------------------
-const profile = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'fanotes-ink-stable-'))
-const fixtures = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'fanotes-ink-stable-files-'))
+const profile = tempFolder('fanotes-ink-stable-')
+const fixtures = tempFolder('fanotes-ink-stable-files-')
 const pdfPath = join(fixtures, 'Skript.pdf')
 writeFileSync(pdfPath, buildPdf(8))
 const sheetPath = join(fixtures, 'Blatt.pdf')
@@ -1356,7 +1356,7 @@ try {
   await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5000))])
   await new Promise((resolve) => server.httpServer.close(resolve))
   for (const dir of [profile, fixtures, ...(process.env.INK_STABLE_DIST ? [] : [dist])]) {
-    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch { /* temp dir */ }
+    removeFolder(dir)
   }
 }
 

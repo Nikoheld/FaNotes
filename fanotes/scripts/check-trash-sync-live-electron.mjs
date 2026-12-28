@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
 import { createRequire } from 'node:module'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -27,7 +28,7 @@ const step = (text) => { lastStep = text; console.log(`STEP ${text}`) }
 const PASSWORD = 'correct horse battery staple'
 const ACCOUNT = 'trash.sync'
 const at = '2026-11-01T00:00:00.000Z'
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'trash-sync-e2e-'))
+const base = tempFolder('trash-sync-e2e-')
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 const site = await startSite(base)
 const profileA = createProfile('trash-sync-a-', { experimentalFanoteFormat: true, syncVaultEnabled: true })
@@ -247,7 +248,7 @@ try {
   for (const [index, app] of apps.entries()) await stop(app, browsers[index]).catch(() => undefined)
   await site.stop().catch(() => undefined)
   for (const profile of [profileA, profileB]) profile.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 if (failed()) { console.log(`trash sync live: ${failed()} check(s) failed`); process.exit(1) }
 console.log('trash sync live: ok')

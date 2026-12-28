@@ -6,9 +6,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, quit, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const { ok, failed } = createReporter()
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'live-leave-e2e-'))
+const base = tempFolder('live-leave-e2e-')
 const PASSWORD = 'correct horse battery staple'
 const site = await startSite(base)
 const owner = createProfile('ll-owner-')
@@ -169,6 +170,6 @@ try {
   if (fs.existsSync(friendFolder)) fs.chmodSync(friendFolder, 0o755)
   owner.dispose()
   friend.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 process.exit(failed() ? 1 : 0)
