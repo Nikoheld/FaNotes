@@ -179,6 +179,43 @@ await check('two notes with the same strokes: undo takes the inserted one, not t
   near(pxOf(undone.payload.ink, 0)[0][1], 200, 'the old stroke is the one that stays')
 })
 
+await check('sections with a head above the page, and those nobody can read, keep every stroke through insert, resize and undo', () => {
+  const { cases } = JSON.parse(fs.readFileSync(new URL('./fixtures/section-read-cases.json', import.meta.url), 'utf8'))
+  const colours = (value) => (Array.isArray(value) ? value.flatMap(colours) : value && typeof value === 'object'
+    ? [...(Array.isArray(value.strokes) ? value.strokes.map((item) => item.color) : []), ...colours(value.hidden), ...colours(value.sections)] : [])
+  for (const { name, sections, read, handwriting } of cases) {
+    const every = colours(sections).sort()
+    const target = targetNote()
+    target.payload.ink.sections = clone(sections)
+    const stored = JSON.stringify(target)
+    const kept = (ink, step) => {
+      const own = colours(ink.sections).filter((color) => every.includes(color)).sort()
+      assert.deepEqual(own, every, `${name}: ${step}`)
+      assert.doesNotMatch(JSON.stringify(ink.sections.filter((entry) => entry?.id !== 'a')), /"(?:x|y|widthPx)":null/u, `${name}: ${step}: every place is a number`)
+    }
+    // Further to the left than the sheet goes: it gets wider on that side, and everything on it moves, folded ink as well.
+    const source = { body: 'Q\n', payload: payload({ ink: ink([{ px: [[20, 100], [200, 140]] }], { sourceOriginX: 60 }) }) }
+    source.payload.ink.sections = [{ id: 'new', top: 300 / 1273, bodyTop: 340 / 1273, collapsed: true, hidden: { widthPx: 900, heightPx: 200, strokes: [stroke([[10, 20], [30, 40]], { sourceWidth: 900, sourceHeight: 200 })] } }]
+    const placed = plan(target, source, geometry({ textBottom: 160, contentBottom: 540 }))
+    const after = applyPlaced(target, placed)
+    assert.equal(JSON.stringify(target), stored, `${name}: the note itself is not changed`)
+    kept(after.payload.ink, 'after the insertion')
+    kept(removePlaced(after, placed).payload.ink, 'after its undo')
+    const sheet = after.payload.ink
+    for (const section of read) {
+      const now = sheet.sections.find((entry) => entry?.id === section.id)
+      near(now.top * sheet.sourceHeight, section.top * 1273, `${name}: the head of ${section.id} stays`)
+      near(now.bodyTop * sheet.sourceHeight, section.bodyTop * 1273, `${name}: the body of ${section.id} stays`)
+    }
+    // The other way round: a note with such a section inserted into another one shows it, and as pages it has no place that is no number.
+    const inserted = applyPlaced(targetNote(), plan(targetNote(), { body: 'Q\n', payload: clone(target.payload) })).payload.ink
+    assert.ok(inserted.sections.filter((entry) => typeof entry?.top === 'number' && entry.top >= 0).length >= read.length, `${name}: the sections come along`)
+    const pages = pagesFromNote(partFromNote({ body: '', payload: clone(target.payload) }), [])
+    assert.ok(pages.strokes.length >= handwriting.shown + 1, `${name}: what the app shows is on the pages`)
+    for (const item of [...inserted.strokes, ...pages.strokes]) for (const point of item.points) assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y), `${name}: a point that is no number`)
+  }
+})
+
 await check('folded sections keep their hidden ink and point to the new pictures and boxes', () => {
   const source = sourceNote()
   source.payload.ink.sections = [{ id: 's1', top: 600 / 1273, bodyTop: 640 / 1273, collapsed: true, hidden: { widthPx: 900, heightPx: 200, strokes: [stroke([[10, 20], [30, 40]], { sourceWidth: 900, sourceHeight: 200 })], pictures: [{ id: 'pic', y: 0.05 }, { id: 'weg', y: 0.05 }], textFields: [{ id: 'tf-a', y: 0.025 }] } }]

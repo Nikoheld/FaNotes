@@ -4,7 +4,7 @@
 // The PDF bytes themselves are put together by the window (src/lib/pdfInsert.ts); nothing here reads a PDF.
 import {
   LIMITS, NoteInsertError, PAPER, TEXT_LEFT, TEXT_SLACK, blockGeometry, checkCounts, flowBlocksHeight, freshId, joinAnnotations, mapAnnotation, partFromNote, partIsEmpty, placedBounds,
-  placedTextEdited, readInkParts, withNewIds, worksheetIdsIn, inkAfterInsert, inkAfterRemove, markersOf,
+  hiddenBox, placedTextEdited, readableSection, readInkParts, withReadEdges, withNewIds, worksheetIdsIn, inkAfterInsert, inkAfterRemove, markersOf,
 } from './core.mjs'
 
 const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -171,7 +171,9 @@ export const partFromPdf = ({ body, payload, worksheets = [], side = null, ratio
 
 /** Folded sections of a typed note opened again (a PDF page cannot fold): everything below moves down as in the app. */
 const openSections = (source) => {
-  let part = source
+  // A box without a size and a section without a place in it cannot be opened, here or in the app: their handwriting
+  // stays in the note it is copied from.
+  let part = { ...source, sections: source.sections.map((section) => (isRecord(section.hidden) && !hiddenBox(section.hidden) ? { ...section, hidden: null, collapsed: false } : section)) }
   for (let guard = 0; guard < 2000; guard += 1) {
     const index = part.sections.findIndex((section) => isRecord(section.hidden))
     if (index < 0) return part
@@ -180,13 +182,13 @@ const openSections = (source) => {
     const push = (y) => (y > bodyTop + 1e-6 ? y + hidden.heightPx : y)
     const pictures = new Map((hidden.pictures ?? []).map((entry) => [entry.id, entry.y]))
     const boxes = new Map((hidden.textFields ?? []).map((entry) => [entry.id, entry.y]))
-    const strokes = (hidden.strokes ?? []).map((stroke) => mapPoints(stroke, (point) => ({ ...point, x: point.x * hidden.widthPx - hidden.originX, y: bodyTop + point.y * hidden.heightPx })))
+    const strokes = (Array.isArray(hidden.strokes) ? hidden.strokes : []).filter((stroke) => Array.isArray(stroke?.points)).map((stroke) => mapPoints(stroke, (point) => ({ ...point, x: point.x * hidden.widthPx - hidden.originX, y: bodyTop + point.y * hidden.heightPx })))
     part = {
       ...part,
       strokes: [...part.strokes.map((stroke) => (centreY(stroke) > bodyTop ? mapPoints(stroke, (point) => ({ ...point, y: point.y + hidden.heightPx })) : stroke)), ...strokes],
       sections: [
         ...part.sections.map((entry, at) => (at === index ? { ...entry, hidden: null, collapsed: false } : { ...entry, top: push(entry.top), bodyTop: push(entry.bodyTop) })),
-        ...(hidden.sections ?? []).filter(isRecord).map((child) => ({ ...child, left: null, width: null, top: bodyTop + child.top * hidden.heightPx, bodyTop: bodyTop + child.bodyTop * hidden.heightPx, ...(isRecord(child.hidden) ? { hidden: { ...child.hidden, originX: hidden.originX } } : {}) })),
+        ...(Array.isArray(hidden.sections) ? hidden.sections : []).filter(readableSection).map(withReadEdges).map((child) => ({ ...child, left: null, width: null, top: bodyTop + child.top * hidden.heightPx, bodyTop: bodyTop + child.bodyTop * hidden.heightPx, ...(hiddenBox(child.hidden) ? { hidden: { ...child.hidden, originX: hidden.originX } } : { hidden: null }) })),
       ],
       boxes: part.boxes.map((box) => ({ ...box, y: boxes.has(box.id) ? bodyTop + boxes.get(box.id) * hidden.heightPx : push(box.y) })),
       links: part.links.map((link) => ({ ...link, y: push(link.y) })),

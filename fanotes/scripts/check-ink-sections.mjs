@@ -32,7 +32,11 @@ const {
   planBodyRoom,
   planCollapse,
   planInsertSection,
+  leftoversHoldInk,
   planMergeSections,
+  planSectionRaise,
+  applyBodyResize,
+  readSections,
   sectionsAfterMerge,
   reorderSection,
   sectionDropIndex,
@@ -735,8 +739,8 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
 // ── Board wiring ───────────────────────────────────────────────────────────
 {
   const board = readFileSync(new URL('../src/components/DrawingBoard.tsx', import.meta.url), 'utf8')
-  assert.match(board, /sections: sectionsRef\.current\.length \? serializeSections\(sectionsRef\.current\) : undefined/, 'sections are saved with the drawing')
-  assert.match(board, /deserializeSections<InkStroke>\(raw\.sections/, 'sections are loaded with the drawing')
+  assert.match(board, /sections: sectionsRef\.current\.length \|\| sectionLeftoversRef\.current \? serializeSections\(sectionsRef\.current, sectionLeftoversRef\.current\) : undefined/, 'sections are saved with the drawing, and what was stored with them and cannot be read')
+  assert.equal(board.match(/readSections<InkStroke>\(raw\.sections/g)?.length, 2, 'both ways to load a drawing keep what they cannot read')
   assert.match(board, /for \(const section of sectionsRef\.current\) \{\s*for \(const edge of \[section\.top, section\.bodyTop\]\)/, 'section edges are tracked points: a grow remaps them with the ink')
   assert.match(board, /const roomGrown = activeStroke && gestureToolRef\.current === 'pen'/, 'a finished stroke can grow its body')
   assert.match(board, /afterSectionChange\(\{ resetHistory: true \}\)/, 'collapse and expand start the history afresh')
@@ -922,6 +926,81 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   assert.deepEqual(heard, [['tf-a', 'tf-b'], []], 'an unfold announces the empty list')
   assert.equal('sectionHiddenTextFields' in paper.dataset, false, 'and clears the value')
   assert.equal(sectionHiddenTextFields(null).size, 0)
+}
+
+// ── What is stored and cannot be read is never lost ──────────────────────────
+// The cases are shared with the tablet (InkSections.kt).
+{
+  const { cases } = JSON.parse(readFileSync(new URL('./fixtures/section-read-cases.json', import.meta.url), 'utf8'))
+  const parse = (value) => (Array.isArray(value) ? value.filter((stroke) => Array.isArray(stroke?.points) && stroke.points.length) : [])
+  const colours = (value) => (Array.isArray(value) ? value.flatMap(colours) : value && typeof value === 'object'
+    ? [...(Array.isArray(value.strokes) ? value.strokes.map((stroke) => stroke.color) : []), ...colours(value.hidden), ...colours(value.sections)] : [])
+  const count = (section) => (section.hidden ? section.hidden.strokes.length + section.hidden.sections.reduce((sum, child) => sum + count(child), 0) : 0)
+  const view = (sections, like) => sections.map((section, index) => ({
+    id: section.id, top: section.top.y, bodyTop: section.bodyTop.y, collapsed: section.collapsed, hiddenStrokes: count(section),
+    ...(like?.[index]?.nested ? { nested: view(section.hidden.sections, like[index].nested) } : {}),
+  }))
+  const stored = (value) => JSON.parse(JSON.stringify(value))
+  const none = () => {}
+  const clone = (stroke, points) => ({ ...stroke, points })
+  const sheet = { width: 900, height: 1600 }
+  assert.ok(cases.length >= 39)
+  for (const { name, sections: raw, read, rejected, handwriting } of cases) {
+    const every = colours(raw).sort()
+    assert.equal(new Set(every).size, every.length, `${name}: the case has no stroke twice`)
+    assert.equal(every.length, handwriting.shown + handwriting.kept, `${name}: the case counts its strokes`)
+    const before = JSON.stringify(raw)
+    const first = readSections(raw, parse)
+    assert.equal(JSON.stringify(raw), before, `${name}: reading changes nothing`)
+    assert.deepEqual(view(first.sections, read), read, `${name}: read`)
+    assert.deepEqual(view(deserializeSections(raw, parse), read), read, `${name}: the same for a view`)
+    assert.equal(first.leftovers?.entries.length ?? 0, rejected, `${name}: entries kept`)
+    assert.equal(leftoversHoldInk(first.leftovers), handwriting.kept > 0, `${name}: whether handwriting is not shown`)
+    const written = stored(serializeSections(first.sections, first.leftovers))
+    assert.deepEqual(colours(written).sort(), every, `${name}: saved, every stroke once`)
+    for (const entry of first.leftovers?.entries ?? []) assert.ok(written.some((other) => JSON.stringify(other) === JSON.stringify(entry)), `${name}: word for word`)
+    const again = readSections(written, parse)
+    assert.deepEqual(view(again.sections, read), read, `${name}: read again`)
+    assert.deepEqual(stored(serializeSections(again.sections, again.leftovers)), written, `${name}: a second save changes nothing`)
+
+    // Whatever is done to the sections between: folded, unfolded, gone, and gone and back.
+    const { sections, leftovers } = readSections(stored(raw), parse)
+    const all = (live, list) => [...live.map((stroke) => stroke.color), ...colours(stored(serializeSections(list, leftovers)))].sort()
+    let live = []
+    for (let guard = 0; guard < 20; guard += 1) {
+      const section = sections.find((entry) => entry.collapsed)
+      if (!section) break
+      live = expandSection(live, sections, section, sheet, none, clone)
+      assert.deepEqual(all(live, sections), every, `${name}: after opening ${section.id}`)
+    }
+    for (const section of sections.filter((entry) => entry.parentId === null)) {
+      const plan = planCollapse(live, sections, section, sheet)
+      live = collapseSection(plan, live, sections, sheet, none, clone)
+      assert.deepEqual(all(live, sections), every, `${name}: after folding ${section.id}`)
+      live = expandSection(live, sections, section, sheet, none, clone)
+      assert.deepEqual(all(live, sections), every, `${name}: after folding and opening ${section.id}`)
+    }
+    assert.deepEqual(all(live, []), every, `${name}: without any section`)
+    assert.deepEqual(all(live, structuredClone(sections)), every, `${name}: with the sections of an undo step`)
+  }
+}
+
+// ── A head raised as far as it goes is at the top of the page, not above it ──
+{
+  for (const [height, topPx] of [[1600, 99.68], [2800, 99.68], [1273, 0.4], [2800, 0.6], [1111, 333.5]]) {
+    const make = () => ({ id: 'a', parentId: null, left: 0, width: 1, top: { x: 0, y: topPx / height }, bodyTop: { x: 0, y: (topPx + 44) / height }, collapsed: false, title: '', hidden: null })
+    const sheet = { width: 900, height }
+    for (const to of [-1, -0.0002, 0, 0.0001]) {
+      const section = make()
+      const plan = planSectionRaise([], [section], section, to, sheet)
+      // Less than half a px of the way is no step, but the top of the page always is.
+      if (!plan) { assert.ok(to > 0 && topPx < 1, `a head at ${topPx} px goes up`); continue }
+      applyBodyResize(plan, [section], sheet, () => {})
+      if (to <= 0) assert.equal(section.top.y, 0, `from ${topPx} of ${height} px to ${to}: exactly at the top`)
+      assert.ok(section.top.y >= 0, `from ${topPx} of ${height} px to ${to}: never above the page`)
+      assert.ok(section.bodyTop.y > section.top.y)
+    }
+  }
 }
 
 await server.close()

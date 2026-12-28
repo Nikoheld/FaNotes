@@ -6,6 +6,8 @@
 //
 // Used by the main process worker (worker.mjs) and by scripts/check-note-insert.mjs.
 
+import { readSectionEdges } from '../sectionEdges.mjs'
+
 export const PAPER = 900
 /** Padding above the first text line and below the last one on a typed sheet (styles.css --paper-text-pad-y, --paper-write-slack). */
 export const TEXT_TOP = 78
@@ -196,6 +198,12 @@ const storeInkPage = (payload, kind, { column, pane }, needed, paintedHeight = 0
   return scaleInkPage(resizeSheet(payload, { width: sheet.width, height: Math.max(sheet.height, Math.ceil(needed)), padX: 0 }, pane, paintedHeight), 1 / part)
 }
 
+/** A stored section as the app reads it: its head never above the page. One without usable edges stays as it is stored. */
+export const withReadEdges = (section) => ({ ...section, ...readSectionEdges(section.top, section.bodyTop) })
+export const readableSection = (section) => isRecord(section) && readSectionEdges(section.top, section.bodyTop) !== null
+/** The app opens and shows what is folded away in it. */
+export const hiddenBox = (hidden) => isRecord(hidden) && finite(hidden.widthPx, 0) > 0 && finite(hidden.heightPx, 0) > 0
+
 const mapStroke = (stroke, map) => ({ ...stroke, points: (Array.isArray(stroke.points) ? stroke.points : []).map((point) => map(point)) })
 const usableStrokes = (value) => (Array.isArray(value) ? value.filter((stroke) => isRecord(stroke) && Array.isArray(stroke.points) && stroke.points.length) : [])
 
@@ -332,7 +340,7 @@ export const partFromNote = ({ body, payload: stored, worksheets = [], pane = PA
   const ink = isRecord(payload?.ink) ? payload.ink : null
   const sheet = paintedSheet(payload, pane, sheetHeight)
   const strokes = usableStrokes(ink?.strokes).map((stroke) => mapStroke(stroke, (point) => ({ ...point, x: finite(point.x, 0) * sheet.width - sheet.originX, y: finite(point.y, 0) * sheet.height - sheet.originY })))
-  const sections = (Array.isArray(ink?.sections) ? ink.sections.filter(isRecord) : []).map((section) => ({
+  const sections = (Array.isArray(ink?.sections) ? ink.sections.filter(isRecord) : []).map(withReadEdges).map((section) => ({
     ...section,
     top: finite(section.top, 0) * sheet.height - sheet.originY,
     bodyTop: finite(section.bodyTop, 0) * sheet.height - sheet.originY,
@@ -663,13 +671,14 @@ export const resizeSheet = (payload, next, pane, paintedHeight) => {
   const move = (point) => ({ ...point, x: (point.x * from.width + padX) / width, y: (point.y * from.height) / height })
   const strokes = (list) => usableStrokes(list).map((stroke) => mapStroke(stroke, move))
   const edge = (value, full) => (value === undefined || value === full ? value : clamp((value * from.width + padX) / width, 0, 1))
-  const sections = Array.isArray(ink.sections) ? ink.sections.filter(isRecord).map((section) => ({
+  // What the app cannot read either is kept as it is stored.
+  const sections = Array.isArray(ink.sections) ? ink.sections.map((stored) => (readableSection(stored) ? withReadEdges(stored) : stored)).map((section) => (!readableSection(section) ? section : {
     ...section,
     top: section.top * from.height / height,
     bodyTop: section.bodyTop * from.height / height,
     ...(section.left ? { left: edge(section.left, 0) } : {}),
     ...(section.width !== undefined ? { width: edge(section.width, 1) } : {}),
-    ...(padX && isRecord(section.hidden) ? { hidden: padHidden(section.hidden, padX) } : {}),
+    ...(padX && hiddenBox(section.hidden) ? { hidden: padHidden(section.hidden, padX) } : {}),
   })) : undefined
   const oldPainted = Math.max(from.width, pane)
   const newPainted = Math.max(width, pane)
@@ -695,8 +704,8 @@ const padHidden = (hidden, padX) => {
   return {
     ...hidden,
     widthPx: width,
-    strokes: usableStrokes(hidden.strokes).map((stroke) => mapStroke(stroke, (point) => ({ ...point, x: (point.x * hidden.widthPx + padX) / width }))),
-    ...(Array.isArray(hidden.sections) ? { sections: hidden.sections.map((section) => (isRecord(section?.hidden) ? { ...section, hidden: padHidden(section.hidden, padX) } : section)) } : {}),
+    ...(Array.isArray(hidden.strokes) ? { strokes: hidden.strokes.map((stroke) => (usableStrokes([stroke]).length ? mapStroke(stroke, (point) => ({ ...point, x: (point.x * hidden.widthPx + padX) / width })) : stroke)) } : {}),
+    ...(Array.isArray(hidden.sections) ? { sections: hidden.sections.map((section) => (hiddenBox(section?.hidden) ? { ...section, hidden: padHidden(section.hidden, padX) } : section)) } : {}),
   }
 }
 
@@ -869,7 +878,7 @@ export const applyPlaced = (state, placed, now = Date.now(), shown = 0) => {
     }
     const sheet = sheetOf(payload.ink)
     const padX = Number.isFinite(bounds.minX) ? Math.max(0, Math.ceil(-(bounds.minX + sheet.originX))) : 0
-    const hiddenWidth = Math.max(0, ...placed.sections.map((section) => (isRecord(section.hidden) ? section.hidden.widthPx - section.hidden.originX + sheet.originX : 0)))
+    const hiddenWidth = Math.max(0, ...placed.sections.map((section) => (hiddenBox(section.hidden) ? section.hidden.widthPx - section.hidden.originX + sheet.originX : 0)))
     const width = Math.max(sheet.width + padX, Math.ceil(Math.max(bounds.maxX, 0) + sheet.originX + padX), Math.min(hiddenWidth, LIMITS.sheetWidth))
     const height = Math.max(sheet.height, Math.ceil(bounds.maxY + sheet.originY + TEXT_SLACK))
     if (height / drawnAs > LIMITS.sheetHeight) throw new NoteInsertError('sheet-too-long')
@@ -936,14 +945,15 @@ const withPlacedInk = (ink, placed, sheet) => {
   const strokes = [...own, ...added]
   const next = { ...ink, strokes }
   if (placed.sections.length) {
-    next.sections = [...(Array.isArray(ink.sections) ? ink.sections.filter(isRecord) : []), ...placed.sections.map(({ left, width, hidden, ...section }) => ({
+    const own = Array.isArray(ink.sections) ? ink.sections : []
+    next.sections = [...[...own.filter(readableSection), ...placed.sections.map(({ left, width, hidden, ...section }) => ({
       ...section,
       top: (section.top + sheet.originY) / sheet.height,
       bodyTop: (section.bodyTop + sheet.originY) / sheet.height,
       ...(left === null ? {} : { left: clamp((left + sheet.originX) / sheet.width, 0, 1) }),
       ...(width === null ? {} : { width: clamp((width + sheet.originX) / sheet.width, 0, 1) }),
       hidden: isRecord(hidden) ? hiddenAt(hidden, sheet.originX) : null,
-    }))].sort((left, right) => left.top - right.top)
+    }))].sort((left, right) => left.top - right.top), ...own.filter((section) => !readableSection(section))]
   }
   return inkAfterInsert(next, { strokes: [], layers: placed.layers, transcript: placed.inkFields?.searchTranscript, before: own })
 }
@@ -978,7 +988,7 @@ export const inkAfterInsert = (ink, { strokes: added, layers: addedLayers, trans
 
 const hiddenAt = ({ originX, ...hidden }, targetOrigin) => {
   const pad = targetOrigin - finite(originX, 0)
-  return pad > 0 ? padHidden(hidden, pad) : hidden
+  return pad > 0 && hiddenBox(hidden) ? padHidden(hidden, pad) : hidden
 }
 
 const NEAR_PX = 1.5
@@ -1012,7 +1022,7 @@ export const inkAfterRemove = (ink, placed, apart) => {
   const found = placed.strokes.length ? findPlacedStrokes(own, placed, apart) : new Set()
   const sectionIds = new Set(placed.sections.map((section) => section.id))
   const strokes = own.filter((_, index) => !found.has(index))
-  const sections = (Array.isArray(ink.sections) ? ink.sections.filter(isRecord) : []).filter((section) => !sectionIds.has(section.id) && !sectionIds.has(section.parentId))
+  const sections = (Array.isArray(ink.sections) ? ink.sections : []).filter((section) => !isRecord(section) || (!sectionIds.has(section.id) && !sectionIds.has(section.parentId)))
   const { inkHistory, constructionLayers: _layers, activeConstructionLayer, sections: _sections, ...rest } = ink
   const next = { ...rest, strokes, ...(sections.length ? { sections } : {}) }
   const layerIds = new Set(placed.layers.map((layer) => layer.id))

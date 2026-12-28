@@ -24,6 +24,7 @@
  * writing is not moved.
  */
 import type { StrokePoint } from '../../../src/types'
+import { readSectionEdges } from '../../electron/sectionEdges.mjs'
 import { WRITE_MARGIN_X } from './noteCanvas'
 
 /** Height of the title band in sheet px (≈ 17 mm on the A4 column). */
@@ -75,7 +76,18 @@ export type HiddenSectionInk<S extends SectionStroke> = {
    * the box at the place it had before the fold.
    */
   textFields?: HiddenSectionTextField[]
+  /** The box as it was read, while nobody has unfolded it: `SectionLeftover.key` of what was in it and could not be read. */
+  leftoverKey?: string
 }
+
+/**
+ * Stored handwriting of a section that this app cannot show: `hidden` of an open section or with a box that has no size, or
+ * the strokes and bands of a folded body that could not be read. Written back as it was.
+ */
+export type SectionLeftover = { key: string; hidden: unknown; /** It lay in the readable box of a folded body. */ inBox: boolean }
+
+/** Everything of a stored section list that is not among the sections. The next save has to write it back (`serializeSections`). */
+export type SectionLeftovers = { entries: unknown[]; hidden: SectionLeftover[] }
 
 export type HiddenSectionPicture = { id: string; y: number }
 export type HiddenSectionTextField = { id: string; y: number }
@@ -104,6 +116,8 @@ export type InkSection<S extends SectionStroke = SectionStroke> = {
   /** Typed title. Empty when the header is still the placeholder or only ink. */
   title: string
   hidden: HiddenSectionInk<S> | null
+  /** What was stored in this section and could not be read (`readSections`). */
+  leftover?: SectionLeftover
 }
 
 export type SheetPx = { width: number; height: number }
@@ -748,6 +762,8 @@ export const applyBodyResize = <S extends SectionStroke>(
   forEachTrackedStroke: TrackedStrokeVisitor<S>,
 ) => {
   shiftFrom(plan.next.top.y, plan.deltaPx / sheet.height, sections, forEachTrackedStroke)
+  // A head raised to the top of the page is exactly there, not a rounding away from it.
+  if (plan.deltaPx < 0 && plan.next.top.y < 1e-9) plan.next.top.y = 0
 }
 
 /**
@@ -788,7 +804,10 @@ export const planSectionRaise = <S extends SectionStroke>(
   knownLimit?: number,
 ): ResizePlan<S> | null => {
   const limit = knownLimit ?? sectionRaiseLimit(strokes, sections, section, sheet)
-  const deltaPx = Math.round((Math.max(limit, topY) - section.top.y) * sheet.height)
+  const targetY = Math.max(limit, topY)
+  const topPx = section.top.y * sheet.height
+  // Whole px, but the last step ends exactly at the top of the page and never above it.
+  const deltaPx = targetY <= 0 ? -topPx : Math.max(-topPx, Math.round(targetY * sheet.height - topPx))
   return deltaPx < 0 ? { deltaPx, next: section } : null
 }
 
@@ -1022,10 +1041,25 @@ export const hiddenSectionTextFieldIds = <S extends SectionStroke>(sections: rea
   return ids
 }
 
-const serializeOne = <S extends SectionStroke>(section: InkSection<S>): SerializedSection => ({
+const isObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+/** Something else where a list belongs: nobody reads it, it is kept as one entry of that list. */
+const misplaced = (value: unknown): unknown[] => (value === null || value === undefined || Array.isArray(value) ? [] : [value])
+
+/** The leftover of a section still has its place there: it was not folded or unfolded since it was read. */
+const leftoverInPlace = <S extends SectionStroke>(section: InkSection<S>) => (
+  section.leftover && (section.leftover.inBox ? section.hidden?.leftoverKey === section.leftover.key : section.hidden === null) ? section.leftover : null
+)
+
+const serializeOne = <S extends SectionStroke>(section: InkSection<S>): SerializedSection => {
+  // As every reader takes them: older versions leave out a section whose head is above the page.
+  const edges = readSectionEdges(section.top.y, section.bodyTop.y) ?? { top: section.top.y, bodyTop: section.bodyTop.y }
+  const leftover = leftoverInPlace(section)
+  const unread = leftover?.inBox && isObject(leftover.hidden) ? leftover.hidden : null
+  const nested = section.hidden ? [...sortSections(section.hidden.sections).map(serializeOne), ...listOf(unread?.sections) as SerializedSection[]] : []
+  return {
   id: section.id,
-  top: section.top.y,
-  bodyTop: section.bodyTop.y,
+  ...edges,
   collapsed: section.collapsed,
   ...(section.parentId ? { parentId: section.parentId } : {}),
   ...(section.left ? { left: section.left } : {}),
@@ -1034,37 +1068,68 @@ const serializeOne = <S extends SectionStroke>(section: InkSection<S>): Serializ
   hidden: section.hidden ? {
     widthPx: section.hidden.widthPx,
     heightPx: section.hidden.heightPx,
-    strokes: section.hidden.strokes,
-    ...(section.hidden.sections.length ? { sections: sortSections(section.hidden.sections).map(serializeOne) } : {}),
+    strokes: unread ? [...section.hidden.strokes, ...listOf(unread.strokes)] : section.hidden.strokes,
+    ...(nested.length ? { sections: nested } : {}),
     ...(section.hidden.pictures?.length ? { pictures: section.hidden.pictures.map(({ id, y }) => ({ id, y })) } : {}),
     ...(section.hidden.textFields?.length ? { textFields: section.hidden.textFields.map(({ id, y }) => ({ id, y })) } : {}),
-  } : null,
-})
+  } : (leftover ? leftover.hidden as SerializedSection['hidden'] : null),
+  }
+}
 
-export const serializeSections = <S extends SectionStroke>(sections: readonly InkSection<S>[]): SerializedSection[] => (
-  sortSections(sections).map(serializeOne)
-)
+/**
+ * The sections as they are stored. `leftovers`: what `readSections` could not read, written back as it was. What was in a section
+ * that has been folded, unfolded or removed since gets an entry of its own without edges, which every reader keeps the same way.
+ */
+export const serializeSections = <S extends SectionStroke>(sections: readonly InkSection<S>[], leftovers?: SectionLeftovers | null): SerializedSection[] => {
+  const written = sortSections(sections).map(serializeOne)
+  if (!leftovers) return written
+  const inPlace = new Set<string>()
+  const walk = (list: readonly InkSection<S>[]) => {
+    for (const section of list) {
+      const leftover = leftoverInPlace(section)
+      if (leftover) inPlace.add(leftover.key)
+      if (section.hidden) walk(section.hidden.sections)
+    }
+  }
+  walk(sections)
+  const apart = leftovers.hidden.filter((leftover) => !inPlace.has(leftover.key)).map(({ hidden }) => ({ hidden }))
+  return [...written, ...leftovers.entries, ...apart] as SerializedSection[]
+}
 
-const readSectionList = <S extends SectionStroke>(value: unknown, parseStrokes: (raw: unknown) => S[], allowNested: boolean): { section: InkSection<S>; hadParent: boolean }[] => {
-  if (!Array.isArray(value)) return []
-  const sections: { section: InkSection<S>; hadParent: boolean }[] = []
-  for (const entry of value) {
-    if (!entry || typeof entry !== 'object') continue
+type ReadList<S extends SectionStroke> = { read: { section: InkSection<S>; hadParent: boolean; raw: unknown }[]; rejected: unknown[] }
+
+/** `leftovers`: takes what cannot be read. Without it that is only left out (a view that saves nothing). */
+const readSectionList = <S extends SectionStroke>(value: unknown, parseStrokes: (raw: unknown) => S[], allowNested: boolean, leftovers: SectionLeftovers | null): ReadList<S> => {
+  const sections: ReadList<S>['read'] = []
+  const rejected: unknown[] = []
+  for (const entry of listOf(value)) {
     const raw = entry as Partial<SerializedSection>
-    const top = Number(raw.top)
-    const bodyTop = Number(raw.bodyTop)
-    if (!Number.isFinite(top) || !Number.isFinite(bodyTop) || bodyTop <= top || top < 0 || bodyTop > 1.5) continue
+    const edges = isObject(entry) ? readSectionEdges(raw.top, raw.bodyTop) : null
+    if (!edges) { rejected.push(entry); continue }
+    const { top, bodyTop } = edges
     const id = typeof raw.id === 'string' && raw.id.length <= 64 ? raw.id : `section-${sections.length + 1}`
     const hadParent = typeof raw.parentId === 'string' && raw.parentId.length > 0
     const parentId = hadParent && raw.parentId!.length <= 64 && raw.parentId !== id ? raw.parentId! : null
     const width = clampSectionWidth(raw.width)
     const left = clampSectionLeft(raw.left, width)
     let hidden: HiddenSectionInk<S> | null = null
-    if (raw.hidden && typeof raw.hidden === 'object') {
+    let leftover: SectionLeftover | null = null
+    const keep = (value: unknown, inBox: boolean) => {
+      if (!leftovers) return
+      leftover = { key: `${leftovers.hidden.length}`, hidden: value, inBox }
+      leftovers.hidden.push(leftover)
+      if (inBox && hidden) hidden.leftoverKey = leftover.key
+    }
+    if (raw.collapsed === true && isObject(raw.hidden)) {
       const widthPx = Number(raw.hidden.widthPx)
       const heightPx = Number(raw.hidden.heightPx)
       if (Number.isFinite(widthPx) && widthPx > 0 && Number.isFinite(heightPx) && heightPx > 0) {
-        const nested = allowNested ? readSectionList(raw.hidden.sections, parseStrokes, false) : []
+        const nested: ReadList<S> = allowNested ? readSectionList(raw.hidden.sections, parseStrokes, false, leftovers) : { read: [], rejected: [...listOf(raw.hidden.sections)] }
+        nested.rejected.push(...misplaced(raw.hidden.sections))
+        const stored = listOf(raw.hidden.strokes)
+        // One by one, so that a stroke nobody can read is known. A view parses them at once.
+        const parsed = leftovers ? stored.map((stroke) => parseStrokes([stroke])) : [parseStrokes(raw.hidden.strokes)]
+        const unread = leftovers ? [...stored.filter((_stroke, index) => !parsed[index]!.length), ...misplaced(raw.hidden.strokes)] : []
         const pictures = readHiddenPictures(raw.hidden.pictures)
         const textFields = readHiddenTextFields(raw.hidden.textFields)
         hidden = {
@@ -1072,18 +1137,21 @@ const readSectionList = <S extends SectionStroke>(value: unknown, parseStrokes: 
           ...(textFields.length ? { textFields } : {}),
           widthPx,
           heightPx,
-          strokes: parseStrokes(raw.hidden.strokes),
-          sections: nested.map((entry) => {
+          strokes: parsed.flat(),
+          sections: nested.read.map((entry) => {
             entry.section.parentId = id
             entry.section.width = clampSectionWidth(entry.section.width)
             entry.section.left = clampSectionLeft(entry.section.left, entry.section.width)
             return entry.section
           }),
         }
+        if (unread.length || nested.rejected.length) keep({ widthPx, heightPx, strokes: unread, ...(nested.rejected.length ? { sections: nested.rejected } : {}) }, true)
       }
     }
+    if (!hidden && raw.hidden !== null && raw.hidden !== undefined) keep(raw.hidden, false)
     sections.push({
       hadParent,
+      raw: entry,
       section: {
         id,
         parentId,
@@ -1093,19 +1161,50 @@ const readSectionList = <S extends SectionStroke>(value: unknown, parseStrokes: 
         bodyTop: sectionPoint(0, bodyTop),
         collapsed: raw.collapsed === true,
         title: readSectionTitle(raw.title),
-        hidden: raw.collapsed === true ? hidden : null,
+        hidden,
+        ...(leftover ? { leftover } : {}),
       },
     })
   }
-  return sections
+  return { read: sections, rejected }
 }
 
-/** Rebuilds sections from a saved document; `parseStrokes` sanitises hidden ink. */
-export const deserializeSections = <S extends SectionStroke>(value: unknown, parseStrokes: (raw: unknown) => S[]): InkSection<S>[] => {
-  const parsed = readSectionList(value, parseStrokes, true)
-  const topLevel = new Set(parsed.filter((entry) => entry.section.parentId === null && !entry.hadParent).map((entry) => entry.section.id))
-  const sections = parsed.filter((entry) => (
-    entry.section.parentId === null ? !entry.hadParent : topLevel.has(entry.section.parentId)
-  )).map((entry) => entry.section)
-  return sortSections(sections)
+const readStored = <S extends SectionStroke>(value: unknown, parseStrokes: (raw: unknown) => S[], leftovers: SectionLeftovers | null): InkSection<S>[] => {
+  const { read, rejected } = readSectionList(value, parseStrokes, true, leftovers)
+  const topLevel = new Set(read.filter((entry) => entry.section.parentId === null && !entry.hadParent).map((entry) => entry.section.id))
+  // A subsection whose section is not there is not shown.
+  const shown = read.filter((entry) => (entry.section.parentId === null ? !entry.hadParent : topLevel.has(entry.section.parentId)))
+  if (leftovers) {
+    const apart = read.filter((entry) => !shown.includes(entry))
+    // Such an entry is kept whole, with everything in it.
+    const inside = new Set<string>()
+    const walk = (section: InkSection<S>) => { if (section.leftover) inside.add(section.leftover.key); section.hidden?.sections.forEach(walk) }
+    apart.forEach((entry) => walk(entry.section))
+    leftovers.hidden = leftovers.hidden.filter((leftover) => !inside.has(leftover.key))
+    leftovers.entries.push(...rejected, ...apart.map((entry) => entry.raw))
+  }
+  return sortSections(shown.map((entry) => entry.section))
+}
+
+/**
+ * Rebuilds sections from a saved document; `parseStrokes` sanitises hidden ink. For a view that never writes the page back: who
+ * does takes `readSections`.
+ */
+export const deserializeSections = <S extends SectionStroke>(value: unknown, parseStrokes: (raw: unknown) => S[]): InkSection<S>[] => readStored(value, parseStrokes, null)
+
+/** Whether handwriting is among it (a list of strokes that is not empty, at any depth). */
+export const leftoversHoldInk = (leftovers: SectionLeftovers | null): boolean => {
+  const inked = (value: unknown, depth = 0): boolean => {
+    if (depth > 8) return true
+    if (Array.isArray(value)) return value.some((entry) => inked(entry, depth + 1))
+    return isObject(value) && (listOf(value.strokes).length > 0 || inked(value.hidden, depth + 1) || inked(value.sections, depth + 1))
+  }
+  return Boolean(leftovers) && (inked(leftovers!.entries) || leftovers!.hidden.some((leftover) => inked(leftover.hidden)))
+}
+
+/** The sections of a page that will be saved again, and everything stored with them that this app cannot show. */
+export const readSections = <S extends SectionStroke>(value: unknown, parseStrokes: (raw: unknown) => S[]): { sections: InkSection<S>[]; leftovers: SectionLeftovers | null } => {
+  const leftovers: SectionLeftovers = { entries: [], hidden: [] }
+  const sections = readStored(value, parseStrokes, leftovers)
+  return { sections, leftovers: leftovers.entries.length || leftovers.hidden.length ? leftovers : null }
 }

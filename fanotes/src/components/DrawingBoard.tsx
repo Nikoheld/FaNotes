@@ -405,6 +405,7 @@ import {
   sectionPoint,
   strokeTop,
   type InkSection,
+  type SectionLeftovers,
   type SerializedSection,
   hiddenSectionPictureIds,
   hiddenSectionTextFieldIds,
@@ -415,7 +416,6 @@ import {
   clampSectionLeft,
   clampSectionWidth,
   collapseSection,
-  deserializeSections,
   expandSection,
   growBodyRoom,
   keepSectionEdgesOnPage,
@@ -433,6 +433,7 @@ import {
   planInsertSection,
   planMergeSections,
   sectionsAfterMerge,
+  readSections,
   reorderSection,
   sectionMoveLayout,
   sectionRaiseLimit,
@@ -2607,6 +2608,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [tapTool])
   /** Collapsible sections, kept sorted by header top. The ref is what callbacks read; the state renders the bands. */
   const sectionsRef = useRef<InkSection<InkStroke>[]>([])
+  /** Stored with the sections of this page and not readable here: every save writes it back. */
+  const sectionLeftoversRef = useRef<SectionLeftovers | null>(null)
   const [sections, setSections] = useState<InkSection<InkStroke>[]>([])
   // Keyboard mode makes this board inert, so the title and the edge handles are portaled onto the paper.
   const [sectionTitleHost, setSectionTitleHost] = useState<HTMLElement | null>(null)
@@ -4620,6 +4623,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       loadedDrawingJsonRef.current = initialDrawingJson
       strokesRef.current = []
       sectionsRef.current = []
+      sectionLeftoversRef.current = null
       setSections([])
       committedCanvasDirtyRef.current = true
       inkHydratingRef.current = false
@@ -4682,7 +4686,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const applyLoaded = (
       raw: Partial<DrawingDocument>,
       strokes: InkStroke[],
-      loadedSections: ReturnType<typeof deserializeSections<InkStroke>>,
+      { sections: loadedSections, leftovers }: ReturnType<typeof readSections<InkStroke>>,
       history: { undo: InkStroke[][]; redo: InkStroke[][] },
     ) => {
       if (cancelled || token !== inkOpenTokenRef.current) return
@@ -4712,6 +4716,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setConstructionLayersState(loadedLayers)
       setActiveLayerIdState(loadedActive)
       sectionsRef.current = loadedSections
+      sectionLeftoversRef.current = leftovers
       setSections(loadedSections)
       setSectionPlacing(null)
       applyPageBox(raw)
@@ -4767,7 +4772,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // The page grows around it on screen (fitLoadedPageRef). A PDF's sheet is its pages and does not grow for it.
         const bounds = { clampToSheet: false }
         const strokes = safeInkStrokes(raw.strokes, initialColorRef.current, bounds)
-        const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => safeInkStrokes(value, initialColorRef.current, { clampToSheet: false }))
+        const loadedSections = readSections<InkStroke>(raw.sections, (value) => safeInkStrokes(value, initialColorRef.current, { clampToSheet: false }))
         const history = decodeInkHistory(strokes, raw.inkHistory, (entry) => {
           const parsed = safeInkStrokes([entry], initialColorRef.current, bounds)
           return parsed.length === 1 ? parsed[0] : null
@@ -4799,7 +4804,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     // The restore, written once: it yields where a restore across frames
     // waits for the next frame, and an open in one pass runs straight through.
-    function* readChunk(list: unknown, marks?: string[]): Generator<void, InkStroke[]> {
+    function* readChunk(list: unknown, marks?: string[], each?: (stored: unknown, safe: InkStroke[]) => void): Generator<void, InkStroke[]> {
       if (!Array.isArray(list)) return []
       const out: InkStroke[] = []
       let points = 0
@@ -4809,6 +4814,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         const stored = expandPackedStroke(entry, columns)
         marks?.push(inkStrokeMark(stored))
         const safe = safeInkStrokes([stored], initialColorRef.current, { clampToSheet: false })
+        each?.(stored, safe)
         for (const stroke of safe) {
           out.push(stroke)
           points += stroke.points.length
@@ -4823,22 +4829,33 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       return out
     }
-    function* expandHidden(value: unknown): Generator<void, void> {
+    /**
+     * The strokes inside the sections come back as they are stored, also those the board cannot show: they are written
+     * back like that (`readSections`), and a packed one means nothing without its columns. `usable`: what is shown of each.
+     */
+    function* expandHidden(value: unknown, usable: Map<unknown, InkStroke[]>): Generator<void, void> {
       if (!Array.isArray(value)) return
       for (const entry of value) {
-        if (!entry || typeof entry !== 'object') continue
-        const section = entry as { collapsed?: unknown; hidden?: { strokes?: unknown; sections?: unknown } }
-        if (section.collapsed !== true || !section.hidden || typeof section.hidden !== 'object') continue
-        section.hidden.strokes = yield* readChunk(section.hidden.strokes)
-        yield* expandHidden(section.hidden.sections)
+        const hidden = (entry as { hidden?: { strokes?: unknown; sections?: unknown } } | null)?.hidden
+        if (!hidden || typeof hidden !== 'object') continue
+        if (Array.isArray(hidden.strokes)) {
+          const list: unknown[] = []
+          yield* readChunk(hidden.strokes, undefined, (stored, safe) => {
+            list.push(stored)
+            usable.set(stored, safe)
+          })
+          hidden.strokes = list
+        }
+        yield* expandHidden(hidden.sections, usable)
       }
     }
     function* restorePacked(raw: Partial<DrawingDocument>): Generator<void, void> {
       const marks: string[] = []
       const strokes = yield* readChunk(raw.strokes, raw.inkHistory?.page ? marks : undefined)
-      yield* expandHidden(raw.sections)
-      const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => (
-        Array.isArray(value) ? value as InkStroke[] : []
+      const usable = new Map<unknown, InkStroke[]>()
+      yield* expandHidden(raw.sections, usable)
+      const loadedSections = readSections<InkStroke>(raw.sections, (value) => (
+        Array.isArray(value) ? value.flatMap((stroke) => usable.get(stroke) ?? []) : []
       ))
       const encoded = fittingInkHistory(raw, (_stroke, index) => marks[index])
       let history = { undo: [] as InkStroke[][], redo: [] as InkStroke[][] }
@@ -10510,7 +10527,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       detectedRecognitionMode: activeMode,
       mathSolverEnabled,
       mathSolverHistory: mathSolverHistoryRef.current,
-      sections: sectionsRef.current.length ? serializeSections(sectionsRef.current) : undefined,
+      sections: sectionsRef.current.length || sectionLeftoversRef.current ? serializeSections(sectionsRef.current, sectionLeftoversRef.current) : undefined,
       ...(inkHistory ? { inkHistory } : {}),
       ...(pdfLayout ? { pdfLayout } : {}),
       ...constructionLayerFields(layersRef.current, activeLayerRef.current, strokesRef.current),
