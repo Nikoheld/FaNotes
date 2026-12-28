@@ -204,9 +204,9 @@ export const useNotePopouts = (host: Host) => {
     return work
   }, [api, publish, setFlags])
 
-  /** After the tabs of the last session are back. `inTabs`: the notes that were in the tab bar too. */
-  const restore = useCallback(async (paths: readonly string[], inTabs: readonly string[]) => {
-    for (const path of paths) await popOut(path, { quiet: true, keep: inTabs.includes(path) })
+  /** After the tabs of the last session are back. `inTabs`: the notes that were in the tab bar too; `done`: this one is back (or cannot be opened). */
+  const restore = useCallback(async (paths: readonly string[], inTabs: readonly string[], done: (path: string) => void) => {
+    for (const path of paths) { await popOut(path, { quiet: true, keep: inTabs.includes(path) }); done(path) }
     readyRef.current = true
     publish()
   }, [popOut, publish])

@@ -197,6 +197,8 @@ type PaperViewProps = {
   className?: string
   /** Reset view when this identity changes (usually the note path). */
   viewKey?: string
+  /** The note itself, when `viewKey` can change with its path: the view is reset by this one then. */
+  noteName?: string
   showHud?: boolean
   /** The toolbar of the note has the zoom (a PDF): the floating control only turns the sheet. */
   hudTurnsOnly?: boolean
@@ -229,7 +231,7 @@ const WHEEL_ARM_MS = 200
 /** How long a non-cancelable ctrl+wheel notch waits for Chromium's own scroll before it zooms (see zoomAfterStrayScroll). */
 const STRAY_SCROLL_WAIT_MS = 120
 
-export function PaperView({ children, className = '', viewKey, showHud = true, hudTurnsOnly = false, onPointerDownCapture, onFocusCapture, store = sharedPaperViewStore, globalShortcuts = true, onEdgeSwipe, openZoom }: PaperViewProps) {
+export function PaperView({ children, className = '', viewKey, noteName = viewKey, showHud = true, hudTurnsOnly = false, onPointerDownCapture, onFocusCapture, store = sharedPaperViewStore, globalShortcuts = true, onEdgeSwipe, openZoom }: PaperViewProps) {
   const openZoomRef = useRef(openZoom)
   openZoomRef.current = openZoom
   const noteViewRef = useRef<HTMLDivElement>(null)
@@ -286,6 +288,9 @@ export function PaperView({ children, className = '', viewKey, showHud = true, h
   // pane's first frame instead of one frame later.
   useLayoutEffect(() => store.subscribe(paint), [paint, store])
 
+  /** Where the camera of the note on the screen is remembered. */
+  const memoryRef = useRef({ key: paperViewMemoryKey(viewKey) })
+
   useLayoutEffect(() => {
     paint(store.read())
   }, [paint, store])
@@ -305,13 +310,14 @@ export function PaperView({ children, className = '', viewKey, showHud = true, h
     const view = paperViewFromMemory(remembered)
     const fitted = !remembered && paneWidth > 0 ? openZoomRef.current?.(paneWidth) : undefined
     storeRef.current.write(fitted && Number.isFinite(fitted) && fitted > 0 ? { ...view, zoom: fitted } : view)
-  }, [viewKey])
+  }, [noteName])
 
   useLayoutEffect(() => {
     const scroller = noteViewRef.current
     if (!scroller) return
-    const memoryKey = paperViewMemoryKey(viewKey)
-    const remembered = memoryKey ? recallPaperViewForWidth(loadPaperViewMemory(), memoryKey, scroller.clientWidth) : null
+    const memory = { key: paperViewMemoryKey(viewKey) }
+    memoryRef.current = memory
+    const remembered = memory.key ? recallPaperViewForWidth(loadPaperViewMemory(), memory.key, scroller.clientWidth) : null
     let lastProgrammatic: { scrollLeft: number; scrollTop: number } | null = null
     let userInteracted = false
     let saveTimer = 0
@@ -405,8 +411,8 @@ export function PaperView({ children, className = '', viewKey, showHud = true, h
       return latestEntry
     }
     const persist = (entry: Omit<PaperViewMemoryEntry, 'at'> | null) => {
-      if (!memoryKey || !entry) return
-      savePaperViewMemory(rememberPaperView(loadPaperViewMemory(), memoryKey, entry))
+      if (!memory.key || !entry) return
+      savePaperViewMemory(rememberPaperView(loadPaperViewMemory(), memory.key, entry))
     }
     const saveNow = () => {
       if (saveTimer) {
@@ -431,7 +437,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, h
       persist(measureEntry() ?? latestEntry)
     }
     const scheduleSave = () => {
-      if (!memoryKey || !alive) return
+      if (!memory.key || !alive) return
       if (saveTimer) window.clearTimeout(saveTimer)
       saveTimer = window.setTimeout(saveNow, 220)
     }
@@ -1002,7 +1008,9 @@ export function PaperView({ children, className = '', viewKey, showHud = true, h
       // A visit that only restored the stored camera leaves that entry as it is.
       if (userOwned) persist(latestEntry)
     }
-  }, [viewKey])
+  }, [noteName])
+  // Renamed or moved: the camera stays, and is remembered under the new path from now on.
+  useLayoutEffect(() => { memoryRef.current.key = paperViewMemoryKey(viewKey) }, [viewKey])
 
   const clearZoomGestureClock = () => {
     if (zoomGestureTimerRef.current) {
