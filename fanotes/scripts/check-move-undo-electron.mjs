@@ -192,9 +192,6 @@ try {
     const cdp = await page.context().newCDPSession(page)
     const pen = (type, x, y) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
     const view = await page.locator('.paper-view').first().boundingBox()
-    // The way of a hand from the button to the page. While the page itself is swapped for the new path (every rename and move
-    // of an open note) a pen press does not reach it.
-    const HAND = 300
     let lane = 0
     const downs = []
     const stroke = async () => {
@@ -209,7 +206,6 @@ try {
     await page.evaluate(() => { window.__inkDropTrace = []; window.__inkSaveTrace = [] })
     await stroke()
     await move('Skizze.pdf', 'Garten')
-    await sleep(HAND)
     await stroke()
     hold('gone')
     await undoWithButton()
@@ -218,7 +214,6 @@ try {
     await sleep(600)
     go('gone')
     await tabIs('Skizze.pdf')
-    await sleep(HAND)
     await stroke()
     await soon(() => strokesIn('Skizze.famd') === 5, 15_000)
     ok('3. PDF: the ink of before and the strokes right before, during and after are in its file', strokesIn('Skizze.famd') === 5, `${strokesIn('Skizze.famd')} of 5; ${await page.evaluate(() => JSON.stringify(window.__inkSaveTrace.map(({ board, writes }) => `${board} > ${writes}`)))}; presses ${downs.join(', ')}; heights in the file ${there('Skizze.famd') ? parseFamd(read('Skizze.famd')).payload.ink.strokes.map((stroke) => Math.round(stroke.points[0].y * 1000)).join() : ''}`)
