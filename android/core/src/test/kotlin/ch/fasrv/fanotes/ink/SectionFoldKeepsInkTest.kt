@@ -60,7 +60,7 @@ private fun InkDocument.lowestPx(): Double = (strokes.maxOfOrNull { it.bounds()[
 /** A page as the apps hold it: the ink, and the places of pictures and text boxes (in page widths). */
 internal data class Page(val document: InkDocument, val pictures: List<SheetPictureSpan>, val boxes: List<SheetTextBoxSpan>)
 
-internal class Step(val before: Page, val kind: String, val id: String, val number: Double, val edit: SectionEdit)
+internal data class Step(val before: Page, val kind: String, val id: String, val number: Double, val edit: SectionEdit)
 
 private fun Page.after(edit: SectionEdit) = Page(
     edit.document,
