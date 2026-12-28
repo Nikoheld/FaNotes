@@ -4730,7 +4730,6 @@ internal class OpenSentRecords {
 
     /** Removes the records of the files whose version in [revisions] is newer than the one their last upload built on. */
     suspend fun forgetSettled(revisions: () -> Map<String, Long>, remove: suspend (String) -> Unit) {
-        // First what is open, then the versions: the other way round an upload in between would look settled.
         val seen = open.toList()
         if (seen.isEmpty()) return
         val known = revisions()

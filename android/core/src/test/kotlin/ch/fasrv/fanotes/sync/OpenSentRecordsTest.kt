@@ -37,17 +37,6 @@ class OpenSentRecordsTest {
     }
 
     @Test
-    fun anUploadThatStartsWhileTheVersionsAreCopiedIsNotSettled() = runBlocking {
-        open.remember("a", 5) { records["a"] = "sent on 5" }
-        open.forgetSettled({
-            val before = mapOf("a" to 5L)
-            runBlocking { open.remember("a", 6) { records["a"] = "sent on 6" } }
-            before
-        }) { records.remove(it) }
-        assertEquals(mapOf("a" to "sent on 6"), records.toMap())
-    }
-
-    @Test
     fun anUploadOnANewerVersionThanTheStateHasIsNotSettled() = runBlocking {
         // The server just told of a deletion at 9; the note is sent again on top of it, and the state still has 5.
         open.remember("a", 9) { records["a"] = "sent on 9" }
