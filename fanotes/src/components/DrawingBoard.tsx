@@ -127,6 +127,7 @@ import { pdfFromRgbaPages, type CanvasPdfPage } from '../lib/canvasPdf'
 import type { NoteExportOptions } from '../lib/noteExport/types'
 import type { WorksheetExportItem } from '../lib/noteExport/worksheetExport'
 import type { PdfNoteMarksSnapshot } from '../lib/noteExport/pdfNote'
+import { releaseClosedCanvases } from '../lib/canvasRelease'
 import { rasterizePaperLayers, scrollPaperTo, waitForPaperPaint } from '../lib/canvasSnapshot'
 import { strokeDurationMs, strokeLengthMm, summarizeInkStrokes, type InkStrokeActivity, type InkSummary } from '../lib/pageStats'
 import { TextToHandwritingDialog } from './TextToHandwritingDialog'
@@ -4400,7 +4401,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   useEffect(() => {
     // Refs are detached before a passive cleanup runs: hold the element itself.
     const canvas = committedCanvasRef.current
-    return () => snapshotCommittedInkRef.current(canvas)
+    const live = canvasRef.current
+    return () => {
+      snapshotCommittedInkRef.current(canvas)
+      releaseClosedCanvases([canvas, live])
+    }
   }, [])
   const cachePaperStyleRef = useRef(paperStyle)
   useEffect(() => {
@@ -10087,7 +10092,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // The keys then reach the page itself, and the board the user last wrote on answers them.
   useEffect(() => {
     const board = boardRef.current
-    if (!inputActive || !board) return
+    if (!inputActive || !paneActive || !board) return
     const used = () => { lastUsedBoard = board }
     used()
     const onKey = (event: KeyboardEvent) => {
@@ -10109,11 +10114,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.removeEventListener('keydown', onKey)
       if (lastUsedBoard === board) lastUsedBoard = null
     }
-  }, [inputActive])
+  }, [inputActive, paneActive])
 
   // The pen was just put in hand (the pen button, Ctrl+D): its keys work at once, not only after the first stroke. The board
   // takes the focus only from the pen button and from the page itself; a field, a dialog or the other pane keeps it. The text
-  // editor gives it up a moment after it was locked for the pen.
+  // editor gives it up a moment after it was locked for the pen. The same when a text box is closed with Escape or Ctrl+Enter.
   useEffect(() => {
     if (!inputActive || !paneActive) return
     let frame = 0
@@ -10126,8 +10131,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       left -= 1
       if (left > 0 && active.closest('.cm-editor')) frame = window.requestAnimationFrame(take)
     }
-    frame = window.requestAnimationFrame(take)
-    return () => window.cancelAnimationFrame(frame)
+    const again = () => {
+      window.cancelAnimationFrame(frame)
+      left = 20
+      frame = window.requestAnimationFrame(take)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' && !(event.key === 'Enter' && (event.ctrlKey || event.metaKey))) return
+      if (event.target instanceof Element && event.target.closest('.note-text-field')) again()
+    }
+    again()
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      document.removeEventListener('keydown', onKey, true)
+    }
   }, [inputActive, paneActive])
 
   /** The step an undo (or redo) entry stands for moves to the entry on the other stack; its text leaves the note or comes back. */
@@ -14799,7 +14817,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         </div>
       </div>
         )
-        if (inline) return portalInkToolbar(createPortal, toolbar, inkToolbarHost, inputActive)
+        if (inline) return portalInkToolbar(createPortal, toolbar, inkToolbarHost, inputActive && paneActive)
         return toolbar
       })()}
 

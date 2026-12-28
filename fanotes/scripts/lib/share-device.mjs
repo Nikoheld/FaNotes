@@ -3,7 +3,7 @@
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
-import { connect, dismissNotices, launch, quit, sleep, stop, until } from './desktop-flow.mjs'
+import { connect, dismissNotices, launch, quit, sleep, still, stop, until } from './desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const { parseFamd } = require('../../electron/famd.cjs')
@@ -88,4 +88,15 @@ export const acceptShare = async (friend) => {
   const request = friend.page.locator('.shared-with-me__request .primary-button')
   await until(async () => await request.count() > 0 || (await friend.page.locator('.shared-with-me__head[aria-expanded="false"]').click({ timeout: 500 }).catch(() => undefined), false), 'the share at the friend', 90_000)
   await request.first().click()
+}
+/**
+ * The friend opens the shared note "Heft" from the list. Only once its file is there: before that a click just shows the folder,
+ * and what is drawn then goes into the note that was open. Ends when its strokes are on the board and no more come.
+ */
+export const openShared = async (friend) => {
+  await until(async () => (await friend.file()).strokes, 'the file of the shared note at the friend')
+  await friend.page.locator('.shared-with-me__item').first().click()
+  await friend.page.locator('.note-tab.active', { hasText: 'Heft' }).first().waitFor({ timeout: 15_000 })
+  await until(async () => await friend.board() > 0, 'the strokes of the shared note on the board', 5000, 50)
+  await still(() => friend.board(), 600, 3000)
 }

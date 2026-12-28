@@ -42,7 +42,8 @@ For an audit the service also keeps `rounds.jsonl` in the state directory: the t
 - **Errors and half listings.** A timeout or a folder that cannot be listed ends the round, and the service pauses until
   it works again. After an input/output error on one file the marker and the whole listing are checked again: if both are
   fine, only this file is left alone and tried again with growing pauses, up to an hour; it counts as there, so it is not
-  deleted, replaced or converted. Five such files in one round are taken for trouble with the share: pause. A
+  deleted, replaced or converted. Five such files in one round are taken for trouble with the share: pause.
+  These files get their growing pauses too, so they do not hold up the rest for good. A
   file only counts as deleted when two looks missed it and a third one, right before the delete, finds nothing.
 - **Many deletes at once.** More than `maxDeletes` files, or more than `maxDeletePercent` of them, within ten minutes
   are not deleted anywhere until `confirm-deletions`. Everything else keeps syncing. In a small folder the percentage
@@ -97,7 +98,7 @@ first: old contents look like new edits.
 | `pollSeconds`, `settleSeconds`, `remoteSeconds` | 30, 20, 60 | Time between looks at the folder, rest of a new file, time between questions to the server. On a CIFS share the time of a new file can still change for about 4 seconds after it was written: keep `settleSeconds` well above that. |
 | `maxDeletes`, `maxDeletePercent` | 20, 10 | The limits above. |
 | `trashDays`, `keepReplaced` | 30, `true` | The trash above. |
-| `convert` | `true` | Old notes and PDFs that are copied in become `.fanote` files once the account uses that format; the originals are kept in `.fanotes/legacy-backup`. |
+| `convert` | `true` | Old notes and PDFs that are copied in become `.fanote` files once the account uses that format; the originals are kept in `.fanotes/legacy-backup`. Old notes that have already synced stay as they are, unless handwriting for one of them is copied in; the app converts them. |
 | `attachments` | `true` | Sync pictures, Office files and other files too. |
 | `windowsNames` | `true` | Names that Windows cannot hold, or that differ only in case, are not written to the folder. |
 | `ignore` | `[]` | More names to leave out, with `*` and `?`. |

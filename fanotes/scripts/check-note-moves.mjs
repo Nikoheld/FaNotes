@@ -4,7 +4,7 @@ import { createServer } from 'vite'
 
 const vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true } })
 try {
-  const { noteAfterMove, noteMoveShown, noteMoveTurn, notePathNow, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } = await vite.ssrLoadModule('/src/lib/noteMoves.ts')
+  const { carryNoteNames, noteAfterMove, noteMoveShown, noteMoveTurn, noteName, notePathNow, pathOfNote, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } = await vite.ssrLoadModule('/src/lib/noteMoves.ts')
   const start = noteMoveTurn()
   recordNoteMove('Alt.famd', 'Neu.famd')
   assert.equal(notePathNow('Alt.famd', start), 'Neu.famd', 'a rename is followed')
@@ -22,6 +22,21 @@ try {
   recordNoteMove('Archiv', null)
   assert.equal(notePathNow('Alt.famd', start), null, 'the folder was deleted')
   await assert.rejects(writeNoteInk('Alt.famd', start, async () => assert.fail('nothing is written')), /gibt es nicht mehr/u)
+
+  // The name an open note is drawn under stays, and no other note ever gets it.
+  const renamed = (from, to) => (path) => (path === from ? to : path.startsWith(`${from}/`) ? `${to}${path.slice(from.length)}` : null)
+  assert.equal(noteName('Fach/Eins.md'), 'Fach/Eins.md')
+  carryNoteNames(['Fach/Eins.md', 'Zwei.md', 'Fach/Eins.md'], renamed('Fach', 'Kurs'))
+  assert.equal(noteName('Kurs/Eins.md'), 'Fach/Eins.md', 'the folder above was renamed')
+  assert.equal(pathOfNote('Fach/Eins.md'), 'Kurs/Eins.md')
+  assert.equal(noteName('Zwei.md'), 'Zwei.md', 'a note somewhere else')
+  const newcomer = noteName('Fach/Eins.md')
+  assert.notEqual(newcomer, 'Fach/Eins.md', 'a new note under the freed path is another one')
+  assert.equal(pathOfNote(newcomer), 'Fach/Eins.md')
+  carryNoteNames(['Kurs/Eins.md', 'Fach/Eins.md'], renamed('Fach/Eins.md', 'Drei.md'))
+  carryNoteNames(['Kurs/Eins.md', 'Drei.md'], renamed('Kurs/Eins.md', 'Fach/Eins.md'))
+  assert.deepEqual([noteName('Fach/Eins.md'), noteName('Drei.md')], ['Fach/Eins.md', newcomer], 'there and back, with the other one renamed in between')
+  assert.equal(new Set(['Fach/Eins.md', 'Drei.md', 'Kurs/Eins.md'].map(noteName)).size, 3)
 
   // A save under way ends before the file moves; one that comes meanwhile waits and writes the new name.
   const order = []

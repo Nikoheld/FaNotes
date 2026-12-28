@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Folder, FolderInput, Home } from 'lucide-react'
 import { DialogFrame } from './DialogFrame'
 import { filterMoveTargets, type MoveTarget } from '../lib/organise'
@@ -9,19 +9,25 @@ export type MoveToDialogProps = {
   /** Names of the entries to move (shown in the header). */
   label: string
   targets: MoveTarget[]
+  /** The folder chosen the last time: it is the one Enter takes, unless the entry is there already. */
+  last?: string | null
   onPick: (folder: string) => void
   onClose: () => void
 }
 
 /** "Verschieben nach …": a searchable folder list, so a note can be filed without dragging across a long tree. */
-export function MoveToDialog({ label, targets, onPick, onClose }: MoveToDialogProps) {
+export function MoveToDialog({ label, targets, last = null, onPick, onClose }: MoveToDialogProps) {
   const titleId = useId()
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState<number | null>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const shown = useMemo(() => filterMoveTargets(targets, query), [targets, query])
-  // Until the user moves, the first folder that is not the current one is the default (Enter files the note there).
-  const firstFree = Math.max(0, shown.findIndex((target) => !target.current))
+  // Until the user moves or searches, the folder chosen last is the default (Enter files the note there), else the first
+  // one that is not the current one.
+  const lastChosen = query ? -1 : shown.findIndex((target) => target.path === last && !target.current)
+  const firstFree = lastChosen >= 0 ? lastChosen : Math.max(0, shown.findIndex((target) => !target.current))
+  // The dialog sets its focus after this; the row is in sight from the first picture on.
+  useLayoutEffect(() => { listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }) }, [])
   const index = Math.min(cursor ?? firstFree, Math.max(0, shown.length - 1))
   const pick = (target: MoveTarget | undefined) => { if (target && !target.current) onPick(target.path) }
   const move = (delta: number) => {

@@ -7,12 +7,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer as createHttpServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const require = createRequire(import.meta.url)
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -27,19 +27,17 @@ globalThis.window = Object.assign(Object.create(null), {
 const temporary = mkdtempSync(join(tmpdir(), 'fanotes-managed-notes-'))
 process.env.FANOTES_SYNC_DIR = join(temporary, 'server')
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
-const PORT = await new Promise((resolve) => { const probe = createHttpServer(); probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) }) })
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 const say = console.log
 console.log = (...args) => { if (typeof args[0] === 'string' && args[0].startsWith('{"time"')) return; say(...args) }
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   if (await handleSyncRequest(request, response, new URL(request.url, 'http://localhost'))) return
   response.writeHead(404)
   response.end()
 })
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const load = (file) => vite.ssrLoadModule(file)
 const { SyncApi } = await load('/src/lib/sync/api.ts')

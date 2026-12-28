@@ -115,10 +115,10 @@ import type { PdfFormHit } from '../lib/pdfForm/session'
 
 type PdfNoteViewProps = {
   path: string
+  /** Stays the same when the note is renamed or moved: the pages stay open then. */
+  noteName?: string
   title: string
   inputDisabled?: boolean
-  /** First open fits the page column to the viewport (camera hosts only). */
-  autoFit?: boolean
   onLayoutChange?: () => void
   toolbarSlotId?: string
   initialPage?: number
@@ -374,6 +374,9 @@ function PdfPageCanvas({
     }
   }, [drawMarks, number])
 
+  // Another file comes with other pages; a new path alone is the same file.
+  const sourcePathRef = useRef(sourcePath)
+  sourcePathRef.current = sourcePath
   useEffect(() => {
     const host = hostRef.current
     const baseA = baseARef.current
@@ -386,7 +389,7 @@ function PdfPageCanvas({
       base: [baseA, baseB],
       detail: [detailA, detailB],
       label: `PDF-Seite ${number}`,
-      pdfium: () => ({ path: sourcePath, pageIndex: number - 1, password }),
+      pdfium: () => ({ path: sourcePathRef.current, pageIndex: number - 1, password }),
       legacyFrame: () => legacyFrameRef.current,
       onBasePainted: paintTextLayer,
       onFirstPaint: () => onReadyRef.current(),
@@ -407,7 +410,7 @@ function PdfPageCanvas({
       releaseTextSelectionRef.current?.()
       releaseTextSelectionRef.current = null
     }
-  }, [number, paintTextLayer, password, sourcePath])
+  }, [number, paintTextLayer, password])
 
   // Text selection switched on after the page was painted: build the layer now.
   useEffect(() => {
@@ -798,12 +801,12 @@ async function outlineFromPdf(pdf: PDFDocumentProxy): Promise<OutlineItem[]> {
 
 export function PdfNoteView({
   path,
+  noteName = path,
   title,
   inputDisabled = false,
   onLayoutChange,
   toolbarSlotId = PDF_TOOLBAR_SLOT_ID,
   recordFrame = true,
-  autoFit = true,
   initialPage,
   onPageChange,
   quotes = [],
@@ -835,8 +838,8 @@ export function PdfNoteView({
   const [passwordDraft, setPasswordDraft] = useState('')
   // The password belongs to the note it was typed for. The viewer stays mounted when another PDF opens, and a
   // password kept across notes opened the next protected file unasked and skipped the prepared-document hand-off.
-  const [passwordEntry, setPasswordEntry] = useState({ path, value: '' })
-  const password = passwordEntry.path === path ? passwordEntry.value : ''
+  const [passwordEntry, setPasswordEntry] = useState({ noteName, value: '' })
+  const password = passwordEntry.noteName === noteName ? passwordEntry.value : ''
   const [needsPassword, setNeedsPassword] = useState(false)
   // The password just tried was refused: the form stays, so it has to say why.
   const [passwordWrong, setPasswordWrong] = useState(false)
@@ -860,6 +863,17 @@ export function PdfNoteView({
   const adoptWhenFrameKnownRef = useRef<(() => void) | null>(null)
   const legacyFrameRef = useRef(legacyFrame)
   legacyFrameRef.current = legacyFrame
+  // Renamed or moved: the same file in the same frame. Whatever gets the old path later is another one.
+  const wasRef = useRef({ noteName, path })
+  useLayoutEffect(() => {
+    const was = wasRef.current
+    wasRef.current = { noteName, path }
+    if (was.noteName !== noteName || was.path === path) return
+    const seen = pdfFrameMemory.get(was.path)
+    if (seen) pdfFrameMemory.set(path, seen)
+    pdfFrameMemory.delete(was.path)
+    if (pdfFrameStored.delete(was.path)) pdfFrameStored.add(path)
+  }, [noteName, path])
   useLayoutEffect(() => {
     const known = knownPdfFrame(path, frameMode)
     frameRef.current = known
@@ -885,7 +899,7 @@ export function PdfNoteView({
       adoptWhenFrameKnownRef.current = null
       adoptNow?.()
     })
-    return () => { alive = false; adoptWhenFrameKnownRef.current = null }
+    return () => { alive = false }
   }, [frameMode, path])
   const [zoomMode, setZoomMode] = useState<ZoomMode>('fit-width')
   const [scale, setScale] = useState(1)
@@ -906,7 +920,7 @@ export function PdfNoteView({
   const [revealToken, setRevealToken] = useState(0)
   const pdfTaskRef = useRef<PDFDocumentLoadingTask | null>(null)
   const loadedPathRef = useRef('')
-  const pdfIdentityRef = useRef<{ path: string; size: number; stamp: string } | null>(null)
+  const pdfIdentityRef = useRef<{ noteName: string; size: number; stamp: string } | null>(null)
 
   // Inside a PaperView the toolbar zoom is the sheet camera: the page column
   // keeps its layout width (ink is 0–1 of the paper) and the camera scales it.
@@ -992,10 +1006,16 @@ export function PdfNoteView({
     notifyLayout()
   }, [notifyLayout])
 
+  // The file that is open stays open when the note is renamed or moved; one that is still being read is read under its new path.
+  const openedRef = useRef({ noteName, path })
+  if (openedRef.current.noteName !== noteName || !pdf) openedRef.current = { noteName, path }
+  const openedPath = openedRef.current.path
+
   // A layout effect: a document the app prepared before the switch is adopted
   // before the first paint, so the pages (and the camera fitted to them) are
   // the first frame instead of a loading box that jumps away.
   useLayoutEffect(() => {
+    const path = openedPath
     let alive = true
     setLoading(true)
     setFirstPaintDone(false)
@@ -1047,7 +1067,7 @@ export function PdfNoteView({
     const ready = password ? null : takePreparedPdfDocument(path)
     const adoptedAt = performance.now()
     if (ready) {
-      pdfIdentityRef.current = { path, size: ready.size, stamp: ready.stamp }
+      pdfIdentityRef.current = { noteName, size: ready.size, stamp: ready.stamp }
       adopt(ready.pdf, ready.task, ready.ratio, ready.legacyRatio ?? ready.ratio)
     } else {
       void (password ? Promise.resolve(null) : claimPreparingPdfDocument(path)).then(async (claimed) => {
@@ -1056,14 +1076,14 @@ export function PdfNoteView({
           return
         }
         if (claimed) {
-          pdfIdentityRef.current = { path, size: claimed.size, stamp: claimed.stamp }
+          pdfIdentityRef.current = { noteName, size: claimed.size, stamp: claimed.stamp }
           adopt(claimed.pdf, claimed.task, claimed.ratio, claimed.legacyRatio ?? claimed.ratio)
           return
         }
         const bytes = await loadVaultPdfBytes(path)
         if (!alive) return
         if (!bytes.length) throw new Error('Die PDF-Datei ist leer.')
-        pdfIdentityRef.current = { path, size: bytes.byteLength, stamp: pdfByteStamp(bytes) }
+        pdfIdentityRef.current = { noteName, size: bytes.byteLength, stamp: pdfByteStamp(bytes) }
         try {
           const { pdf: loaded, task } = await openPdfDocument(bytes, password || undefined, { viewer: true })
           if (!alive) {
@@ -1111,6 +1131,7 @@ export function PdfNoteView({
     return () => {
       alive = false
       waiting.discard()
+      adoptWhenFrameKnownRef.current = null
       if (layoutTimerRef.current !== null) window.clearTimeout(layoutTimerRef.current)
       const task = pdfTaskRef.current
       pdfTaskRef.current = null
@@ -1122,7 +1143,7 @@ export function PdfNoteView({
       }
       void task?.destroy().catch(() => undefined)
     }
-  }, [notifyLayout, password, path, setCameraMode])
+  }, [noteName, notifyLayout, openedPath, password, setCameraMode])
 
   useLayoutEffect(() => {
     const view = viewRef.current
@@ -1139,7 +1160,7 @@ export function PdfNoteView({
   useEffect(() => {
     if (!pdf) return undefined
     const identity = pdfIdentityRef.current
-    if (!identity || identity.path !== path) return undefined
+    if (!identity || identity.noteName !== noteName) return undefined
     const signal = { cancelled: false }
     void runLocalPdfOcr({
       path,
@@ -1159,7 +1180,7 @@ export function PdfNoteView({
       signal.cancelled = true
       setOcrRunning(false)
     }
-  }, [path, pdf])
+  }, [noteName, path, pdf])
 
   useEffect(() => {
     if (!onPageChange || pageCount < 1) return
@@ -1193,7 +1214,8 @@ export function PdfNoteView({
     // A remembered fit ("Breite"/"Seite") is fitted again to the pages as they are now: its zoom was the fit
     // of the layout the pages had when it was saved, which on a slow open with side pages was the layout
     // before the side pages came (136 % instead of 68 %).
-    const remembered = recallPaperView(loadPaperViewMemory(), path)
+    // The pane's own camera: the second pane and a window of its own do not take over the main pane's fit.
+    const remembered = recallPaperView(loadPaperViewMemory(), cam ? cam.memoryKey : path)
     if ((cam ? cam.recalled : remembered) && !(cam && remembered?.fit)) {
       if (cam) setCameraMode('custom')
       return
@@ -1209,7 +1231,7 @@ export function PdfNoteView({
       }
       return
     }
-    if (cam && autoFit) {
+    if (cam) {
       // First open: the page column fills the viewport width, the start page
       // sits at the top — no empty stage beside a 900px column on a wide window.
       const measured = measureFit()
@@ -1257,7 +1279,9 @@ export function PdfNoteView({
       scroller.removeEventListener('pointerdown', stop)
       scroller.removeEventListener('keydown', stop)
     }
-  }, [applyCameraZoom, autoFit, measureFit, pdf, path, setCameraMode])
+    // The path only names the remembered place: a renamed note is where it is.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyCameraZoom, measureFit, noteName, pdf, setCameraMode])
 
   // Book pane (no sheet camera): remember page + offset inside the page.
   useEffect(() => {
@@ -1320,10 +1344,17 @@ export function PdfNoteView({
 
   // The user zoomed the sheet themselves (wheel, pinch, HUD): the toolbar
   // shows that zoom and stops re-fitting on resize.
+  const seenZoomRef = useRef(cameraZoom)
   useEffect(() => {
+    const zoomed = seenZoomRef.current !== cameraZoom
+    seenZoomRef.current = cameraZoom
     if (!cameraHosted || !fit.measured) return
     const expected = expectedZoomRef.current
     if (expected !== null && Math.abs(cameraZoom - expected) <= 0.006) return
+    // Not the user's zoom: only the pane has another width now (the fit follows below), or this is still the picture from
+    // before the fit, which the camera already has. Taken for the user's, the page kept the width of the pane before.
+    if (cameraModeRef.current !== 'custom' && !zoomed) return
+    if (expected !== null && Math.abs((cameraRef.current?.liveZoom() ?? cameraZoom) - expected) <= 0.006) return
     expectedZoomRef.current = null
     const derived = pdfZoomModeForZoom(cameraZoom, fit)
     // A remembered zoom that happens to match "Breite" or "Seite" must stay
@@ -1866,9 +1897,9 @@ export function PdfNoteView({
         sizes: pageSizes,
       }
     }
-    onSideLayout({ path, epoch: `${path}:${rotation}:${pageSizes.length}`, measure })
+    onSideLayout({ path, epoch: `${noteName}:${rotation}:${pageSizes.length}`, measure })
     return () => onSideLayout(null)
-  }, [onSideLayout, pageSizes, path, pdf, rotation, sideActive])
+  }, [noteName, onSideLayout, pageSizes, path, pdf, rotation, sideActive])
 
   const [organizerOpen, setOrganizerOpen] = useState(false)
   const pathRef = useRef(path)
@@ -1983,7 +2014,7 @@ export function PdfNoteView({
     // file's modification time is part of the key. Without a way to read it the results stay in memory only.
     cacheKey: async () => {
       const identity = pdfIdentityRef.current
-      if (!identity || identity.path !== path) return ''
+      if (!identity || identity.noteName !== noteName) return ''
       const stat = await window.fanotes.sync?.stat?.(path).catch(() => null)
       return stat ? `${identity.stamp}:${identity.size}:${Math.round(stat.mtimeMs)}` : ''
     },
@@ -2148,7 +2179,7 @@ export function PdfNoteView({
           when `loading` clears a tick after `pdf` is set. */}
       {loading && !pdf && <div className="pdf-note-status"><LoaderCircle className="spin" size={20} /> PDF wird vorbereitet …</div>}
       {needsPassword && !pdf && (
-        <form className="pdf-note-password" onSubmit={(event) => { event.preventDefault(); setPasswordEntry({ path, value: passwordDraft }) }}>
+        <form className="pdf-note-password" onSubmit={(event) => { event.preventDefault(); setPasswordEntry({ noteName, value: passwordDraft }) }}>
           <strong>Dieses PDF ist geschützt</strong>
           <input
             type="password"

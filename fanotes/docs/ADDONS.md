@@ -67,7 +67,7 @@ Keep methods coarse and data-shaped; never hand a worker a callback or a live ob
 
 ## Web build
 
-The renderer CSP is same-origin, so `browserAddonsApi.ts` rewrites `raw.githubusercontent.com` / `api.github.com` URLs to `/addons-registry/…` and `/addons-api/…`. Vite proxies them in dev (`vite.config.ts`), nginx in production (`fanotes-site/deploy/fanotes-fasrv.conf`, under `/notes/`). `net.fetch` is unavailable on the web (`fanotes.app.web === true`).
+The renderer CSP is same-origin, so `browserAddonsApi.ts` rewrites `raw.githubusercontent.com` / `api.github.com` URLs to `/addons-registry/…` and `/addons-api/…`. In production the site's own server answers them (`fanotes-site/addon-store.mjs`, under `/notes/`): only our add-on repository and only the files the store shows, one copy in memory for everybody. Another `addonSource` works in the desktop app only. Vite proxies both paths in dev (`vite.config.ts`). `net.fetch` is unavailable on the web (`fanotes.app.web === true`).
 
 ## Checks
 

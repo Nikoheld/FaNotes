@@ -59,6 +59,7 @@
   {"name": "Trash in the running app, with the things that go wrong", "run": "node scripts/check-trash-live-electron.mjs", "seconds": 40},
   {"name": "Trash of a typed note with a loose handwriting file", "run": "node scripts/check-trash-loose-ink-electron.mjs", "seconds": 10},
   {"name": "Trash with sync on, two devices (local fanotes-site)", "run": "node scripts/check-trash-sync-live-electron.mjs", "seconds": 250},
+  {"name": "Taking back a move with sync on, two devices (local fanotes-site)", "run": "node scripts/check-move-undo-sync-electron.mjs", "seconds": 240},
   {"name": "Two devices work on the same notes through sync (local fanotes-site)", "run": "node scripts/check-sync-session-live-electron.mjs", "seconds": 200},
   {"name": "Typed text survives joining a shared note (local fanotes-site)", "run": "node scripts/check-user-share-unsaved-e2e.mjs", "seconds": 90},
   {"name": "Typing in a very long note stays fast", "run": "node scripts/check-editor-perf.mjs", "seconds": 50},

@@ -9,6 +9,7 @@ on:
       - 'fanotes/src/writing/**'
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/scripts/check-sync*.mjs'
+      - 'fanotes/scripts/lib/local-http.mjs'
       - 'fanotes/scripts/check-managed-notes.mjs'
       - 'fanotes/scripts/check-first-ink.mjs'
       - 'fanotes/scripts/fixtures/first-ink-cases.json'
@@ -181,6 +182,8 @@ jobs:
       # A note renamed, moved or trashed, and another one of the old name: never mixed, never put back (cases shared with the Kotlin tests).
       - run: node scripts/check-another-note-cases.mjs
       - run: node scripts/check-sync-old-name.mjs
+      # An upload or a delete arrives, its answer does not (app killed, connection cut): what the user does next is no clash with it.
+      - run: node scripts/check-sync-lost-answer.mjs
       - run: node scripts/check-sync-write-cas.mjs
       # The editable share's merge: the desktop copy equals the server's twin and stays linear in strokes.
       - run: node scripts/check-sync-share-merge.mjs

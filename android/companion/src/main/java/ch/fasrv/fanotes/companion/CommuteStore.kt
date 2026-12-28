@@ -122,9 +122,13 @@ class CommuteStore(
     }
 
     /** Saves the whole list (the server cleans it) and shows the new boards. [delayThreshold] null keeps the saved one. */
-    suspend fun save(routes: List<Route>, delayThreshold: Int? = null): Result<Unit> = edit({ routes }, delayThreshold) { true }
+    suspend fun save(routes: List<Route>, delayThreshold: Int? = null): Result<Unit> =
+        edit({ routes }, delayThreshold) { true }.also { if (it.isSuccess) refresh(force = true) }
 
-    /** [change] applied to the list as it is when it is saved. Nothing is sent once [stillOwner] says the identity changed. */
+    /**
+     * [change] applied to the list as it is when it is saved. Nothing is sent once [stillOwner] says the identity
+     * changed. Returns once the list is stored; the old boards are gone then, and [refresh] reads the new ones.
+     */
     suspend fun edit(change: (List<Route>) -> List<Route>, delayThreshold: Int? = null, stillOwner: () -> Boolean): Result<Unit> = deletions.get().let { since -> lock.withLock {
         try {
             val asked = cleared.get()
@@ -153,7 +157,7 @@ class CommuteStore(
             if (error is CancellationException) throw error
             Result.failure(error)
         }
-    } }.also { if (it.isSuccess) refresh(force = true) }
+    } }
 
     /** The user's data is being deleted: a change still waiting is not sent afterwards, it would bring routes back. */
     fun discardWaiting() { deletions.incrementAndGet() }

@@ -86,6 +86,7 @@ import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type SetStateAction } from 'react'
 import { flushSync } from 'react-dom'
 import { useCallback } from './lib/useContextFreeCallback'
+import { SearchPanel } from './components/SearchPanel'
 import type { PaletteAction } from './components/CommandPalette'
 import { onPenCommandUnavailable, registerPenCommands, registerPenPaletteProvider } from './lib/penActions'
 import { detectConnectedTablet, installPenBindingsRuntime } from './lib/penBindingsRuntime'
@@ -164,7 +165,7 @@ import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
 import { takeReplacedNote, type ReplacedNoteProgress, type TakenNote } from './lib/replacedNote'
 import { forgetHistoryState } from './lib/editorHistoryCache'
-import { chosenNoteMoved, forgetTyping, holdTypingForNewNote, newNoteIs, newNoteWaits, noNewNote, noSwitchTo, takeNewNoteTyping, noteChosen, noteNotOpened, onTypingLost } from './lib/editorHandoff'
+import { chosenNoteMoved, forgetTyping, holdTypingForNewNote, newNoteIs, newNoteWaits, noNewNote, noSwitchTo, takeNewNoteTyping, noteChosen, noteNotOpened, onTypingLost, openedWithoutEditor } from './lib/editorHandoff'
 import { isMissingFileError, useExternalTabChanges, useTabHolds, type TabHold } from './lib/useExternalTabChanges'
 import { externalNoteTooltip, isExternalNotePath, loadExternalNoteInfo } from './lib/externalNote'
 import { useExternalFilePolling } from './lib/useExternalFilePolling'
@@ -347,7 +348,8 @@ import {
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
 import { CLOSE_WRITING_EVENT } from './lib/closeWriting'
-import { noteAfterMove, noteMoveShown, noteMoveTurn, notePathNow, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } from './lib/noteMoves'
+import { movedItemNow, movedItemsListed, newerMoveOf, notBackMessage, oldFolderNow, renamedBackMessage, type MovedItem, type MoveUndo, type NotBack } from './lib/moveUndo'
+import { carryNoteNames, noteAfterMove, noteMoveShown, noteMoveTurn, noteName, notePathNow, pathOfNote, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } from './lib/noteMoves'
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
@@ -519,7 +521,6 @@ const RightInspector = lazy(() => import('./components/RightInspector').then((mo
 const AddonStoreModal = lazy(() => import('./components/addons/AddonStoreModal').then((module) => ({ default: module.AddonStoreModal })))
 const AddonPanelDock = lazy(() => import('./components/addons/AddonPanelDock').then((module) => ({ default: module.AddonPanelDock })))
 const AddonPromptDialog = lazy(() => import('./components/addons/AddonPromptDialog').then((module) => ({ default: module.AddonPromptDialog })))
-const SearchPanel = lazy(() => import('./components/SearchPanel').then((module) => ({ default: module.SearchPanel })))
 const PenBindingsDialog = lazy(() => import('./components/PenBindingsDialog').then((module) => ({ default: module.PenBindingsDialog })))
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })))
 const WorkRequestsPanel = lazy(() => import('./components/WorkRequestsPanel').then((module) => ({ default: module.WorkRequestsPanel })))
@@ -889,6 +890,8 @@ const readCompanionFields = async (path: string): Promise<NoteCompanionFields> =
  */
 const noteLockHoldsKeys = (mutating: boolean, hold: TabHold | undefined) => mutating || (hold !== undefined && hold.kind !== 'archive')
 
+/** The path of a board's note now: the board knows the one it started with. */
+const boardNoteNow = (payload?: DrawingSavePayload | null) => payload?.notePath && (notePathNow(payload.notePath, payload.noteTurn ?? noteMoveTurn()) ?? payload.notePath)
 /** A page of ink that could not be sent, as a save would send it. */
 const unsentInk = ({ inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...ink }: DrawingSavePayload, note: string) => ({ ...ink, noteRelativePath: note })
 
@@ -1234,6 +1237,37 @@ export default function App({ startupBootstrap }: AppProps) {
   const [glyphenWerkView, setGlyphenWerkView] = useState<GlyphenWerkView>('teach')
   const [glyphenWerkSampleCount, setGlyphenWerkSampleCount] = useState<number | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const searchQueryRef = useRef('')
+  searchQueryRef.current = searchQuery
+  /** The words the last hit was opened from: they stand in the field, selected, when the search is opened the next time. */
+  const lastSearchRef = useRef('')
+  /** Those words, as long as the search shows them and nobody typed: closed like that, the sidebar field is empty again. */
+  const recalledSearchRef = useRef('')
+  const [searchFocus, setSearchFocus] = useState({ token: 0, words: '' })
+  /** Where the cursor was when the search was opened: closed without a hit, it goes back there. */
+  const searchOpenerRef = useRef<HTMLElement | null>(null)
+  const openSearch = useCallback((from: Element | null = document.activeElement) => {
+    // Not a control of the sidebar or of the search itself: its field would open the search again.
+    if (!from?.closest('.search-panel')) searchOpenerRef.current = from instanceof HTMLElement && from !== document.body && !from.closest('.sidebar') ? from : null
+    const words = searchQueryRef.current || lastSearchRef.current
+    if (words && !searchQueryRef.current) {
+      recalledSearchRef.current = words
+      setSearchQuery(words)
+    }
+    setSearchFocus((current) => ({ token: current.token + 1, words }))
+    setSearchOpen(true)
+  }, [])
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false)
+    const opener = searchOpenerRef.current
+    searchOpenerRef.current = null
+    if (opener?.isConnected) opener.focus({ preventScroll: true })
+  }, [])
+  useEffect(() => {
+    if (searchOpen) return
+    if (recalledSearchRef.current && searchQueryRef.current === recalledSearchRef.current) setSearchQuery('')
+    recalledSearchRef.current = ''
+  }, [searchOpen])
   const [searchHits, setSearchHits] = useState<SearchHit[]>([])
   const [searchFailed, setSearchFailed] = useState(false)
   const [inkReveal, setInkReveal] = useState<{ path: string; y: number; token: number } | null>(null)
@@ -1644,6 +1678,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const openingNotesRef = useRef(new Map<string, { sequence: number; done: Promise<boolean> }>())
   const toastCounter = useRef(0)
   const trashUndoCounter = useRef(0)
+  /** Messages of moves that can still be taken back, the newest last. */
+  const moveUndosRef = useRef<MoveUndo[]>([])
   const updateStatusRef = useRef<UpdateState['status']>('idle')
   const justUpdatedNoteRef = useRef<string | null>(null)
   const rolledBackNoteRef = useRef<string | null>(null)
@@ -1711,6 +1747,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [activePath])
 
+  /** Notes that had a window of their own when the app was closed, and whose window is not back yet. */
+  const popoutsToComeRef = useRef<Set<string>>(new Set())
   // The open tabs, the split and the pins come back with the vault.
   useEffect(() => {
     if (!workspaceRestoredRef.current || !bootstrap) return
@@ -1718,7 +1756,8 @@ export default function App({ startupBootstrap }: AppProps) {
       saveWorkspaceMemory(bootstrap.vaultPath, {
         tabs: visibleTabs(tabs).map((tab) => tab.path),
         pinned: visibleTabs(tabs).filter((tab) => tab.pinned).map((tab) => tab.path),
-        popouts: tabs.filter((tab) => tab.popout).map((tab) => tab.path),
+        // With those still on their way back after a start: a quit in between would forget them.
+        popouts: [...new Set([...tabs.filter((tab) => tab.popout).map((tab) => tab.path), ...popoutsToComeRef.current])],
         active: activePath,
         split: splitPath,
         ...(tabs.some((tab) => tab.preview && !tab.hidden) ? { preview: tabs.find((tab) => tab.preview && !tab.hidden)!.path } : {}),
@@ -1876,6 +1915,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const mainLayout = toolbarProfiles.resolve('main')
   // The overlay renders only the session loaded for the active note; the
   // switch effect below replaces a previous note's session one commit later.
+  /** The open note, whatever it is called by now: a renamed or moved note stays on the screen as it is (`noteName`). */
+  const activeNote = activeTab ? noteName(activeTab.path) : null
   const noteDrawingSession = overlaySessionForNote(drawingSession, activeTab?.path ?? null)
   // Opened for a note switch, its saved page not read yet: the board holds a stroke back until it is.
   const noteDrawingPending = drawingSession.pending === true && drawingSession.path === (activeTab?.path ?? null) && noteDrawingSession.document === null
@@ -1892,6 +1933,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const bringInkRef = useRef<(path: string, options?: { savedJson?: string; remake?: boolean }) => void>(() => undefined)
   /** Side pages shown beside a PDF: that board is made from the file and the side pages, a page handed to it changes nothing. */
   const pdfSideShownRef = useRef(false)
+  const pdfSideRef = useRef<{ follow: (follow: <P extends string | null>(path: P) => P) => void } | null>(null)
   useEffect(() => watchSheetHands(), [])
   /** Something on the board is not in the file yet, or is just being made. A board made again now would lose it. */
   const carriedInkRef = useRef<{ path: string; ink: CarriedInk<InkStroke> } | null>(null)
@@ -2174,13 +2216,17 @@ export default function App({ startupBootstrap }: AppProps) {
    * The page of the note that opens. Its board waits for it (`pending`) and writes nothing until then, so this read ends only
    * with a page or with another note: one that failed is asked again.
    */
-  readOpeningPageRef.current = (requestId, path, content) => {
-    const wanted = () => requestId === drawingLoadRequestRef.current && activePathRef.current === path
+  readOpeningPageRef.current = (requestId, from, content) => {
+    const note = noteName(from)
+    // Renamed while it is read: the page is asked for under the name of then.
+    const wanted = () => requestId === drawingLoadRequestRef.current && activePathRef.current === pathOfNote(note)
     void (async () => {
       for (let attempt = 0; wanted(); attempt += 1) {
+        const path = pathOfNote(note)
         const tab = tabsRef.current.find((candidate) => candidate.path === path)
         const document = await readNoteInk(path, attempt ? pendingWrites.current.get(path) ?? tab?.content ?? '' : content, { sure: true }).catch(() => undefined)
         if (!wanted()) return
+        if (pathOfNote(note) !== path) continue
         // Also after a failed read: text boxes and links do not wait for ink that may never come.
         setInkReadPath(path)
         if (document !== undefined) {
@@ -2247,7 +2293,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // Not prepared in time (a slow read): the ink is read now, not when the
     // window is next idle, so it follows the text as closely as it can.
     readOpeningPageRef.current(requestId, path, content)
-  }, [activeTab?.path])
+  }, [activeNote])
 
   // A layout effect: with the companion read before the switch, the text
   // boxes, note links and paper are in the note's first frame instead of
@@ -2289,8 +2335,10 @@ export default function App({ startupBootstrap }: AppProps) {
     let alive = true
     let retry = 0
     let readLinks: readonly NoteLinkRecord[] | null = null
+    const note = noteName(path)
     const applyCompanion = (fields: NoteCompanionFields | null) => {
       if (!alive) return
+      const path = pathOfNote(note)
       const style = fields?.paperStyle
       if (style) setNotePaperByPath((current) => current[path] === style ? current : { ...current, [path]: style })
       const storedLinks = Array.isArray(fields?.noteLinks) ? fields.noteLinks : []
@@ -2346,7 +2394,8 @@ export default function App({ startupBootstrap }: AppProps) {
     preparedCompanionRef.current = null
     if (prepared && prepared.path === path && Date.now() - prepared.at <= PREPARED_INK_TTL_MS) applyCompanion(prepared.fields)
     const pending = noteCompanionLoads.get(path) ?? loadNoteCompanionRef.current(path)
-    void pending.then(applyCompanion).catch(() => {
+    // Renamed while it was read: what that read says is of a name the note no longer has.
+    void pending.then((fields) => (pathOfNote(note) === path ? fields : loadNoteCompanionRef.current(pathOfNote(note)))).then(applyCompanion).catch(() => {
       if (!alive) return
       noteLinksRef.current = []
       setNoteLinks([])
@@ -2355,7 +2404,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setNoteBackups([])
     })
     return () => { alive = false; window.clearTimeout(retry) }
-  }, [activePath])
+  }, [activePath && noteName(activePath)])
 
   useEffect(() => {
     if (!window.fanotes.readSubjectBooks) {
@@ -2396,8 +2445,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const requestId = ++worksheetLoadRequestRef.current
     const path = activeTab?.path
     const ids = activeWorksheetMarkerKey ? activeWorksheetMarkerKey.split('\0') : []
-    const pathChanged = worksheetEffectPathRef.current !== (path ?? '')
-    worksheetEffectPathRef.current = path ?? ''
+    const note = path ? noteName(path) : ''
+    const pathChanged = worksheetEffectPathRef.current !== note
+    worksheetEffectPathRef.current = note
     if (pathChanged) {
       worksheetDirtyIdsRef.current.clear()
       setWorksheetSession({ key: requestId, documents: [] })
@@ -2417,7 +2467,7 @@ export default function App({ startupBootstrap }: AppProps) {
     let startTimer: number | null = null
     const load = () => {
       void Promise.allSettled(ids.map((id) => window.fanotes.readWorksheet(id))).then((results) => {
-        if (requestId !== worksheetLoadRequestRef.current || activePathRef.current !== path) return
+        if (requestId !== worksheetLoadRequestRef.current || activePathRef.current !== pathOfNote(note)) return
         const loaded = new Map(results.flatMap((result) => result.status === 'fulfilled' ? [[result.value.id, result.value] as const] : []))
         setWorksheetSession((current) => {
           const documents = ids.flatMap((id) => {
@@ -2443,7 +2493,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (startTimer !== null) window.clearTimeout(startTimer)
       if (idleId !== null) window.cancelIdleCallback(idleId)
     }
-  }, [activeTab?.path, activeWorksheetMarkerKey, worksheetReloadToken])
+  }, [activeNote, activeWorksheetMarkerKey, worksheetReloadToken])
 
   useEffect(() => {
     const activeIds = new Set(worksheetSession.documents.map((document) => document.id))
@@ -2475,9 +2525,10 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
 
   // The opened note is drawn now. Without its editor (the calendar or another page was opened in front of it meanwhile) nothing
-  // would take what waits, and the keys of that page would wait with it.
+  // would take what waits, and the keys of that page would wait with it. A PDF never has one.
   useEffect(() => {
-    if (activePathRef.current && resolvedMarkdownEditor && !editorRef.current) noteNotOpened(activePathRef.current)
+    const path = activePathRef.current
+    if (path && (isPdfNotePath(path) || (resolvedMarkdownEditor && !editorRef.current))) noteNotOpened(path)
   }, [focusToken])
 
   // Typed for a note that did not open, or that does not take text.
@@ -2713,7 +2764,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Strokes on a board whose page is still not read cannot be written: they are kept for the recovery of unsaved work. */
   const holdBlockedInk = useCallback(() => {
     const payload = drawingBoardRef.current?.unsavedInk()
-    const note = payload?.notePath ?? activePathRef.current
+    const note = boardNoteNow(payload) ?? activePathRef.current
     if (!payload || !note) return
     heldInkRef.current.set(note, unsentInk(payload, note))
   }, [])
@@ -2785,10 +2836,12 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     const sync = treeSyncRef.current!
     const ticket = sync.begin()
+    const turn = noteMoveTurn()
     const nextTree = await window.fanotes.getTree({ shown: true })
     if (session !== vaultSessionGenerationRef.current) return treeRef.current
     // A request issued after this one may already have been applied: keep that one.
     const applied = sync.accept(ticket, nextTree)
+    if (applied && noteMoveTurn() === turn) movedItemsListed(moveUndosRef.current, (path) => treeHasPath(nextTree, path))
     syncEngine.notifyLocalChange()
     lastOwnTreeRefreshRef.current = Date.now()
     return applied ? nextTree : treeRef.current
@@ -2816,6 +2869,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (onlyActiveChanged) return
       const sync = treeSyncRef.current!
       const ticket = sync.begin()
+      const turn = noteMoveTurn()
       void window.fanotes.getTree({ fromWatcher: true }).then((fetchedTree) => {
         // Only the tree is swapped. Open tabs, unsaved edits, selection, expanded
         // folders and scroll position live elsewhere and stay untouched.
@@ -2825,6 +2879,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const nextTree = sync.accept(ticket, fetchedTree) ? fetchedTree : treeRef.current
         syncEngine.notifyLocalChange()
         const present = new Set(collectTreePaths(nextTree))
+        if (noteMoveTurn() === turn) movedItemsListed(moveUndosRef.current, (entryPath) => present.has(entryPath))
         // Files that went away outside the app: their pins and tags go too, or a new note at the same path would inherit them.
         const openPaths = new Set(tabsRef.current.map((tab) => tab.path))
         const gone = (entryPath: string) => !present.has(entryPath) && !openPaths.has(entryPath) &&
@@ -3228,10 +3283,30 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [tabHoldsRef, toast])
 
+  /** What was chosen last. Counted at the click, before anything is waited for: the order of the clicks counts, not which save ends first. */
   const openRequestRef = useRef(0)
+  const openRequestPathRef = useRef<string | null>(null)
+  /** What was chosen (in the list, a tab, a search hit, a link, a file from the file manager): how often, and what is still opening. */
+  const choicesRef = useRef({ count: 0, opening: new Set<Promise<boolean>>() })
   const openNoteUntracked = useCallback(async (path: string, own = false): Promise<boolean> => {
-    const request = ++openRequestRef.current
-    const openAgain = (now: string) => own ? openNoteNowRef.current(now, true) : openNoteRef.current(now)
+    const picture = isImageDocumentPath(path) && Boolean(window.fanotes.importOfficeDocument)
+    const office = picture || Boolean(officeKindOfPath(path))
+    // A note the app opens by itself never takes the place of one the user has chosen.
+    if (own && choicesRef.current.opening.size) return false
+    // A file that nothing here can show, or a second one to convert, is refused below: the note chosen before it still opens.
+    if (office ? !officeBusyRef.current : isOpenableNotePath(path) || isHtmlFilePath(path) || /\.story$/iu.test(path)) {
+      openRequestRef.current += 1
+      openRequestPathRef.current = path
+    }
+    const request = openRequestRef.current
+    /**
+     * Another note was chosen since, also the one on the screen: asked after every wait. Without it a note clicked first came
+     * seconds later, when a slow save was through, and took the pen and the keys. The same note chosen twice goes on.
+     */
+    const overtaken = () => request !== openRequestRef.current && openRequestPathRef.current !== path
+    /** Still the same choice, under the name its note has now: not counted again. */
+    const openInstead = (now: string) => { choicesRef.current.count -= 1; return openNoteRef.current(now) }
+    const openAgain = (now: string) => own ? openNoteNowRef.current(now, true) : openInstead(now)
     // Renamed while the pen was still writing in the note that leaves: it opens under its new name, once the tabs have it. Deleted: nothing opens.
     const turn = noteMoveTurn()
     const moved = () => notePathNow(path, turn) !== path
@@ -3240,7 +3315,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const now = notePathNow(path, turn)
       if (now === null || request !== openRequestRef.current) return false
       chosenNoteMoved(path, now)
-      return openNoteRef.current(now)
+      return openInstead(now)
     }
     if (activePathRef.current && activePathRef.current !== path) {
       // Saving ends the stroke under the pen, so a stroke under way is finished first.
@@ -3252,6 +3327,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // or the new main editor opens the copy from before those keystrokes.
       if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
       if (!await flushLayersNow()) return false
+      if (overtaken()) return false
       if (moved()) return openMoved()
     }
     if (isHtmlFilePath(path)) {
@@ -3272,8 +3348,7 @@ export default function App({ startupBootstrap }: AppProps) {
       return true
     }
     // The web build cannot convert anything: a picture there stays a file that does not open.
-    const picture = isImageDocumentPath(path) && Boolean(window.fanotes.importOfficeDocument)
-    if (picture || officeKindOfPath(path)) {
+    if (office) {
       // Word/PowerPoint/pictures: converted to a PDF note next to it (or the earlier conversion), which opens instead.
       const convert = window.fanotes.importOfficeDocument
       if (!convert) {
@@ -3304,12 +3379,13 @@ export default function App({ startupBootstrap }: AppProps) {
           vaultStructureRevisionRef.current += 1
           try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach der Umwandlung nicht aktualisiert werden:', error) }
         }
+        if (overtaken()) return false
         // Only the conversion that made the PDF note says so, never a later reopen.
         if (result.created && !officeToastedRef.current.has(result.pdfPath)) {
           officeToastedRef.current.add(result.pdfPath)
           toast('Als PDF-Notiz geöffnet. Das Original bleibt unverändert.', 'success')
         }
-        return await openNoteRef.current(result.pdfPath)
+        return await openInstead(result.pdfPath)
       } catch (error) {
         if (officeSession === vaultSessionGenerationRef.current) {
           toast(error instanceof Error && error.message ? error.message : 'Das Dokument konnte nicht umgewandelt werden.', 'error')
@@ -3356,7 +3432,7 @@ export default function App({ startupBootstrap }: AppProps) {
         && showTabSnapshot(path, existing.content, inputModeOfNote(path))
       let strokes = snapshotShown ? keepStrokesFor(path) : null
       let shown = false
-      const current = () => session === vaultSessionGenerationRef.current && sequence === openSequenceRef.current
+      const current = () => session === vaultSessionGenerationRef.current && sequence === openSequenceRef.current && !overtaken()
       try {
         if (!isPdfNotePath(path)) await loadMarkdownEditor()
         if (path !== previousActive) await prepareDocumentOpen(path, existing.content)
@@ -3366,13 +3442,13 @@ export default function App({ startupBootstrap }: AppProps) {
           await new Promise<void>((resolve) => { requestAnimationFrame(() => { window.setTimeout(resolve, 0) }) })
           if (!current()) return false
         }
-        if (!await settleLeavingInk(path, () => sequence === openSequenceRef.current) || !current()) return false
+        if (!await settleLeavingInk(path, current) || !current()) return false
         if (moved()) return await openMoved()
         // Closed meanwhile, or another note took its place: there is nothing to show under this path.
         const now = tabsRef.current.find((tab) => tab.path === path)
         if (!now) return false
         // Another note is taking its place since: from the start, with that one. No stroke was kept, or that would still wait.
-        if (replacedNotesRef.current.taking.has(path)) return await openNoteRef.current(path)
+        if (replacedNotesRef.current.taking.has(path)) return await openInstead(path)
         strokes ??= path === previousActive ? null : keepStrokesFor(path)
         revealOpenedNote(path, now.content, swapIntoSplit ? previousActive : null)
         shown = true
@@ -3400,7 +3476,8 @@ export default function App({ startupBootstrap }: AppProps) {
     openingNotesRef.current.set(requestKey, opening)
     try {
       // A new note took its title as its name meanwhile: that was not the user, so the click still counts and the note is read again.
-      const namedMeanwhile = () => session === vaultSessionGenerationRef.current && opening.sequence === openSequenceRef.current
+      const latest = () => opening.sequence === openSequenceRef.current && !overtaken()
+      const namedMeanwhile = () => session === vaultSessionGenerationRef.current && latest()
         && namedRevisionRef.current > structureRevision
       const tab = await readNoteTab(path)
       if (
@@ -3413,13 +3490,13 @@ export default function App({ startupBootstrap }: AppProps) {
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
-        opening.sequence !== openSequenceRef.current
+        !latest()
       ) return namedMeanwhile() ? openAgain(path) : false
-      if (!await settleLeavingInk(path, () => opening.sequence === openSequenceRef.current)) return false
+      if (!await settleLeavingInk(path, latest)) return false
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
-        opening.sequence !== openSequenceRef.current
+        !latest()
       ) return namedMeanwhile() ? openAgain(path) : false
       // Nothing waits between here and `deliver`: the pen is not kept off the boards by an open that ended.
       const strokes = path === previousActive ? null : keepStrokesFor(path)
@@ -3514,14 +3591,15 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [insertStepDone, openNoteUntracked, toast])
   const openNoteNowRef = useRef(openNoteNow)
   useEffect(() => { openNoteNowRef.current = openNoteNow }, [openNoteNow])
-  /** What was chosen (in the list, a tab, a search hit, a link, a file from the file manager): how often, and what is still opening. */
-  const choicesRef = useRef({ count: 0, opening: new Set<Promise<boolean>>() })
   const openNote = useCallback((path: string) => {
     const choices = choicesRef.current
     choices.count += 1
-    // What is typed from now on belongs to this note, however long it takes to open (lib/editorHandoff). A file that is
-    // converted, asked about or shown elsewhere first is no such switch, and the note on the screen has its editor.
-    if (isOpenableNotePath(path) && (path !== activePathRef.current || !editorRef.current)) noteChosen(path, !isPdfNotePath(path), !drawingOpenRef.current)
+    // What is typed from now on belongs to this note, however long it takes to open (lib/editorHandoff). A web page or a story takes
+    // no text, but the old note gets none of it either. The note on the screen has its editor. A Word file or a picture is converted
+    // first, another file goes to another program: the old note stays in use meanwhile and keeps its keys.
+    const note = isOpenableNotePath(path)
+    const opensHere = note || isHtmlFilePath(path) || /\.story$/iu.test(path)
+    if (opensHere && (path !== activePathRef.current || !editorRef.current)) noteChosen(path, note && !isPdfNotePath(path), !drawingOpenRef.current)
     else {
       noSwitchTo(path)
       // Its editor is there: it has the keyboard at once, not only after this opening went through.
@@ -3530,7 +3608,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const opening = openNoteNow(path)
     choices.opening.add(opening)
     const over = () => { choices.opening.delete(opening) }
-    opening.then((shown) => { over(); if (!shown) noteNotOpened(path) }, () => { over(); noteNotOpened(path) })
+    opening.then((shown) => { over(); if (!shown) noteNotOpened(path); else if (opensHere && !note) openedWithoutEditor(path) }, () => { over(); noteNotOpened(path) })
     return opening
   }, [openNoteNow])
   /**
@@ -3549,6 +3627,19 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [openNoteNow])
 
+  /**
+   * A note that was just made or imported opens, but never over one chosen since: it only gets its tab. Asking for it is a choice
+   * itself, counted when the work on it begins (`since`). True when it is on the screen.
+   */
+  const madeLastRef = useRef(0)
+  const openMade = useCallback(async (path: string, since: number) => {
+    if (choicesRef.current.count === since) return openNoteRef.current(path)
+    const session = vaultSessionGenerationRef.current
+    const tab = isOpenableNotePath(path) ? await readNoteTab(path).catch(() => null) : null
+    if (tab && session === vaultSessionGenerationRef.current) setTabs((current) => addTab(current, tab))
+    return false
+  }, [readNoteTab])
+
   const closeHtmlTab = useCallback((path: string) => {
     setHtmlTabs((current) => current.filter((tab) => tab.path !== path))
     // The note area comes back; another web page tab stays one click away.
@@ -3557,6 +3648,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** "Als Notiz übernehmen": the page as a Markdown note next to it (a free name, never over another file), then opened. */
   const convertHtmlToNote = useCallback(async (path: string, html: string, remote: Map<string, HtmlRemoteResult> | null) => {
+    const since = ++choicesRef.current.count
     const api = window.fanotes.htmlFile
     if (!api) return
     const session = vaultSessionGenerationRef.current
@@ -3572,7 +3664,7 @@ export default function App({ startupBootstrap }: AppProps) {
       await refreshTree().catch(() => undefined)
       if (session !== vaultSessionGenerationRef.current) return
       toast(uiFormat('Als Notiz „{p1}“ übernommen. Die Webseite bleibt unverändert.', 'Saved as note “{p1}”. The web page stays unchanged.', { p1: fileName(created.relativePath) }), 'success')
-      await openNote(created.relativePath)
+      await openMade(created.relativePath, since)
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error && error.message ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Die Seite konnte nicht als Notiz übernommen werden.', 'error')
     }
@@ -3580,6 +3672,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** "Original geändert": converts again into a new PDF note. The earlier one keeps its ink and is never overwritten. */
   const reconvertOffice = useCallback(async (sourcePath: string) => {
+    const since = ++choicesRef.current.count
     const convert = window.fanotes.importOfficeDocument
     if (!convert || officeBusyRef.current) return
     const session = vaultSessionGenerationRef.current
@@ -3592,7 +3685,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!result || session !== vaultSessionGenerationRef.current) return
       vaultStructureRevisionRef.current += 1
       try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach der Umwandlung nicht aktualisiert werden:', error) }
-      await openNote(result.pdfPath)
+      await openMade(result.pdfPath, since)
       toast('Neue PDF-Notiz aus dem geänderten Original erstellt. Die frühere Notiz bleibt mit deiner Handschrift erhalten.', 'success')
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error && error.message ? error.message : 'Das Dokument konnte nicht umgewandelt werden.', 'error')
@@ -3628,6 +3721,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Files dragged from the file manager onto the tree (or a folder in it). */
   const importDroppedFilesRef = useRef<(files: File[], destFolder: string) => Promise<void>>(async () => undefined)
   const importDroppedFiles = useCallback(async (droppedFiles: File[], destFolder: string) => {
+    const since = ++choicesRef.current.count
     const importFile = window.fanotes.importDroppedFile
     let files = droppedFiles
     if (!importFile || !files.length) return
@@ -3684,7 +3778,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (singlePictureNote) toast(uiFormat('Notiz „{p1}“ mit dem Bild angelegt.', 'Created note “{p1}” with the picture.', { p1: fileName(imageNotes[0]) }), 'success')
     else {
-      if (imported.length === 1 && imported[0].kind !== 'office' && !imageNotes.length) await openNote(imported[0].relativePath)
+      if (imported.length === 1 && imported[0].kind !== 'office' && !imageNotes.length) await openMade(imported[0].relativePath, since)
       else if (imported.length) revealInTree(imported[0].relativePath)
     }
     if (imported.length && !singlePictureNote) toast(imported.length === 1 ? uiFormat('„{p1}“ importiert.', 'Imported “{p1}”.', { p1: fileName(imported[0].relativePath) }) : uiFormat('{p1} Dateien importiert.', '{p1} files imported.', { p1: imported.length }), 'success')
@@ -3733,10 +3827,12 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     // Read before the tabs come back: they are written again as they do.
     const memory = loadWorkspaceMemory(vaultPath)
+    const existing = new Set(collectNotePaths(currentTree))
+    const toCome = new Set(memory?.popouts?.filter((path) => existing.has(path)))
+    popoutsToComeRef.current = toCome
     await restoreTabs(vaultPath, currentTree)
     if (session !== vaultSessionGenerationRef.current) return
-    const existing = new Set(collectNotePaths(currentTree))
-    await popoutsRef.current?.restore(memory?.popouts?.filter((path) => existing.has(path)) ?? [], memory?.tabs ?? [])
+    await popoutsRef.current?.restore([...toCome], memory?.tabs ?? [], (path) => { toCome.delete(path) })
   }, [restoreTabs])
 
   useEffect(() => {
@@ -4909,6 +5005,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const isOpen = (notePath: string) => tabsRef.current.some((tab) => tab.path === notePath)
     const stemOf = (path: string) => path.replace(/\.[^./]+$/u, '')
     let reopen: string | null = null
+    const { count } = choicesRef.current
     for (const [index, pair] of pairs.entries()) {
       // The copy's file is gone (kept as the note, removed, or renamed): its tab must not stay on it, or its board would
       // save new ink into a file of that name again, beside the note. It was saved before the resolution.
@@ -4930,7 +5027,7 @@ export default function App({ startupBootstrap }: AppProps) {
         for (const notePath of syncPathNotes(pair.path).map((entry) => entry.notePath).filter(isOpen)) await reloadCleanTab(notePath, true)
       }
     }
-    if (reopen) await openNote(reopen)
+    if (reopen && choicesRef.current.count === count) await openNote(reopen)
   }, [openNote, reloadCleanTab, syncPathNotes])
 
   const openSharesRef = useRef<() => void>(() => undefined)
@@ -5136,6 +5233,26 @@ export default function App({ startupBootstrap }: AppProps) {
     void openNote(shown[index].path)
   }, [openNote])
 
+  /**
+   * Several notes one after the other (tabs brought back, files from the file manager). Once the user chose another note the
+   * rest only get their tabs: none of them comes over that one. False then.
+   */
+  const openInTurn = useCallback(async (paths: readonly string[]) => {
+    const session = vaultSessionGenerationRef.current
+    let since = choicesRef.current.count
+    const free = () => choicesRef.current.count === since
+    for (const path of paths) {
+      if (free()) {
+        const opening = openNoteRef.current(path)
+        since = choicesRef.current.count
+        if (await opening.catch(() => false) || free()) continue
+      }
+      if (session !== vaultSessionGenerationRef.current) return false
+      await openMade(path, since)
+    }
+    return free()
+  }, [openMade])
+
   /** Ctrl+Shift+T: the most recently closed tab that still exists. */
   const reopenClosedTab = useCallback(async () => {
     const existing = new Set(collectNotePaths(treeRef.current))
@@ -5144,9 +5261,8 @@ export default function App({ startupBootstrap }: AppProps) {
       closedBatchRef.current = []
       closedTabsRef.current = closedTabsRef.current.filter((entry) => !batch.includes(entry))
       const restorable = batch.filter((path) => existing.has(path) && !tabsRef.current.some((tab) => tab.path === path))
-      for (const path of restorable) await openNote(path)
       if (restorable.length) {
-        await openNote(restorable[0])
+        if (await openInTurn(restorable)) await openNote(restorable[0])
         return
       }
     }
@@ -5159,7 +5275,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     toast('Kein kürzlich geschlossener Tab.', 'info')
-  }, [openNote, toast])
+  }, [openInTurn, openNote, toast])
 
   const closeTabsOf = useCallback(async (anchor: string, scope: 'others' | 'right') => {
     for (const path of tabsToClose(visibleTabs(tabsRef.current), anchor, scope)) await closeTab(path)
@@ -5206,7 +5322,8 @@ export default function App({ startupBootstrap }: AppProps) {
     // active note already at the cursor and records nothing new.
     noteHistoryRef.current = step.history
     setNoteHistory(step.history)
-    if (!await openNote(step.path)) {
+    // Not over a newer step.
+    if (!await openNote(step.path) && noteHistoryRef.current === step.history) {
       noteHistoryRef.current = before
       setNoteHistory(before)
     }
@@ -5287,6 +5404,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
 
   const makeNote = useCallback(async (parent?: string, startRename = false) => {
+    const since = madeLastRef.current = ++choicesRef.current.count
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
     const home = parent === undefined ? defaultFolderIn(tree) : null
@@ -5329,6 +5447,13 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (session !== vaultSessionGenerationRef.current) return
     try {
+      if (choicesRef.current.count !== since) {
+        // Another note was chosen meanwhile: what was typed for this one goes into neither. Made after this one: it is that one's.
+        if (madeLastRef.current === since) noNewNote()
+        await openMade(result.relativePath, since)
+        toast('Neue Notiz erstellt.', 'success')
+        return true
+      }
       freshNoteRef.current = { path: result.relativePath, stem: stripExtension(fileName(result.relativePath)) }
       // An active tag filter hides the new note, and with it the field for its name.
       if (startRename) clearTagFilter()
@@ -5530,6 +5655,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * each worksheet is copied so answers on the original stay put.
    */
   const duplicateNote = useCallback(async (path: string) => {
+    const since = ++choicesRef.current.count
     if (refuseOutsideNote(path, 'Duplizieren gibt es für Notizen im Vault. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     if (!path || isPdfNotePath(path)) {
       toast('Eine PDF-Notiz bleibt die Datei selbst.', 'info')
@@ -5644,8 +5770,8 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (session !== vaultSessionGenerationRef.current) return
       createdPath = null
-      const opened = await openNote(created.relativePath)
-      if (!opened) {
+      const opened = await openMade(created.relativePath, since)
+      if (!opened && choicesRef.current.count === since + 1) {
         toast('Die Notiz wurde dupliziert, konnte aber nicht geöffnet werden.', 'info')
         return
       }
@@ -5725,8 +5851,8 @@ export default function App({ startupBootstrap }: AppProps) {
       window.clearTimeout(textFieldTimerRef.current)
       textFieldTimerRef.current = null
     }
-    const path = textFieldSavePathRef.current
-    if (!path || !textFieldDirtyRef.current) {
+    const from = textFieldSavePathRef.current
+    if (!from || !textFieldDirtyRef.current) {
       return textFieldQueueRef.current.writes() > 0 ? textFieldQueueRef.current.drained() : Promise.resolve(true)
     }
     const api = window.fanotes
@@ -5739,8 +5865,11 @@ export default function App({ startupBootstrap }: AppProps) {
     // Captured now: the open note and its boxes are swapped as soon as another note opens.
     const captured = noteTextFieldsRef.current
     const session = textFieldSessionRef.current
+    const turn = noteMoveTurn()
     textFieldDirtyRef.current = false
     const job = async () => {
+      // Renamed since: the boxes are the note's, not the old name's.
+      let path = notePathNow(from, turn) ?? from
       try {
         // Not known (its companion could not be read): only boxes made here are sent, none counts as deleted.
         const known = textFieldBasesRef.current.get(path)
@@ -5753,10 +5882,10 @@ export default function App({ startupBootstrap }: AppProps) {
         if (typeof api.mergeNoteTextFields === 'function') {
           const ops = diffNoteTextFields(base, persist, Date.now())
           if (!ops.upserts.length && !ops.deletes.length) return true
-          const result = await api.mergeNoteTextFields(path, ops)
+          const result = await writeNoteInk(from, turn, (now) => { path = now; return api.mergeNoteTextFields!(now, ops) })
           stored = Array.isArray(result) ? parseNoteTextFields(result) : persist
         } else {
-          stored = parseNoteTextFields(await api.writeNoteTextFields!(path, persist))
+          stored = parseNoteTextFields(await writeNoteInk(from, turn, (now) => { path = now; return api.writeNoteTextFields!(now, persist) }))
         }
         absorbStoredTextFields(path, persist, stored, session)
         // This window's boxes are on disk now, with anything a closed tab had kept (folded in when `known` was read).
@@ -5859,7 +5988,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (!window.fanotes.writeNoteLinks) return
     const writer = noteLinkWriterRef.current ??= createListWriter<NoteLinkRecord>({
-      write: (target, list, before) => window.fanotes.writeNoteLinks!(target, [...list], before),
+      write: (target, list, before) => writeNoteInk(target, noteMoveTurn(), (path) => window.fanotes.writeNoteLinks!(path, [...list], before)),
       // The next change starts from what the file holds now. A link keeps its place on the screen: a page that grew since has moved it.
       take: (target, stored, from) => {
         if (activePathRef.current !== target || (noteLinksPathRef.current === target && noteLinksRef.current !== from)) return
@@ -6656,6 +6785,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [openNote])
 
   const importPdfNote = useCallback(async (parent?: string) => {
+    const since = ++choicesRef.current.count
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
     const requestedParent = normalizePath(parent ?? settings.defaultFolder ?? '')
@@ -6673,7 +6803,7 @@ export default function App({ startupBootstrap }: AppProps) {
         console.warn('FaNotes-Dateibaum konnte nach dem PDF-Import nicht aktualisiert werden:', error)
       }
       if (session !== vaultSessionGenerationRef.current) return
-      await openNote(result.relativePath)
+      await openMade(result.relativePath, since)
       toast(`PDF „${stripExtension(fileName(result.relativePath))}“ ist jetzt eine Notiz.`, 'success')
       if (parent === undefined && requestedParent && !targetParent) tellMissingFolder(requestedParent)
     } catch (error) {
@@ -6863,6 +6993,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * guessed or new folder is stored there so every device and Kanti+ keep using it.
    */
   const openSchoolNoteNow = useCallback(async (input: { kind: 'lesson' | 'exam', subject: string, when: string, courseId?: string, room?: string }) => {
+    const since = ++choicesRef.current.count
     const session = vaultSessionGenerationRef.current
     const courseId = input.courseId ?? ''
     try {
@@ -6900,7 +7031,7 @@ export default function App({ startupBootstrap }: AppProps) {
       vaultStructureRevisionRef.current += 1
       await refreshTree()
       if (session !== vaultSessionGenerationRef.current) return
-      await openNote(result.relativePath)
+      await openMade(result.relativePath, since)
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Die Notiz zur Stunde konnte nicht geöffnet werden.', 'error')
     }
@@ -7201,7 +7332,20 @@ export default function App({ startupBootstrap }: AppProps) {
       const next = remapPath(tab.path, from, to)
       return next === null ? tab : { ...tab, path: next, title: stripExtension(fileName(next)) }
     }
-    const followPath = (path: string | null) => (path ? remapPath(path, from, to) ?? path : path)
+    const followPath = <P extends string | null>(path: P) => (path ? remapPath(path, from, to) ?? path : path) as P
+    // First the names: the pages below are drawn by them, and must stay the pages they are.
+    carryNoteNames([...tabsRef.current.map((tab) => tab.path), ...[activePathRef.current, splitPathRef.current].filter((path) => path !== null)], (path) => remapPath(path, from, to))
+    // What the open page knows its note by. It is not read again: a stroke or a letter of this moment stays where it is.
+    for (const ref of [textFieldSavePathRef, noteLinksPathRef, noteBackupsReadyPathRef, textFieldsWrittenPathRef, textFieldsPathRef, textFieldsChangedPathRef, sharedWritablePathRef]) ref.current = followPath(ref.current)
+    for (const ref of [grownLinksRef, pendingTextFieldPlacesRef, carriedInkRef]) if (ref.current) ref.current.path = followPath(ref.current.path)
+    for (const kept of keptStrokesRef.current) kept.path = followPath(kept.path)
+    textFieldBasesRef.current = new Map([...textFieldBasesRef.current].map(([path, known]) => [followPath(path), known]))
+    heldInkRef.current = new Map([...heldInkRef.current].map(([path, ink]) => [followPath(path), { ...ink, noteRelativePath: followPath(path) }]))
+    pdfSideRef.current?.follow(followPath)
+    drawingSessionRef.current = { ...drawingSessionRef.current, path: followPath(drawingSessionRef.current.path) }
+    setDrawingSession((session) => ({ ...session, path: followPath(session.path) }))
+    setInkReadPath(followPath)
+    setInkPagePath(followPath)
     tabsRef.current = tabsRef.current.map(follow)
     activePathRef.current = followPath(activePathRef.current)
     splitPathRef.current = followPath(splitPathRef.current)
@@ -7252,6 +7396,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [refreshTree, saveContent, takeNewPath])
 
+  const showMovedRef = useRef<(items: MovedItem[], folder: string) => void>(() => undefined)
   const beginChangeRef = useRef<() => EntryChange>(() => { throw new Error('not rendered yet') })
   const renameEntry = useCallback(async (path: string, nextName: string) => {
     if (refuseOutsideNote(path, 'Umbenennen gibt es für Notizen im Vault. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
@@ -7304,7 +7449,9 @@ export default function App({ startupBootstrap }: AppProps) {
       try {
         const openTab = tabsRef.current.find((tab) => tab.path === nextPath || tab.path === path)
         if (openTab) {
-          const current = pendingWrites.current.get(nextPath) ?? openTab.content
+          // With the letters its editor has not reported yet: the new heading must not be put into an older text.
+          if (nextPath === splitPathRef.current) splitEditorRef.current?.flushChanges()
+          const current = noteContentFlushed(nextPath)
           const updated = retitleGeneratedHeading(current, oldStem, newStem)
           if (updated !== null) updateContentFor(nextPath, updated)
         } else await changeNoteText(nextPath, (text) => retitleGeneratedHeading(text, oldStem, newStem) ?? text)
@@ -7314,7 +7461,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     return nextPath
-  }, [changeNoteText, flushDocumentLayers, followRenamedPath, toast, updateContentFor])
+  }, [changeNoteText, flushDocumentLayers, followRenamedPath, noteContentFlushed, toast, updateContentFor])
 
   nameFreshNoteRef.current = async (path, stem) => {
     // Its last words and its statistics are written first: a write still under way would look for the old name.
@@ -7386,6 +7533,8 @@ export default function App({ startupBootstrap }: AppProps) {
       pendingWrites.current.set(to, unsaved)
       moved.push([to, unsaved])
     }
+    // The main process did not move this file: the board gets its page once more as a version of the file under this name.
+    if (activePathRef.current === to && drawingSessionRef.current.document) bringInkRef.current(to, { remake: true })
     return moved
   }, [followOpenPaths, moveTabState, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
 
@@ -7429,15 +7578,17 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => treeShown(tree), [tree, treeShown])
 
   /** `change`: one of several that are moved in one go. */
-  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current()): Promise<string | undefined> => {
+  /** `moved`: takes the entry instead of a message of its own (several in one go, or the way back). */
+  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current(), told?: { moved?: (item: MovedItem) => void; failed?: (reason: string) => void }): Promise<string | undefined> => {
     const { session } = change
+    const failed = told?.failed ?? ((reason: string) => toast(reason, 'error'))
     const active = activePathRef.current
     const split = splitPathRef.current
     if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.settleHeldTyping()
     if (active && (active === path || active.startsWith(`${path}/`))) {
       editorRef.current?.settleHeldTyping()
       if (!await flushDocumentLayers()) {
-        toast('Verschieben abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.', 'error')
+        failed('Verschieben abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.')
         return
       }
     }
@@ -7449,14 +7600,14 @@ export default function App({ startupBootstrap }: AppProps) {
       let nextPath: string
       let failure: Error | null = null
       try {
-        const moved = await whileNoteMoves(path, async () => {
+        const done = await whileNoteMoves(path, async () => {
           const ready = await change.before(syncPath, inside)
           if (!ready) return null
           return { to: await window.fanotes.moveEntry(path, destFolder, ready.vaultId), ready }
-        }, (done) => done?.to || undefined)
-        if (!moved) { left(true); return }
-        const { ready } = moved
-        nextPath = moved.to
+        }, (result) => result?.to || undefined)
+        if (!done) { left(true); return }
+        const { ready } = done
+        nextPath = done.to
         // As in `renameEntry`: nothing may keep the tabs from following.
         if (nextPath && nextPath !== path) {
           const goneWith = await filesGoneWith(path).catch(() => null)
@@ -7470,6 +7621,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session !== vaultSessionGenerationRef.current) { noteMoveShown(path); return }
       if (nextPath === path) return
       const movedPending = takeNewPath(path, nextPath)
+      const item = { from: path, to: nextPath, turn: noteMoveTurn() }
       if (destFolder) setRevealPath(destFolder)
       try {
         await refreshTree()
@@ -7477,17 +7629,12 @@ export default function App({ startupBootstrap }: AppProps) {
         await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
       }
       if (failure) { toast(failure.message, 'error'); return nextPath }
-      const label = stripExtension(fileName(nextPath))
-      toast(
-        destFolder
-          ? `„${label}“ nach „${destFolder.split('/').pop()}“ verschoben.`
-          : `„${label}“ in die oberste Ebene verschoben.`,
-        'success',
-      )
+      if (told?.moved) told.moved(item)
+      else showMovedRef.current([item], destFolder)
       return nextPath
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
-        toast(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.', 'error')
+        failed(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.')
       }
     }
   }, [flushDocumentLayers, refreshTree, saveContent, takeNewPath, toast])
@@ -7496,15 +7643,29 @@ export default function App({ startupBootstrap }: AppProps) {
   const moveEntries = useCallback((paths: string[]) => {
     const change = beginChangeRef.current()
     change.ahead(paths.map((path) => ({ file: syncPathOfEntry(treeRef.current, path), inside: filesInFolder(treeRef.current, path) })))
-    return async (path: string, folder: string) => (change.here() ? moveEntry(path, folder, change) : undefined)
+    if (paths.length < 2) return async (path: string, folder: string) => (change.here() ? moveEntry(path, folder, change) : undefined)
+    // One message for all of them, after the last one.
+    const done: MovedItem[] = []
+    let left = paths.length
+    return async (path: string, folder: string) => {
+      try {
+        return change.here() ? await moveEntry(path, folder, change, { moved: (item) => { done.push(item) } }) : undefined
+      } finally {
+        left -= 1
+        if (!left && done.length && change.here()) showMovedRef.current(done, folder)
+      }
+    }
   }, [moveEntry])
+  /** The folder chosen last in "Verschieben nach …": several notes in a row mostly go to the same one. */
+  const lastMoveFolderRef = useRef<string | null>(null)
   const moveEntriesTo = useCallback(async (paths: string[], folder: string) => {
     setMoveToPaths(null)
+    lastMoveFolderRef.current = folder
     const move = moveEntries(paths)
     for (const path of paths) await move(path, folder)
   }, [moveEntries])
 
-  /** The newest trash with a live Undo (toast window): Ctrl+Z outside editable fields runs it. */
+  /** The newest trash or move with a live Undo (toast window): Ctrl+Z outside editable fields runs it. */
   const trashUndoRef = useRef<{ id: number; run: () => void } | null>(null)
   const showTrashUndo = useCallback((items: TrashedItem[]) => {
     const restoreTrashed = window.fanotes.restoreTrashed
@@ -7523,6 +7684,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const run = () => {
         if (used) return
         used = true
+        const { count } = choicesRef.current
         if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
         void (async () => {
           const restored: string[] = []
@@ -7553,7 +7715,7 @@ export default function App({ startupBootstrap }: AppProps) {
           }
           toast('Wiederhergestellt.', 'success')
           const first = restored[0]
-          if (first && /\.(md|famd|pdf)$/iu.test(first)) void openNoteRef.current(first)
+          if (first && /\.(md|famd|pdf)$/iu.test(first) && choicesRef.current.count === count) void openNoteRef.current(first)
         })()
       }
       trashUndoRef.current = { id: undoId, run }
@@ -7563,6 +7725,69 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     arm(undoable)
   }, [refreshTree, toast, updatePinnedNotes])
+
+  /** Says where the entries went and offers the way back; Ctrl+Z outside a text does the same as long as the message stands. */
+  showMovedRef.current = (items, folder) => {
+    const label = stripExtension(fileName(items[0].to))
+    const target = folder.split('/').pop() ?? ''
+    const message = items.length > 1
+      ? folder
+        ? uiFormat('{p1} Einträge nach „{p2}“ verschoben.', 'Moved {p1} items to “{p2}”.', { p1: items.length, p2: target })
+        : uiFormat('{p1} Einträge in die oberste Ebene verschoben.', 'Moved {p1} items to the top level.', { p1: items.length })
+      : folder ? `„${label}“ nach „${target}“ verschoben.` : `„${label}“ in die oberste Ebene verschoben.`
+    // One that got another name, because its own was taken there, would not come back under its old one.
+    const offered = items.every((item) => fileName(item.from) === fileName(item.to))
+    const session = vaultSessionGenerationRef.current
+    const undoId = ++trashUndoCounter.current
+    let used = false
+    const drop = () => {
+      used = true
+      if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
+      setToasts((current) => current.filter((item) => item.action?.run !== run))
+    }
+    const undo: MoveUndo = { items, lost: new Set(), drop }
+    const run = () => {
+      if (used) return
+      drop()
+      if (session === vaultSessionGenerationRef.current) void takeMoveBack(undo)
+    }
+    moveUndosRef.current = newerMoveOf(moveUndosRef.current, items)
+    if (!offered) { toast(message, 'success'); return }
+    moveUndosRef.current = [...moveUndosRef.current.slice(-19), undo]
+    trashUndoRef.current = { id: undoId, run }
+    window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
+    toast(message, 'success', { label: 'Rückgängig', run })
+  }
+
+  /** The way back, the last one first. One that cannot go stays where it is and is named; it keeps none of the others. */
+  const takeMoveBack = async (undo: MoveUndo) => {
+    const change = beginChangeRef.current()
+    const left: NotBack[] = []
+    const renamed: Array<{ name: string; now: string }> = []
+    let back = 0
+    // The list as it is on the disk now: the old folder can have gone meanwhile. Every move reads it again.
+    await refreshTree().catch(() => undefined)
+    moveUndosRef.current = moveUndosRef.current.filter((other) => other !== undo)
+    if (!change.here()) return
+    for (const item of [...undo.items].reverse()) {
+      const now = movedItemNow(undo, item)
+      const name = stripExtension(fileName(now ?? item.to))
+      const at = (now ?? item.to).split('/').slice(0, -1).join('/')
+      const folder = oldFolderNow(item)
+      if (now === null) { left.push({ name, at, why: 'gone' }); continue }
+      if (folder === at) { back += 1; continue }
+      if (folder && !treeHasPath(treeRef.current, folder)) { left.push({ name, at, why: treeHasPath(treeRef.current, now) ? 'folder' : 'gone', folder }); continue }
+      let reason = ''
+      const next = await moveEntry(now, folder, change, { moved: () => undefined, failed: (text) => { reason = sanitizeToastMessage(text) } })
+      if (!change.here()) return
+      if (!next) { left.push({ name, at, why: treeHasPath(await refreshTree().catch(() => treeRef.current), now) ? 'failed' : 'gone', reason }); continue }
+      back += 1
+      if (fileName(next) !== fileName(now)) renamed.push({ name, now: stripExtension(fileName(next)) })
+    }
+    if (renamed.length) toast(renamedBackMessage(renamed), 'info')
+    if (left.length) toast(notBackMessage(left, back > 0), 'error')
+    else if (!renamed.length) toast('Wieder am alten Ort.', 'success')
+  }
 
   /** `batch`: one of several that are deleted in one go. */
   const trashEntry = useCallback(async (path: string, batch?: { items: TrashedItem[]; change: EntryChange }) => {
@@ -8133,9 +8358,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // Several notes can arrive at once (a multi-file launch): one after the other, each in its own tab, the last one focused.
     const openInOrder = (value: string[] | string) => {
       const paths = (Array.isArray(value) ? value : [value]).filter((entry) => typeof entry === 'string' && entry)
-      noteOpenChainRef.current = noteOpenChainRef.current.then(async () => {
-        for (const notePath of paths) await openNoteRef.current(notePath).catch(() => false)
-      })
+      noteOpenChainRef.current = noteOpenChainRef.current.then(async () => { await openInTurn(paths) })
     }
     const stop = window.fanotes.onNoteOpen(openInOrder)
     void window.fanotes.takePendingNoteOpen?.().then(openInOrder).catch(() => undefined)
@@ -8746,6 +8969,8 @@ export default function App({ startupBootstrap }: AppProps) {
       setNoteHistory(EMPTY_NOTE_HISTORY)
       closedTabsRef.current = []
       workspaceRestoredRef.current = false
+      lastSearchRef.current = ''
+      lastMoveFolderRef.current = null
       setSearchQuery('')
       setSearchHits([])
       setSearchFailed(false)
@@ -8957,7 +9182,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const ink = new Map(heldInkRef.current)
     // The app closes while a save of the open page hangs or fails: what was drawn since is only on the board.
     const page = closeInProgressRef.current && drawingDirtyRef.current ? drawingBoardRef.current?.unsavedInk(true) : null
-    if (page?.notePath) ink.set(page.notePath, unsentInk(page, page.notePath))
+    const pageOf = boardNoteNow(page)
+    if (page && pageOf) ink.set(pageOf, unsentInk(page, pageOf))
     return { activePath: activePathRef.current, notes, ink: [...ink.values()], stories: unsavedStoryFiles() }
   }, [asideCopies, holdBlockedInk, tabHoldsRef])
 
@@ -9345,6 +9571,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const openSearchHit = useCallback(async (hit: SearchHit) => {
     setSearchOpen(false)
+    lastSearchRef.current = searchQueryRef.current
     // The sidebar box is only a launcher for the vault search: a stale query would look like an active filter.
     setSearchQuery('')
     setSearchHits([])
@@ -9663,6 +9890,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [latestNoteContent, pageStillRead, remakeBoard])
   const pdfSide = usePdfSidePages({
     activePath,
+    activeNote,
     isPdfActive,
     sessionKey: noteDrawingSession.key,
     title: activeTab?.title ?? '',
@@ -9673,6 +9901,7 @@ export default function App({ startupBootstrap }: AppProps) {
     onError: (message) => toast(message, 'error'),
   })
   pdfSideShownRef.current = pdfSide.shown
+  pdfSideRef.current = pdfSide
   const inkBoard = pdfSide.board ?? noteDrawingSession
   // Text boxes and note links of a typed note are laid out once its sheet has its handwriting page (a PDF
   // note's marks wait for its page boxes instead, see paperPagesSized).
@@ -9737,6 +9966,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [closeMainViews])
 
   const importWorksheet = useCallback(async (target: 'current' | 'new') => {
+    const since = ++choicesRef.current.count
     if (worksheetImportBusy) return
     if (target === 'current' && !activeTab) {
       toast('Öffne zuerst eine Notiz oder wähle „Neue Notiz“.', 'info')
@@ -9761,8 +9991,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const nextContent = attachWorksheet(initialContent, document.id)
         await window.fanotes.writeFile(created.relativePath, nextContent)
         await refreshTree()
-        await openNote(created.relativePath)
-        setWorksheetSession((current) => ({ key: current.key + 1, documents: [document] }))
+        if (await openMade(created.relativePath, since)) setWorksheetSession((current) => ({ key: current.key + 1, documents: [document] }))
         toast(`Arbeitsblatt „${document.title}“ wurde als neue Notiz angelegt.`, 'success')
         return
       }
@@ -10536,7 +10765,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // but not once another note was chosen (every way to one is counted there), is shown, or another folder of notes is open.
       const next = activePathRef.current
       const wanted = () => choicesRef.current.count === count && activePathRef.current === next && session === vaultSessionGenerationRef.current
-      for (let tries = 0; !await openNoteUntracked(path, true) && tries < 5 && wanted(); tries += 1) {
+      for (let tries = 0; wanted() && !await openNoteUntracked(path, true) && tries < 5; tries += 1) {
         await new Promise((resolve) => { window.setTimeout(resolve, 300) })
         if (!wanted()) break
       }
@@ -10768,7 +10997,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'new-subfolder', label: 'Unterordner anlegen', detail: activeTab ? (parentPath(activeTab.path) ? uiFormat('In {p1}', 'In {p1}', { p1: parentPath(activeTab.path) }) : 'Auf der obersten Ebene') : 'Rechtsklick auf einen Ordner oder hier nach dem Öffnen einer Notiz', group: 'Dateien', keywords: 'unterordner ordner verschachteln fach', icon: <FolderPlus size={15} />, run: () => void createFolder(activeTab ? parentPath(activeTab.path) || undefined : undefined) },
     { id: 'save', label: 'Aktuelle Notiz speichern', detail: 'Text, Handschrift und Arbeitsblätter sichern', shortcut: 'Strg+S', group: 'Dateien', icon: <Save size={15} />, run: () => { void saveCurrentWork(true) } },
     { id: 'whats-new', label: 'Was ist neu', detail: 'Neuigkeiten dieser Version ansehen', group: 'Navigation', keywords: 'neu neuigkeiten version release changelog news', icon: <Sparkles size={15} />, run: whatsNew.openManually },
-    { id: 'search', label: 'Im Vault suchen', shortcut: 'Strg+Umschalt+F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
+    { id: 'search', label: 'Im Vault suchen', shortcut: 'Strg+Umschalt+F', group: 'Navigation', icon: <Search size={15} />, run: () => openSearch() },
     { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Strg+D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
     { id: 'note-link', label: 'Verlinkung setzen', detail: 'Irgendwo auf der Seite eine neue Notiz verlinken', group: 'Werkzeuge', keywords: 'verlinkung link notiz pdf symbol text', icon: <Link2 size={15} />, run: startNoteLinkPlacement },
     { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt+Umschalt+T', run: startTextFieldPlacement },
@@ -10808,12 +11037,13 @@ export default function App({ startupBootstrap }: AppProps) {
       icon: <FilePlus2 size={15} />,
       run: () => {
         const home = activePathRef.current ? { folder: parentPath(activePathRef.current), missing: '' } : defaultFolderIn(treeRef.current)
+        const since = madeLastRef.current = ++choicesRef.current.count
         if (!drawingOpenRef.current) holdTypingForNewNote()
         void window.fanotes.createNote(home.folder || undefined, template.fileName).then(async (created) => {
           tellMissingFolder(home.missing)
           await window.fanotes.writeFile(created.relativePath, template.markdown)
-          await openNoteRef.current(created.relativePath)
-          writeInNewNote(created.relativePath)
+          if (await openMade(created.relativePath, since)) writeInNewNote(created.relativePath)
+          else if (madeLastRef.current === since) noNewNote()
         }).catch((error) => { noNewNote(); toast(error instanceof Error ? error.message : 'Vorlage konnte nicht angelegt werden.', 'error') })
       },
     }
@@ -10863,7 +11093,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Strg+Umschalt+B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Strg+Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [openSearch, openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
   const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
   // ---- Add-ons -------------------------------------------------------------
@@ -10886,7 +11116,7 @@ export default function App({ startupBootstrap }: AppProps) {
     'app.palette': () => { setPaletteMode('commands'); setPaletteOpen(true) },
     'app.save': () => { void saveCurrentWork(true) },
     'app.ai': () => openAiActions(),
-    'app.search': () => setSearchOpen(true),
+    'app.search': () => openSearch(),
     'app.shortcuts': () => { setPaletteMode('shortcuts'); setPaletteOpen(true) },
     'app.settings': () => openSettings(),
     'app.sidebar': () => setSidebarVisible((value) => !value),
@@ -11274,7 +11504,7 @@ export default function App({ startupBootstrap }: AppProps) {
       observer?.disconnect()
       events.forEach((name) => scroller?.removeEventListener(name, markInteracted, { capture: true }))
     }
-  }, [splitPath, splitPaperViewStore])
+  }, [splitPath && noteName(splitPath), splitPaperViewStore])
 
   // Divider drag of the split view; pointer capture keeps it smooth over iframes and canvases.
   const beginSplitDrag = useCallback((event: React.PointerEvent<HTMLElement>) => {
@@ -11421,7 +11651,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       if (mod && letterKey === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
-      if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); setSearchOpen(true) }
+      if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); openSearch() }
       if (mod && event.shiftKey && !event.altKey && event.code === 'Digit8' && !isModalOpen()) { event.preventDefault(); toggleFormattingMarks() }
       if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openAiActions() }
       if (mod && event.shiftKey && letterKey === 'g') { event.preventDefault(); openGlyphenWerk() }
@@ -11479,7 +11709,7 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (selectedNoteLinkId) setSelectedNoteLinkId(null)
         else if (worksheetImportOpen) setWorksheetImportOpen(false)
         else if (paletteOpen) setPaletteOpen(false)
-        else if (searchOpen) setSearchOpen(false)
+        else if (searchOpen) closeSearch()
         else if (settingsOpen) setSettingsOpen(false)
         else if (lmStudioOpen) setLmStudioOpen(false)
         else if (kantiOpen) setKantiOpen(false)
@@ -11510,7 +11740,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeSearch, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSearch, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -11748,7 +11978,7 @@ export default function App({ startupBootstrap }: AppProps) {
       <nav className="ribbon" aria-label="Hauptnavigation">
         <button type="button" title={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} aria-label={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} onClick={() => setSidebarVisible((value) => !value)}>{sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}</button>
         <button type="button" className={!searchOpen && !overviewOpen && !homeworkOpen && !calendarOpen && !kantiOpen && !studyOpen && !lmStudioOpen && !glyphenWerkOpen ? 'active' : ''} title="Dateien" data-tooltip="Notizen" aria-label="Notizen" onClick={showFiles}><Files size={14} /><span className="ribbon-label">Notizen</span></button>
-        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg+Umschalt+F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
+        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg+Umschalt+F" aria-label="Im gesamten Vault suchen" onClick={() => { openSearch(); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
         <button type="button" className={homeworkOpen ? 'active' : ''} title="Hausaufgaben & Termine" data-tooltip="Aufgaben" aria-label="Aufgaben: Hausaufgaben und Termine öffnen" onClick={openHomework}><ClipboardList size={14} /><span className="ribbon-label">Aufgaben</span></button>
         <button type="button" className={calendarOpen ? 'active' : ''} title="Kalender" data-tooltip="Kalender" aria-label="Kalender öffnen" onClick={openCalendar}><CalendarDays size={14} /><span className="ribbon-label">Kalender</span></button>
         {schoolState.linked && <button type="button" className={kantiOpen ? 'active' : ''} title="Kanti+" data-tooltip="Kanti+" aria-label="Kanti+ öffnen" onClick={() => openKanti()}><GraduationCap size={14} /><span className="ribbon-label">Kanti+</span></button>}
@@ -11827,7 +12057,7 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div className="sidebar-search" role="search" title="Notizen und Handschrift durchsuchen">
               <Search aria-hidden="true" size={14} />
-              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={() => setSearchOpen(!tagFilter)} />
+              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); if (!searchOpen) setSearchFocus((current) => ({ token: current.token + 1, words: '' })); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={(event) => { if (tagFilter) setSearchOpen(false); else if (!searchOpen) openSearch(event.relatedTarget) }} />
               {searchQuery ? <button className="search-clear" type="button" aria-label="Suche leeren" title="Suche leeren" onMouseDown={(event) => event.preventDefault()} onClick={() => { setSearchQuery(''); setSearchHits([]); setSearchFailed(false) }}><X size={13} /></button> : null}
               <span className="sidebar-fold-slot" ref={setFoldSlot} />
             </div>
@@ -12376,6 +12606,7 @@ export default function App({ startupBootstrap }: AppProps) {
               <PaperView
                 className={`unified-note-view ${splitTab ? 'is-main-pane' : ''} paper-${isPdfActive ? 'blank' : activePaper} ${drawingOpen ? 'is-inking' : ''} ${isPdfActive ? 'is-pdf-note' : ''}`}
                 viewKey={activeTab.path}
+                noteName={noteName(activeTab.path)}
                 showHud={!drawingOpen}
                 hudTurnsOnly={isPdfActive}
                 globalShortcuts={!splitTab || focusedPane === 'main'}
@@ -12390,6 +12621,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         <PdfNoteView
                           key={pdfFileTurn}
                           path={activeTab.path}
+                          noteName={noteName(activeTab.path)}
                           title={activeTab.title}
                           inputDisabled={drawingOpen || activeEntryMutating || activeHeld}
                           quotes={readPdfMarks(activeTab.content)}
@@ -12422,7 +12654,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath || quietNoteRef.current === activeTab.path ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} onTypingHeld={typingHeld} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
+                      <MarkdownEditor ref={editorRef} key={noteName(activeTab.path)} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath || quietNoteRef.current === activeTab.path ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} onTypingHeld={typingHeld} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -12444,7 +12676,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   </Suspense>)}
                   {inkBoard.key > 0 && <Suspense fallback={drawingOpen ? <div className="inline-ink-loading"><LoaderCircle className="spin" size={18} /> Stiftebene wird geladen …</div> : null}>
                     <SafeBoundary
-                      key={`stiftebene:${activeTab.path}:${inkBoard.key}`}
+                      key={`stiftebene:${noteName(activeTab.path)}:${inkBoard.key}`}
                       name="Handschrift"
                       fallbackTitle={INK_OVERLAY_CRASH_TITLE}
                     >
@@ -12472,7 +12704,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         title={`Handschrift · ${activeTab.title}`}
                         inline
                         inputActive={drawingOpen}
-                        paneActive={focusedPane === 'main'}
+                        paneActive={focusedPane === 'main' || !loadSplitInk}
                         onClose={closeDrawing}
                         onSaveDrawing={pdfSide.board ? pdfSide.onSaveDrawing : saveDrawingAsset}
                         onInsertMarkdown={insertIntoNote}
@@ -12512,7 +12744,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     sidePages={pdfSide.available ? pdfSide.shown : undefined}
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
-                    noteKey={activeTab.path}
+                    noteKey={noteName(activeTab.path)}
                     onPlace={(point) => void placeNoteLinkAt(point)}
                     onBasis={remapPlacedNoteLinks}
                     onActivate={(link) => void followPlacedNoteLink(link)}
@@ -12529,7 +12761,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     sidePages={pdfSide.available ? pdfSide.shown : undefined}
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
-                    noteKey={activeTab.path}
+                    noteKey={noteName(activeTab.path)}
+                    notePath={activeTab.path}
                     foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)}
                     focusId={textFieldFocusId}
                     settings={settings}
@@ -12592,6 +12825,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 <PaperView
                   className={`unified-note-view paper-${splitTab.kind === 'pdf' || isPdfNotePath(splitTab.path) ? 'blank' : normalizePaperStyle(notePaperByPath[splitTab.path] ?? settings.paperStyle)} ${splitTab.kind === 'pdf' || isPdfNotePath(splitTab.path) ? 'is-pdf-note' : ''}`}
                   viewKey={`split:${splitTab.path}`}
+                  noteName={`split:${noteName(splitTab.path)}`}
                   showHud={false}
                   store={splitPaperViewStore}
                   globalShortcuts={focusedPane === 'split'}
@@ -12604,10 +12838,10 @@ export default function App({ startupBootstrap }: AppProps) {
                         <SafeBoundary name="Zweite PDF-Notiz" fallbackTitle="Der PDF-Viewer ist abgestürzt">
                           <PdfNoteView
                             path={splitTab.path}
+                            noteName={noteName(splitTab.path)}
                             title={splitTab.title}
                             inputDisabled={Boolean(tabHolds[splitTab.path])}
                             toolbarSlotId={SPLIT_PDF_TOOLBAR_SLOT_ID}
-                            autoFit={false}
                             onOpenUrl={isWeb ? undefined : (url) => { void openHyperlink(url, splitTab.path) }}
                             onCopyPageLink={isWeb ? undefined : (page) => copyPdfPageLink(splitTab.path, page)}
                             quotes={readPdfMarks(splitTab.content)}
@@ -12624,7 +12858,7 @@ export default function App({ startupBootstrap }: AppProps) {
                       <SafeBoundary name="Zweite Notiz" fallbackTitle="Die zweite Notiz ist abgestürzt">
                         <MarkdownEditor
                           ref={splitEditorRef}
-                          key={`split-${splitTab.path}`}
+                          key={`split-${noteName(splitTab.path)}`}
                           content={splitTab.content}
                           onChange={(content) => updateContentFor(splitTab.path, content)}
                           onSave={async (content) => { await saveContent(splitTab.path, content) }}
@@ -12643,11 +12877,11 @@ export default function App({ startupBootstrap }: AppProps) {
                     )}
                     {drawingOpen && focusedPane === 'split' && loadSplitInk ? (
                       <SafeBoundary name="Handschrift (zweite Spalte)" fallbackTitle="Die zweite Stiftebene ist abgestürzt">
-                        <SplitInkEditor path={splitTab.path} title={splitTab.title} load={loadSplitInk} settings={settings} paper={normalizePaperStyle(notePaperByPath[splitTab.path] ?? settings.paperStyle)} onSaveDrawing={saveDrawingAsset} />
+                        <SplitInkEditor path={splitTab.path} noteName={noteName(splitTab.path)} title={splitTab.title} load={loadSplitInk} settings={settings} paper={normalizePaperStyle(notePaperByPath[splitTab.path] ?? settings.paperStyle)} onSaveDrawing={saveDrawingAsset} />
                       </SafeBoundary>
                     ) : loadSplitInk && (
                       <SafeBoundary name="Handschrift (zweite Spalte)" fallbackTitle="Die Handschrift-Vorschau ist abgestürzt">
-                        <InkPreviewLayer load={loadSplitInk} key={splitTab.path} initial={splitInkInitial} smoothing={settings.smoothing} reloadKey={drawingSession.key} />
+                        <InkPreviewLayer load={loadSplitInk} key={noteName(splitTab.path)} initial={splitInkInitial} smoothing={settings.smoothing} reloadKey={drawingSession.key} />
                       </SafeBoundary>
                     )}
                   </article>
@@ -12688,7 +12922,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
         {inspectorVisible && !overviewOpen && !studyOpen && !htmlActivePath && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
         {addonState.dockOpen && addonState.panels.length > 0 && !glyphenWerkOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Dock" fallbackTitle="Das Add-on-Dock ist abgestürzt"><AddonPanelDock panels={addonState.panels} activeKey={addonState.activePanel} runtime={addonRuntime} onClose={() => addonRuntime.setDockOpen(false)} /></SafeBoundary></Suspense>}
-        {searchOpen && <Suspense fallback={null}><SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} onQueryChange={setSearchQuery} onOpen={(hit) => { void openSearchHit(hit) }} onClose={() => setSearchOpen(false)} /></Suspense>}
+        {searchOpen && <SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} focus={searchFocus} onQueryChange={(value) => { if (!value) lastSearchRef.current = ''; setSearchQuery(value) }} onOpen={(hit) => { void openSearchHit(hit) }} onClose={closeSearch} />}
       </div>
 
       {exportDialog && <Suspense fallback={null}><NoteExportDialog title={exportDialog.title} kind={exportDialog.kind} sidePages={pdfSide.shown} onExport={runNoteExport} onClose={() => setExportDialog(null)} /></Suspense>}
@@ -12697,6 +12931,7 @@ export default function App({ startupBootstrap }: AppProps) {
         <MoveToDialog
           label={moveToPaths.length === 1 ? stripExtension(fileName(moveToPaths[0])) : uiFormat('{p1} Einträge', '{p1} entries', { p1: moveToPaths.length })}
           targets={moveTargets(tree, moveToPaths)}
+          last={lastMoveFolderRef.current}
           onPick={(folder) => void moveEntriesTo(moveToPaths, folder)}
           onClose={() => setMoveToPaths(null)}
         />

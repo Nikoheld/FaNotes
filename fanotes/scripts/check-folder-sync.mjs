@@ -793,9 +793,9 @@ await check('old notes are converted when the account allows it', async () => {
   assert.ok(calls[0].maxArchiveBytes > 0)
   assert.ok(nas.has('copied.fanote') && !nas.has('copied.md'))
   const names = await inAccount(converted)
-  // The damaged one syncs as it is; Office files are never touched; the old file that had synced is deleted.
-  assert.deepEqual(names, ['before.fanote', 'copied.fanote', 'damaged.pdf', 'table.xlsx'])
-  assert.equal(nas.current.counters.converted, 2)
+  // The damaged one syncs as it is; Office files are never touched; the old file that had synced stays.
+  assert.deepEqual(names, ['before.md', 'copied.fanote', 'damaged.pdf', 'table.xlsx'])
+  assert.equal(nas.current.counters.converted, 1)
 })
 
 await check('the importer does not use up the limit for deletes, and does not lift it', async () => {
@@ -818,8 +818,11 @@ await check('the importer does not use up the limit for deletes, and does not li
     assert.ok(nas.has('copied 0.md') && !nas.list().some((name) => name.endsWith('.fanote')), `not known: ${what} ${status}`)
   }
   await nas.restart()
-  // 60 more are copied in, and at the same time 30 files are deleted by hand.
-  for (let index = 0; index < 60; index += 1) old(nas, `copied ${index}.md`)
+  // 60 more are copied in, and handwriting for the 60 that have synced; at the same time 30 files are deleted by hand.
+  for (let index = 0; index < 60; index += 1) {
+    old(nas, `copied ${index}.md`)
+    nas.write(`synced ${index}.famd`, serializeFamd(`# synced ${index}.md\n`, { ink: { version: 1, strokes: [] } }), Date.now() - 60_000)
+  }
   for (let index = 0; index < 30; index += 1) nas.remove(`files/f${index}.bin`)
   await nas.turns(5)
   for (let wait = 0; wait < 10 && nas.statusFile().waitingForConversion; wait += 1) await nas.turns(1)
@@ -869,6 +872,39 @@ await check('with the real importer', async () => {
   assert.equal(left.filter((name) => name.endsWith('.md')).length, 0)
   assert.equal(left.filter((name) => name.endsWith('.bin')).length, 30)
   assert.equal(other.statusFile().heldDeletions.count, 30)
+})
+
+await check('old notes that have synced are not converted because of a new one, whole or broken', async () => {
+  if (!sync.bundledImporter) { console.log('       the importer is not in this tree: skipped'); return }
+  const account = await makeAccount()
+  const nas = await folderOf(account, { importer: sync.bundledImporter })
+  const at = Date.now() - 60_000
+  const loose = ['Loose/a.md', 'Loose/b.md', 'Loose/c.md']
+  for (const name of loose) nas.write(name, `# ${name}\n`, at)
+  assert.equal(await nas.turns(3), 'ok')
+  await convertAccount(account)
+  await nas.restart()
+  // Cut off, empty, and no handwriting at all.
+  nas.write('Odd/cut.pdf', '%PDF-1.4 half', at)
+  nas.write('Odd/empty.md', '', at)
+  nas.write('Odd/broken.famd', 'no famd', at)
+  for (const again of [false, true]) {
+    if (again) await nas.restart()
+    await nas.turns(10)
+    assert.ok(loose.every((name) => nas.has(name)), `the synced notes stay${again ? ', also after a restart' : ''}`)
+    assert.ok(!nas.list({ all: true }).some((name) => /^(?:Loose\/.*\.fanote|\.fanotes\/legacy-backup\/.*Loose\/.*)$/u.test(name)), 'and are not converted')
+    assert.deepEqual((await inAccount(account)).filter((name) => name.startsWith('Loose/')), loose)
+    assert.equal(nas.current.counters.deletes, 0)
+  }
+  // A whole note that is copied in, and new handwriting of a synced one: only these two become archives.
+  nas.write('Loose/new.md', '# new\n', at)
+  nas.write('Loose/a.famd', serializeFamd('# Loose/a.md\n', { ink: { version: 1, id: 'ink-t', strokes: [{ id: 'one', points: [{ x: 0.1, y: 0.2 }, { x: 0.15, y: 0.25 }] }] } }), at)
+  const expected = ['Loose/a.fanote', 'Loose/b.md', 'Loose/c.md', 'Loose/new.fanote']
+  await until(nas, async () => (await inAccount(account)).filter((name) => name.startsWith('Loose/')).join() === expected.join(), 'the account follows')
+  await nas.turns(5)
+  assert.deepEqual(nas.list().filter((name) => name.startsWith('Loose/')), expected)
+  assert.match(Buffer.from(await (await fanoteStore.readFanoteFile(nas.at('Loose/a.fanote'))).archive.read('note.famd')).toString('utf8'), /"one"/u)
+  assert.equal(nas.state(), 'ok')
 })
 
 await check('handwriting and side pages that come after their PDF was converted go into its archive', async () => {
@@ -1387,7 +1423,9 @@ await check('input/output errors that are about the share still pause', async ()
   const states = []
   for (let turn = 0; turn < 3; turn += 1) states.push(await nas.turns(1))
   assert.ok(states.includes('paused:io-error'), states.join(' '))
-  // Five bad files for ever do not stop the rest for ever.
+  // Five bad files for ever do not stop the rest for ever, not even one that takes longer than their errors.
+  const bad = unreadableFiles(nas, ...five)
+  nas.context.fault = async (call) => { if (call.target === nas.at('good.md') && call.op !== 'lstat') await sleep(50); return bad(call) }
   nas.write('good.md', '# good\n')
   await until(nas, async () => (await inAccount(account)).includes('good.md'), 'the good file arrives')
   assert.equal((await inAccount(account)).length, 13)
