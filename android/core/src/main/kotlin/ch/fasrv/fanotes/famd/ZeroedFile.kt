@@ -25,6 +25,22 @@ fun isOnlyZeros(input: java.io.InputStream): Boolean {
     }
 }
 
+/** Notices on the way whether a file that is read anyway holds nothing but zeros: [onlyZeros] once it is read to its end. */
+class ZeroWatch(input: java.io.InputStream) : java.io.FilterInputStream(input) {
+    private var any = false
+    private var other = false
+    val onlyZeros: Boolean get() = any && !other
+
+    override fun read(): Int = super.read().also { if (it >= 0) { any = true; if (it != 0) other = true } }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = super.read(buffer, offset, length).also { count ->
+        if (count > 0 && !other) {
+            any = true
+            for (index in offset until offset + count) if (buffer[index] != 0.toByte()) { other = true; break }
+        }
+    }
+}
+
 /** The content is gone, all of it or its rest: like a file that was cut off, it is never sent and never put over a good one. */
 fun isZeroedFile(path: String, bytes: ByteArray): Boolean = isOnlyZeros(bytes) ||
     (isTextToTheEnd(path) && bytes.size > ZERO_REST && (bytes.size - ZERO_REST until bytes.size).all { bytes[it] == 0.toByte() })

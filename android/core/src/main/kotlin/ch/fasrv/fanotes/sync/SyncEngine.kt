@@ -3061,7 +3061,19 @@ class SyncEngine(
             val common = loadNoteBase(path, base, syncKeys, currentHost)?.let { parseFanoteBase(it, base!!.sha256) }?.created
             if (madeAtAnotherTime(here, common)) return null
         }
-        if (!fanote && currentHost.openStream(path)?.use { withContext(Dispatchers.IO) { isOnlyZeros(it) } } == true) {
+        val edits = editCounts[path]
+        val goneSeen = goneCounts[path]
+        // One pass over the file for its hash (the plain bytes are the sync bytes here).
+        var zeros = false
+        val (hash, size) = try {
+            ch.fasrv.fanotes.famd.ZeroWatch(plain.open()).use { watch -> ch.fasrv.fanotes.vault.streamSha256(watch).also { zeros = watch.onlyZeros } }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return "skipped"
+        }
+        if (size != entry.size) return "skipped" // Changed while it was read: the next scan takes it.
+        if (zeros) {
             // What a power cut left. A large file comes back in the background; without that, [uploadPath] restores it.
             val cipherBytes = (base?.size ?: 0L) + SYNC_ENCRYPTION_OVERHEAD_BYTES
             val back = base != null && !base.blank && path !in table.replaced
@@ -3072,17 +3084,6 @@ class SyncEngine(
             else damagedHere += path
             return "skipped"
         }
-        val edits = editCounts[path]
-        val goneSeen = goneCounts[path]
-        // One pass over the file for its hash (the plain bytes are the sync bytes here).
-        val (hash, size) = try {
-            plain.open().use { ch.fasrv.fanotes.vault.streamSha256(it) }
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            return "skipped"
-        }
-        if (size != entry.size) return "skipped" // Changed while it was read: the next scan takes it.
         val contentIdentity = identity ?: hash
         if (base != null && ((base.contentSha256 == contentIdentity && !newArchiveAt(path, table)) || base.sha256 == hash)) {
             table.files[path] = base.copy(size = entry.size, mtimeMs = entry.mtimeMs, contentSha256 = contentIdentity, blank = false, created = here)

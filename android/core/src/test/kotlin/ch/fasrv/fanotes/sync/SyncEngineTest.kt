@@ -2659,10 +2659,10 @@ class SyncEngineTest {
         try {
             engine.registerAndSettle("ada@example.com", "correct horse")
             val before = scans.get()
-            inner.put("A.docx", ByteArray(100), 2_000)
+            inner.put("A.docx", ByteArray(100) { 1 }, 2_000)
             engine.notifyFilesAdded(listOf("A.docx"))
             val jobs = (1..4).map { launch(kotlinx.coroutines.Dispatchers.Default) { engine.syncNow("local-change") } }
-            inner.put("B.docx", ByteArray(100), 2_000)
+            inner.put("B.docx", ByteArray(100) { 1 }, 2_000)
             engine.notifyFilesAdded(listOf("B.docx"))
             jobs.forEach { it.join() }
             withTimeout(10_000) { while (!(engine.fileSyncStatus("A.docx") is FileSyncStatus.Done && engine.fileSyncStatus("B.docx") is FileSyncStatus.Done)) delay(5) }
@@ -4359,7 +4359,7 @@ class SyncEngineTest {
     @Test
     fun oneRefusedFileDoesNotKeepTheOthersFromArriving() = chunkedPair {
         val photos = (1..12).map { "Fotos/Bild $it.jpg" }
-        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { index.toByte() }, 1_000)
+        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { (index + 1).toByte() }, 1_000)
         val refused = "Fotos/Bild 1.jpg"
         val voll = "Fotos/Bild 2.jpg"
         val gross = "Fotos/Bild 3.jpg"
@@ -4395,7 +4395,7 @@ class SyncEngineTest {
     @Test
     fun aFullServerDiskIsToldApartFromAFullAccountAndRetriedWithoutAnEdit() = chunkedPair {
         val photos = (1..6).map { "Fotos/Bild $it.jpg" }
-        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { index.toByte() }, 1_000)
+        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { (index + 1).toByte() }, 1_000)
         val serverFull = "Fotos/Bild 1.jpg"
         val olderServer = "Fotos/Bild 2.jpg"
         val accountFull = "Fotos/Bild 3.jpg"
