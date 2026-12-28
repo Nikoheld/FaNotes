@@ -631,6 +631,8 @@ class InkSurfaceView @JvmOverloads constructor(
     private var buttonMap: Map<String, String> = emptyMap()
     private var selecting = false
     private var movingSelection = false
+    /** The pen left its spot since it went down in the selection: a trembling tap moves nothing. */
+    private var selectionDragged = false
     /** A drag of the selection's rotate handle: the pivot (middle of the selection, sheet units), the starting angle, the angle shown. */
     private var rotatingSelection = false
     private var rotatePivot: Pair<Double, Double>? = null
@@ -1848,6 +1850,8 @@ class InkSurfaceView @JvmOverloads constructor(
                     current.beginRotate()
                 }
             }
+            // Inside the selection a drag moves it (as on the desktop, and as the hint says); outside it starts a new lasso.
+            inkTool == InkTool.LASSO && insideSelection(x, y) -> beginSelectionDrag(current, x, y)
             inkTool == InkTool.LASSO -> {
                 lassoing = true
                 lassoPoints.clear()
@@ -1870,6 +1874,7 @@ class InkSurfaceView @JvmOverloads constructor(
             inkTool == InkTool.SELECT -> {
                 selecting = true
                 movingSelection = hitSelection(x, y)
+                selectionDragged = true
                 if (movingSelection) current.beginMove()
                 anchorX = x
                 anchorY = y
@@ -1944,6 +1949,11 @@ class InkSurfaceView @JvmOverloads constructor(
         } else if (selecting) {
             val (x, y) = screenToNorm(event.getX(index), event.getY(index))
             if (movingSelection) {
+                if (!selectionDragged) {
+                    val scale = pixelsPerPageUnit()
+                    if (hypot((x - anchorX) * sessionWidth() * scale, (y - anchorY) * sessionHeight() * scale) < SELECTION_DRAG_SLOP_DP * resources.displayMetrics.density) return
+                    selectionDragged = true
+                }
                 current.moveSelection(x - anchorX, y - anchorY, nowIso())
                 anchorX = x
                 anchorY = y
@@ -3631,6 +3641,32 @@ class InkSurfaceView @JvmOverloads constructor(
         return points.sumOf { it.first.toDouble() }.toFloat() / points.size to points.sumOf { it.second.toDouble() }.toFloat() / points.size
     }
 
+    private fun beginSelectionDrag(current: InkSession, x: Double, y: Double) {
+        selecting = true
+        movingSelection = true
+        selectionDragged = false
+        current.beginMove()
+        anchorX = x
+        anchorY = y
+    }
+
+    /** Within the box around the whole selection (with a small margin: a single dot has no box to speak of). */
+    private fun insideSelection(x: Double, y: Double): Boolean {
+        val current = session ?: return false
+        var left = Double.POSITIVE_INFINITY
+        var top = Double.POSITIVE_INFINITY
+        var right = Double.NEGATIVE_INFINITY
+        var bottom = Double.NEGATIVE_INFINITY
+        for (index in current.selection) {
+            val box = current.document.strokes.getOrNull(index)?.let { ch.fasrv.fanotes.desk.strokeSampleBounds(it) } ?: continue
+            left = min(left, box[0]); top = min(top, box[1]); right = max(right, box[2]); bottom = max(bottom, box[3])
+        }
+        val margin = SELECTION_GRAB_DP * resources.displayMetrics.density / pixelsPerPageUnit().toDouble().coerceAtLeast(0.0001)
+        val marginX = margin / sessionWidth()
+        val marginY = margin / sessionHeight()
+        return x >= left - marginX && x <= right + marginX && y >= top - marginY && y <= bottom + marginY
+    }
+
     private fun hitSelection(x: Double, y: Double): Boolean {
         val current = session ?: return false
         return current.selection.any { index ->
@@ -4940,6 +4976,9 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private companion object {
         const val TILE_PAGE = 192
+        const val SELECTION_DRAG_SLOP_DP = 5f
+        /** How far outside its strokes a selection can still be grabbed. Small, so that a wider lasso can start beside it. */
+        const val SELECTION_GRAB_DP = 10f
         val NO_SHAPE_SNAP_BRUSHES = setOf("marker", "highlighter", "watercolor", "spray", "paintbrush")
         const val MAX_TILES = 36
         /** Rows of ink tiles rasterized ahead above and below the screen, on [TileRaster]'s thread. */
