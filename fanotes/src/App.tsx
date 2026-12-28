@@ -166,6 +166,7 @@ import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.
 import { takeReplacedNote, type ReplacedNoteProgress, type TakenNote } from './lib/replacedNote'
 import { forgetHistoryState } from './lib/editorHistoryCache'
 import { chosenNoteMoved, forgetTyping, holdTypingForNewNote, newNoteIs, newNoteWaits, noNewNote, noSwitchTo, takeNewNoteTyping, noteChosen, noteNotOpened, onTypingLost, openedWithoutEditor } from './lib/editorHandoff'
+import { openNoteChosen } from './lib/penKeysFromList'
 import { isMissingFileError, useExternalTabChanges, useTabHolds, type TabHold } from './lib/useExternalTabChanges'
 import { externalNoteTooltip, isExternalNotePath, loadExternalNoteInfo } from './lib/externalNote'
 import { useExternalFilePolling } from './lib/useExternalFilePolling'
@@ -3625,7 +3626,10 @@ export default function App({ startupBootstrap }: AppProps) {
     else {
       noSwitchTo(path)
       // Its editor is there: it has the keyboard at once, not only after this opening went through.
-      if (path === activePathRef.current) editorRef.current?.focus()
+      if (path === activePathRef.current) {
+        editorRef.current?.focus()
+        openNoteChosen()
+      }
     }
     const opening = openNoteNow(path)
     choices.opening.add(opening)
