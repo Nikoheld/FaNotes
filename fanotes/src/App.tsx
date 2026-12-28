@@ -7579,7 +7579,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** `change`: one of several that are moved in one go. */
   /** `moved`: takes the entry instead of a message of its own (several in one go, or the way back). */
-  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current(), told?: { moved?: (item: MovedItem) => void; failed?: (reason: string) => void }): Promise<string | undefined> => {
+  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current(), told?: { restoreName?: string; moved?: (item: MovedItem) => void; failed?: (reason: string) => void }): Promise<string | undefined> => {
     const { session } = change
     const failed = told?.failed ?? ((reason: string) => toast(reason, 'error'))
     const active = activePathRef.current
@@ -7603,7 +7603,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const done = await whileNoteMoves(path, async () => {
           const ready = await change.before(syncPath, inside)
           if (!ready) return null
-          return { to: await window.fanotes.moveEntry(path, destFolder, ready.vaultId), ready }
+          return { to: await window.fanotes.moveEntry(path, destFolder, ready.vaultId, told?.restoreName), ready }
         }, (result) => result?.to || undefined)
         if (!done) { left(true); return }
         const { ready } = done
@@ -7735,8 +7735,7 @@ export default function App({ startupBootstrap }: AppProps) {
         ? uiFormat('{p1} Einträge nach „{p2}“ verschoben.', 'Moved {p1} items to “{p2}”.', { p1: items.length, p2: target })
         : uiFormat('{p1} Einträge in die oberste Ebene verschoben.', 'Moved {p1} items to the top level.', { p1: items.length })
       : folder ? `„${label}“ nach „${target}“ verschoben.` : `„${label}“ in die oberste Ebene verschoben.`
-    // One that got another name, because its own was taken there, would not come back under its old one.
-    const offered = items.every((item) => fileName(item.from) === fileName(item.to))
+    const offered = isDesktopShell || items.every((item) => fileName(item.from) === fileName(item.to))
     const session = vaultSessionGenerationRef.current
     const undoId = ++trashUndoCounter.current
     let used = false
@@ -7778,11 +7777,13 @@ export default function App({ startupBootstrap }: AppProps) {
       if (folder === at) { back += 1; continue }
       if (folder && !treeHasPath(treeRef.current, folder)) { left.push({ name, at, why: treeHasPath(treeRef.current, now) ? 'folder' : 'gone', folder }); continue }
       let reason = ''
-      const next = await moveEntry(now, folder, change, { moved: () => undefined, failed: (text) => { reason = sanitizeToastMessage(text) } })
+      // Undo only the automatic name change. Keep a name the user chose afterwards.
+      const restoreName = fileName(now) === fileName(item.to) && fileName(item.from) !== fileName(item.to) ? fileName(item.from) : undefined
+      const next = await moveEntry(now, folder, change, { restoreName, moved: () => undefined, failed: (text) => { reason = sanitizeToastMessage(text) } })
       if (!change.here()) return
       if (!next) { left.push({ name, at, why: treeHasPath(await refreshTree().catch(() => treeRef.current), now) ? 'failed' : 'gone', reason }); continue }
       back += 1
-      if (fileName(next) !== fileName(now)) renamed.push({ name, now: stripExtension(fileName(next)) })
+      if (!restoreName && fileName(next) !== fileName(now)) renamed.push({ name, now: stripExtension(fileName(next)) })
     }
     if (renamed.length) toast(renamedBackMessage(renamed), 'info')
     if (left.length) toast(notBackMessage(left, back > 0), 'error')
