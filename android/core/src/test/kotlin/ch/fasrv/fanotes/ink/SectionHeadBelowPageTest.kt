@@ -49,25 +49,36 @@ class SectionHeadBelowPageTest {
         }
     }
 
+    /**
+     * Ink down to the last row of the page under a header near the top of it: the smallest case. The body reaches past
+     * the end of the page. Built as stored, because a section edit would make the page longer below the ink first.
+     */
+    private fun inkAtTheEnd() = withSections(
+        emptyDocument(1273.0).copy(strokes = listOf(stroke(0.2, 600.0, 1270.0, 1273.0))),
+        listOf(InkSection("a", 180 / 1273.0, 252 / 1273.0)),
+    )
+
     @Test
     fun foldingTheLastSectionKeepsItsHeadOnThePage() {
-        // Ink down to the last row of the page, a header near the top of it: the smallest case.
-        val blank = emptyDocument(1273.0).copy(strokes = listOf(stroke(0.2, 600.0, 1270.0, 1273.0)))
-        val open = insertSection(blank, 180 / 1273.0)
+        val open = inkAtTheEnd()
         val id = sectionsOf(open).single().id
         val folded = saved(toggleSection(open, id))
         assertHeadsOnPage(folded)
         val section = sectionsOf(folded).single()
         assertEquals(1, section.hidden!!.strokes.size)
         assertTrue(abs(section.top * folded.sourceHeight - 180) < 0.01, "the head stays where it was on the paper")
+        // Folded, the page is only as tall as the head needs.
+        assertEquals(252.0, folded.sourceHeight)
         var page = saved(toggleSection(folded, id))
-        // The first fold makes the page as tall as the head needs; from then on it is the same after every turn.
-        val height = page.sourceHeight
+        // The first unfold leaves the write margin below the ink (1270 + 144). The body ends 108 below it, so from the
+        // second fold on the folded page keeps the 36 between the two, and both heights stay.
+        assertEquals(1414.0, page.sourceHeight)
         repeat(10) {
             val again = saved(toggleSection(page, id))
-            assertEquals(folded.sourceHeight, again.sourceHeight)
+            assertEquals(288.0, again.sourceHeight)
+            assertHeadsOnPage(again)
             page = saved(toggleSection(again, id))
-            assertEquals(height, page.sourceHeight)
+            assertEquals(1414.0, page.sourceHeight)
         }
         assertSamePlaces(open, page)
     }
@@ -120,8 +131,7 @@ class SectionHeadBelowPageTest {
 
     @Test
     fun aPdfSheetDoesNotGrowForAHead() {
-        val blank = emptyDocument(1273.0).copy(strokes = listOf(stroke(0.2, 600.0, 1270.0, 1273.0)))
-        val open = insertSection(blank, 180 / 1273.0)
+        val open = inkAtTheEnd()
         val extras = open.extras.deepCopy() as JsonValue.Obj
         extras.put(PDF_INK_LAYOUT_KEY, JsonValue.Obj())
         val id = sectionsOf(open).single().id
