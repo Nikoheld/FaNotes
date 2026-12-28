@@ -13,6 +13,7 @@
 // 2. Waits for the Alpha run, up to its "Verify the published release" job. A failed job stops.
 // 3. Checks every asset: complete set, SHA256SUMS against GitHub's digests and the downloaded Android files, the
 //    release key's certificate, package names, versionCodes.
+//    With --commit the website gets GitHub's release list now (hand-over-releases.mjs), not at its next look.
 // 4. Play, internal test track only: both apps as a dry run first, then (--commit) both for real, then play_check.py.
 //    An app whose versionCode is already there is left alone.
 // 5. At the same time the real update e2e (real-update-e2e.yml): started if the release has none, failed jobs rerun once.
@@ -31,6 +32,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { androidVersionCode } from '../../fanotes/scripts/android-version-code.mjs'
 import { ghApi, releaseChecks } from './checks.mjs'
+import { handOver } from './hand-over-releases.mjs'
 import { APPS, PLAY_LIMIT, collectNotes, playFiles } from './notes.mjs'
 
 export const REPOSITORY = 'Nikoheld/FaNotes'
@@ -376,6 +378,17 @@ export const finish = async (io, state, { start: mayStart = false, commit = fals
   Object.assign(state, { platforms: assets.platforms, apps: assets.apps, count: assets.count })
   io.save(state)
   io.log(`${state.version}: ${state.count} assets complete, checksums, certificate and versionCodes ok.`)
+  if (commit && !state.handedOver) {
+    // Not a reason to stop: the website finds the release itself within minutes.
+    try {
+      await io.handOver(state.version)
+      state.handedOver = true
+      io.save(state)
+      io.log('Website: the new release list is handed over.')
+    } catch (error) {
+      io.log(`Website: the release list was not handed over (${String(error.stderr || error.message).trim().slice(0, 200)}). By hand: node scripts/release/hand-over-releases.mjs --expect ${state.version}`)
+    }
+  }
   const texts = io.notes(sha)
   checkNotes(texts)
   io.writeNotes(texts)
@@ -422,6 +435,7 @@ const realIo = (key, notesDir) => {
       execFileSync('git', ['-C', repoRoot, 'fetch', '-q', 'origin', 'main'], { stdio: ['ignore', 'ignore', 'pipe'] })
       return execFileSync('git', ['-C', repoRoot, 'rev-parse', 'origin/main'], { encoding: 'utf8' }).trim()
     },
+    handOver: (version) => handOver({ expect: version }),
     checks: (sha) => releaseChecks(sha, { repository: REPOSITORY }),
     now: Date.now,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

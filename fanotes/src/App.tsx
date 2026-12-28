@@ -12044,6 +12044,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 type="button"
                 className={drawingOpen ? 'is-active' : ''}
                 aria-pressed={drawingOpen}
+                data-pen-mode
                 aria-label="Stift"
                 title="Mit dem Stift schreiben (Strg+D)"
                 onClick={() => { if (!drawingOpen) toggleDrawing() }}
@@ -12471,6 +12472,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         title={`Handschrift · ${activeTab.title}`}
                         inline
                         inputActive={drawingOpen}
+                        paneActive={focusedPane === 'main'}
                         onClose={closeDrawing}
                         onSaveDrawing={pdfSide.board ? pdfSide.onSaveDrawing : saveDrawingAsset}
                         onInsertMarkdown={insertIntoNote}
