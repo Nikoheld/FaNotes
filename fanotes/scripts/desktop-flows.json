@@ -1,4 +1,5 @@
 [
+  {"name": "A closed pen layer gives back its memory at once, for notes opened in turn and an insertion undone and redone; the ink of a note opened again is all there", "run": "npm run check:closed-ink-canvases-electron", "seconds": 40},
   {"name": "A compass lesson: snapping, typed and dragged radius, circle by tap, arcs, bisectors, concentric circles, 50/100/300 % (mm accuracy, gesture counts)", "run": "npm run check:compass-practical-electron || { echo \"::warning::compass practical check failed once; retrying\"; npm run check:compass-practical-electron; }", "seconds": 150},
   {"name": "A D-Bus service that never answers (accessibility, keyring) does not delay the window or freeze the app", "run": "command -v dbus-run-session || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 dbus)\nnpm run check:hung-session-services", "seconds": 43},
   {"name": "A dial compass arc from the band snaps to 90 degrees at both ends (Alt free, mouse 45), a tap draws the circle, the centre moves and the handle resizes, pen ink inside and outside the circle stays ink", "run": "npm run check:compass-dial-electron", "seconds": 40},
