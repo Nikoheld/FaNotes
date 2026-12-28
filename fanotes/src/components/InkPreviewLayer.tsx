@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { paintInkArea } from '../lib/areaCapture/inkArea'
 import { registerAreaSource } from '../lib/areaCapture/sources'
+import { releaseClosedCanvases } from '../lib/canvasRelease'
 import { watchDevicePixelRatio } from '../lib/devicePixelRatio'
 import { createMarkerCoverage, drawInkStroke, type InkPaintStroke } from '../lib/inkStrokePaint'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, packedInkPoints } from '../lib/packedInk'
@@ -277,6 +278,7 @@ export function InkPreviewLayer({ load, smoothing, reloadKey, initial }: {
       unsubscribeZoom?.()
       stopDpr()
       canvas.removeEventListener('contextrestored', repaint)
+      releaseClosedCanvases([canvas])
     }
   }, [page, paperView, smoothing])
 

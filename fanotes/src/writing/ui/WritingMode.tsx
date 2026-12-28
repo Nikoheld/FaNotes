@@ -3,10 +3,13 @@ import {
   ArrowLeft, ChevronDown, ChevronRight, FilePlus2, LoaderCircle, MessageSquare, MoreHorizontal, Plus, Replace, Search, StickyNote, Trash2, X,
 } from 'lucide-react'
 import { colorSwatchName } from '../../lib/colorNames'
+import { flushSync } from 'react-dom'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import * as commands from '../editor/commands'
+import { flushStoryFields } from './StoryField'
 import { WritingController, type EditKind } from '../editor/controller'
-import { blockAt, blockLength, caret, clampPos, comparePos, isCollapsed, makeDoc, ordered, updateBinder, withScene, type Pos } from '../editor/doc'
+import { ViewFeed } from '../editor/viewFeed'
+import { blockAt, blockLength, caret, clampPos, comparePos, isCollapsed, makeDoc, ordered, updateBinder, withScene, type Doc, type Pos } from '../editor/doc'
 import { CanvasMeasurer, loadHyphenator, loadWritingFonts, type Hyphenator } from '../layout/measure'
 import { hyphenationLanguages, LayoutCache, layoutManuscript, type ManuscriptLayout } from '../layout/paginate'
 import { LANGUAGE_TYPOGRAPHY } from '../model/defaults'
@@ -113,6 +116,8 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
     try { return { ...defaultAutocorrectSettings(), ...JSON.parse(localStorage.getItem('fanotes.writing.autocorrect.v1') ?? '{}') } } catch { return defaultAutocorrectSettings() }
   })
   const [popover, setPopover] = useState<PopoverTarget | null>(null)
+  const popoverOpen = useRef(false)
+  popoverOpen.current = popover !== null
   const [popoverFocus, setPopoverFocus] = useState(0)
   const [lexiconReady, setLexiconReady] = useState(false)
   /** The spelling worker engine (Rust wasm off the main thread); null until it is ready. */
@@ -186,9 +191,24 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
     return () => { alive = false }
   }, [host, path, measurer])
 
-  const subscribe = useCallback((listener: () => void) => controller?.subscribe(listener) ?? (() => undefined), [controller])
-  const state = useSyncExternalStore(subscribe, () => controller?.state ?? null)
+  // `controller.state` is always the newest text; `state` and `doc` are what the window shows, which while typing is
+  // up to a frame older. Whatever changes the text on a key therefore reads the controller (see viewFeed.ts).
+  const feed = useMemo(() => (controller ? new ViewFeed(controller) : null), [controller])
+  const subscribe = useCallback((listener: () => void) => feed?.subscribe(listener) ?? (() => undefined), [feed])
+  const state = useSyncExternalStore(subscribe, () => feed?.snapshot() ?? null)
   const doc = state?.doc ?? null
+  // A click, or a key in another field, works on what the window shows: it is brought up to date first.
+  useEffect(() => {
+    if (!feed) return
+    const catchUp = (event: Event) => {
+      if (!feed.waiting) return
+      if (event.target === input.current && !(event instanceof KeyboardEvent && event.key === 'F7')) return
+      flushSync(() => feed.flush())
+    }
+    const kinds = ['keydown', 'beforeinput', 'pointerdown', 'mousedown', 'click', 'contextmenu', 'focusin', 'drop']
+    for (const kind of kinds) window.addEventListener(kind, catchUp, true)
+    return () => { for (const kind of kinds) window.removeEventListener(kind, catchUp, true) }
+  }, [feed])
   // Word counts, the binder and the inspector follow the document with a short delay while typing.
   const slowDoc = useBurstThrottled(doc)
 
@@ -211,15 +231,18 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
 
   // ── Layout ─────────────────────────────────────────────────────────────
   // The previous layout lets pagination restart at the changed page (see paginate.ts).
-  const previousLayout = useRef<ReturnType<typeof layoutManuscript> | null>(null)
-  const layout = useMemo(() => {
+  const laidOut = useRef<{ doc: Doc; hyphenators: typeof hyphenators; layout: ManuscriptLayout } | null>(null)
+  const layoutOf = useCallback((doc: Doc | null) => {
     if (!doc || !measurer || !fontsReady) return null
+    const last = laidOut.current
+    if (last && last.doc === doc && last.hyphenators === hyphenators) return last.layout
     const footnotes = new Map<string, { runs: import('../model/types').Run[] }>()
     for (const scene of doc.scenes.values()) for (const [id, note] of Object.entries(scene.footnotes ?? {})) footnotes.set(id, note)
-    const next = layoutManuscript(doc.manifest, doc.flow, cache, { measurer, hyphenators, footnoteRuns: (id) => footnotes.get(id)?.runs ?? null }, previousLayout.current)
-    previousLayout.current = next
+    const next = layoutManuscript(doc.manifest, doc.flow, cache, { measurer, hyphenators, footnoteRuns: (id) => footnotes.get(id)?.runs ?? null }, last?.layout ?? null)
+    laidOut.current = { doc, hyphenators, layout: next }
     return next
-  }, [doc, measurer, fontsReady, cache, hyphenators])
+  }, [measurer, fontsReady, cache, hyphenators])
+  const layout = useMemo(() => layoutOf(doc), [layoutOf, doc])
   useEffect(() => {
     if (!layout) return
     const target = window as unknown as { __fanotesWriting?: unknown }
@@ -237,6 +260,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   // ── Autosave and journal ───────────────────────────────────────────────
   const save = useCallback(async () => {
     if (!controller || !host) return true
+    flushStoryFields()
     setSaveState('saving')
     const dirty = controller.dirtyScenes().map((scene) => `${path}/scenes/${scene.id}.json`)
     const ok = await controller.save(storageAdapter(host, path))
@@ -292,7 +316,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   }, [controller, version, save, path])
   useEffect(() => {
     if (!controller) return
-    const flush = () => { if (controller.isDirty()) { writeJournal(path, controller.journal()); void save() } }
+    const flush = () => { flushStoryFields(); if (controller.isDirty()) { writeJournal(path, controller.journal()); void save() } }
     window.addEventListener('blur', flush)
     window.addEventListener('beforeunload', flush)
     document.addEventListener('visibilitychange', flush)
@@ -304,6 +328,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   }, [controller, path, save])
   const close = useCallback(async () => {
     if (controller) {
+      flushStoryFields()
       try { localStorage.setItem(`fanotes.writing.caret:${path}`, JSON.stringify(controller.state.selection.head)) } catch { /* ignore */ }
       await tools.flush(countBlocks(controller.state.doc.flow).words, controller.foreignWords)
       if (!(await save())) {
@@ -497,6 +522,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   }, [controller])
 
   const titles = () => {
+    const doc = controller?.state.doc
     const scenes = doc ? [...doc.scenes.keys()].length : 0
     const chapters = doc ? doc.manifest.binder.filter((node) => node.kind === 'chapter').length : 0
     return { scene: L(`Szene ${scenes + 1}`, `Scene ${scenes + 1}`), chapter: L(`Kapitel ${chapters + 1}`, `Chapter ${chapters + 1}`) }
@@ -504,8 +530,10 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
 
   const insertTyped = useCallback((text: string) => {
     if (!controller) return
-    setPopover(null)
-    if (!run(commands.insertText(controller.state, text), 'typing', text) || !autocorrect.enabled) return
+    // The text first: nothing the window does may come between a key and its letter.
+    const typed = run(commands.insertText(controller.state, text), 'typing', text)
+    if (popoverOpen.current) { popoverOpen.current = false; setPopover(null) }
+    if (!typed || !autocorrect.enabled) return
     const st = controller.state
     const head = st.selection.head
     const block = blockAt(st.doc, head.block)
@@ -595,7 +623,10 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   }, [assistant, assistSettings, lexiconReady, dictionaryWords, ignoredIssues, storyLanguage, listsVersion.n])
 
   const moveCaret = (motion: Motion, extend: boolean) => {
-    if (!controller || !layout || !measurer) return
+    if (!controller || !measurer) return
+    // The lines of the newest text, which the window may not show yet.
+    const layout = layoutOf(controller.state.doc)
+    if (!layout) return
     const current = controller.state.selection
     let head = current.head
     if (!extend && !isCollapsed(current) && (motion === 'left' || motion === 'right')) {
@@ -622,6 +653,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   const closeFind = () => { setFind((value) => ({ ...value, open: false })); refocus() }
 
   // ── Keyboard ───────────────────────────────────────────────────────────
+  const typing = <R,>(work: () => R) => (feed ? feed.typing(work) : work())
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (!controller) return
     if (event.nativeEvent.isComposing || composing.current) return
@@ -739,7 +771,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   useEffect(() => {
     const element = input.current
     if (!element) return
-    const handler = (event: Event) => onBeforeInput(event as InputEvent)
+    const handler = (event: Event) => typing(() => onBeforeInput(event as InputEvent))
     element.addEventListener('beforeinput', handler)
     return () => element.removeEventListener('beforeinput', handler)
   })
@@ -878,7 +910,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   }
 
   // ── Find & replace ─────────────────────────────────────────────────────
-  const matches = useMemo<Highlight[]>(() => {
+  const matchesIn = useCallback((doc: Doc | null): Highlight[] => {
     if (!doc || !find.open || !find.query) return NO_HIGHLIGHTS
     let pattern: RegExp
     try {
@@ -898,30 +930,35 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
       }
     }
     return out
-  }, [doc, find.open, find.query, find.regex, find.wholeWord, find.caseSensitive])
+  }, [find.open, find.query, find.regex, find.wholeWord, find.caseSensitive])
+  const matches = useMemo(() => matchesIn(doc), [matchesIn, doc])
   /** The current match is the one at or after the caret from the start, and wraps round behind the last one: what is highlighted is what "Ersetzen" changes. */
-  const currentMatch = useMemo(() => {
-    if (!matches.length || !state) return -1
-    const { from } = ordered(state.doc, state.selection)
-    return Math.max(0, matches.findIndex((match) => comparePos(state.doc, { block: match.block, offset: match.from }, from) >= 0))
-  }, [matches, state])
-  const highlights = useMemo(() => matches.map((match, index) => (index === currentMatch ? { ...match, current: true } : match)), [matches, currentMatch])
-  const matchSelected = () => {
-    const match = matches[currentMatch]
-    if (!match || !controller) return false
-    const { from, to } = ordered(controller.state.doc, controller.state.selection)
-    return from.block === match.block && to.block === match.block && from.offset === match.from && to.offset === match.to
+  const currentIn = (list: Highlight[], st: commands.EditorState | null) => {
+    if (!list.length || !st) return -1
+    const { from } = ordered(st.doc, st.selection)
+    return Math.max(0, list.findIndex((match) => comparePos(st.doc, { block: match.block, offset: match.from }, from) >= 0))
   }
+  const currentMatch = useMemo(() => currentIn(matches, state), [matches, state])
+  const highlights = useMemo(() => matches.map((match, index) => (index === currentMatch ? { ...match, current: true } : match)), [matches, currentMatch])
+  /** The matches of the newest text, which the window may not show yet: stepping and replacing work on these. */
+  const newestMatches = () => {
+    const st = controller?.state ?? null
+    const list = st && st.doc !== doc ? matchesIn(st.doc) : matches
+    return { list, current: currentIn(list, st) }
+  }
+  const selectMatch = (match: Highlight) => controller?.select({ anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } })
   /** Forwards: to the current match, and once it is selected to the next one. Backwards: to the one before. */
-  const stepMatch = (direction: 1 | -1) => goToMatch(direction > 0 && !matchSelected() ? currentMatch : currentMatch + direction)
-  const goToMatch = (index: number) => {
-    if (!controller || !matches.length) return
-    const match = matches[(index + matches.length) % matches.length]
-    controller.select({ anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } })
+  const stepMatch = (direction: 1 | -1) => {
+    const { list, current } = newestMatches()
+    if (!controller || !list.length) return
+    const { from, to } = ordered(controller.state.doc, controller.state.selection)
+    const match = list[current]
+    const selected = from.block === match.block && to.block === match.block && from.offset === match.from && to.offset === match.to
+    selectMatch(list[(direction > 0 && !selected ? current : current + direction + list.length) % list.length])
   }
   const replacementFor = (match: Highlight) => {
-    if (!find.regex || !doc) return find.replacement
-    const block = blockAt(doc, match.block)
+    if (!find.regex || !controller) return find.replacement
+    const block = blockAt(controller.state.doc, match.block)
     const text = block ? runsText(block.runs).slice(match.from, match.to) : ''
     try {
       return text.replace(new RegExp(find.query, `u${find.caseSensitive ? '' : 'i'}`), find.replacement)
@@ -930,20 +967,22 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     }
   }
   const replaceOne = () => {
-    if (!controller || currentMatch < 0) return
-    const match = matches[currentMatch]
+    const { list, current } = newestMatches()
+    if (!controller || current < 0) return
+    const match = list[current]
     // Nothing is changed unseen: a match on another page is shown first, the next click replaces it.
     const shown = scroller.current?.querySelector('.wm-highlight.is-current')?.getBoundingClientRect()
     const view = scroller.current?.getBoundingClientRect()
-    if (!shown || !view || shown.bottom <= view.top || shown.top >= view.bottom) { goToMatch(currentMatch); return }
+    if (controller.state !== state || !shown || !view || shown.bottom <= view.top || shown.top >= view.bottom) { selectMatch(match); return }
     const st = { ...controller.state, selection: { anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } } }
     run(commands.insertText(st, replacementFor(match)) ?? commands.deleteSelection(st), 'paste')
   }
   const replaceAll = async () => {
-    if (!controller || !matches.length) return
+    const { list } = newestMatches()
+    if (!controller || !list.length) return
     // A version of every touched scene first, so a wrong pattern is one restore away. No backup, no replacing.
     const before = controller.state.doc
-    const touched = new Set(matches.map((match) => blockAt(controller.state.doc, match.block)?.sceneId).filter((id): id is string => Boolean(id)))
+    const touched = new Set(list.map((match) => blockAt(controller.state.doc, match.block)?.sceneId).filter((id): id is string => Boolean(id)))
     const jobs: Array<() => Promise<unknown>> = []
     for (const sceneId of touched) {
       const scene = controller.state.doc.scenes.get(sceneId)
@@ -960,13 +999,13 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     }
     let st = controller.state
     // From the end, so earlier offsets stay valid.
-    for (const match of [...matches].reverse()) {
+    for (const match of [...list].reverse()) {
       const selected = { ...st, selection: { anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } } }
       const replacement = replacementFor(match)
       st = (replacement ? commands.insertText(selected, replacement) : commands.deleteSelection(selected)) ?? st
     }
     run(st, 'paste')
-    setNotice(L(`${matches.length} Stellen ersetzt.`, `Replaced ${matches.length} occurrences.`))
+    setNotice(L(`${list.length} Stellen ersetzt.`, `Replaced ${list.length} occurrences.`))
   }
 
   // ── Derived values for the chrome ──────────────────────────────────────
@@ -1003,12 +1042,14 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     return registerCloseSaver({
       path,
       save: async () => {
+        flushStoryFields()
         try { localStorage.setItem(`fanotes.writing.caret:${path}`, JSON.stringify(controller.state.selection.head)) } catch { /* ignore */ }
         if (controller.isDirty()) writeJournal(path, controller.journal())
         const [entries, scenes] = await Promise.all([flushTools(countBlocks(controller.state.doc.flow).words, controller.foreignWords), save()])
         return entries && scenes
       },
       stories: () => {
+        flushStoryFields()
         const { scenes, manifest } = controller.unsavedFiles()
         return [
           ...scenes.map((scene) => ({ path: `${path}/scenes/${scene.id}.json`, content: `${JSON.stringify(scene)}\n` })),
@@ -1420,14 +1461,14 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
             autoCorrect="off"
             spellCheck={false}
             lang={language}
-            onKeyDown={onKeyDown}
-            onCompositionStart={onCompositionStart}
-            onCompositionUpdate={onCompositionUpdate}
-            onCompositionEnd={onCompositionEnd}
+            onKeyDown={(event) => typing(() => onKeyDown(event))}
+            onCompositionStart={() => typing(onCompositionStart)}
+            onCompositionUpdate={(event) => typing(() => onCompositionUpdate(event))}
+            onCompositionEnd={(event) => typing(() => onCompositionEnd(event))}
             onInput={(event) => { if (!composing.current) event.currentTarget.value = '' }}
             onCopy={(event) => onCopy(event)}
-            onCut={(event) => onCopy(event, true)}
-            onPaste={onPaste}
+            onCut={(event) => typing(() => onCopy(event, true))}
+            onPaste={(event) => typing(() => onPaste(event))}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             data-i18n-ignore
