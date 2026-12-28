@@ -83,7 +83,7 @@ const NOTE_TEXT_FIELD_PARTS = [
  * Same text and style: whatever differs between the two copies (if anything) is only the place. A box changed only
  * that way (a section edit moved it) never keeps a box alive that the other side deleted.
  */
-const sameNoteTextFieldWords = (left, right) => NOTE_TEXT_FIELD_PARTS.every((part, index) => index === 0 || part.same(left, right))
+export const sameNoteTextFieldWords = (left, right) => NOTE_TEXT_FIELD_PARTS.every((part, index) => index === 0 || part.same(left, right))
 
 /** The most characters a box holds; the readers (`famd.cjs`, `src/lib/noteTextField.ts`) cut a longer text. */
 const NOTE_TEXT_FIELD_MAX_CHARS = 8000

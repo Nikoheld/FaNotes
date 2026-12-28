@@ -405,6 +405,7 @@ const hangingSection = (name, note, target, companion, { variants = [], undo = f
     command(profile, 'close')
     // 12 s until the question; an open archive gets 15 s more to be packed.
     ok(`${name}: after a while FaNotes asks, and it can be left`, await gone(first.app, 40_000))
+    ok(`${name}: the save of the page really hung`, fs.existsSync(path.join(profile.configHome, 'ink-held.log')))
     ok(`${name}: the file is still the old one`, await strokesOf(companion) === saved, await strokesOf(companion))
     const held = temporaries()[0]
     const page = held && JSON.parse(fs.readFileSync(held, 'utf8'))
@@ -487,6 +488,7 @@ section('hanging-text', () => withProfile('hanging-text', { 'Notiz.md': ORIGINAL
     profile.answerDialogs({ message: [1] })
     command(profile, 'close')
     ok('hanging-text: after a while FaNotes asks, and it can be left', await gone(first.app, 40_000))
+    ok('hanging-text: the write of its handwriting really hung', fs.existsSync(path.join(profile.configHome, 'ink-held.log')))
     ok('hanging-text: the words and the stroke are in the note', read(profile, 'Notiz.md').includes(ADDED) && strokes() === 1, strokes())
     fs.rmSync(order)
     profile.answerDialogs({})

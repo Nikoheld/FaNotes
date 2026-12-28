@@ -4273,6 +4273,8 @@ private fun PageSurface(
             page.onStyle = { model.style.value = it }
             page.onToolMemory = { model.updateDesk("tool-memory", it) }
             page.toolMemoryRaw = model.effectiveDesk()["tool-memory"]
+            page.onBrushWidths = { model.updateDesk("brush-widths", it) }
+            page.brushWidthsRaw = model.effectiveDesk()["brush-widths"]
             page.toolbarPosition = ch.fasrv.fanotes.desk.toolbarPosition(toolbarPositionRaw)
             page.toolbarFloatRaw = toolbarFloatRaw
             page.chromeHidden = focusOn
