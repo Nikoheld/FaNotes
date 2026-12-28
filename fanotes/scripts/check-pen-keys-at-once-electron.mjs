@@ -1,6 +1,8 @@
 // The pen's letter keys work as soon as the pen is in hand (the button "Stift", Ctrl+D), without a stroke first, in the
 // note and in the second pane of a split view. What is typed before that stays text, and a text box and a dialog
 // keep the focus: letters typed there never change the tool.
+// With the pen in the second pane there are two boards, one in each pane, as long as it is there: a press on the first pane
+// then writes at once. Never two in one pane, and a stroke goes into the note under it, once, and into no other.
 // Real Electron under Xvfb, temp profile. Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
 //   PEN_KEYS_PARTS=note,box,dialog,split for some of them   QOL_SHOTS=<dir> saves screenshots.
 import { spawnSync } from 'node:child_process'
@@ -16,7 +18,7 @@ if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run v
 if (!fs.existsSync(electronBinary)) skip('no electron')
 try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { skip('no playwright-core; set PLAYWRIGHT_CORE') }
 
-const { serializeFamd, emptyFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
+const { serializeFamd, parseFamd, emptyFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
 const { ok, failed } = createReporter()
 const at = '2026-11-01T00:00:00.000Z'
 const profile = createProfile('pen-keys-electron-')
@@ -40,8 +42,14 @@ try {
   const tool = async (pane = 0) => { const tools = await page.evaluate(() => [...document.querySelectorAll('.lw-draw-toolbar button[data-ink-tool]')].filter((node) => node.classList.contains('is-active') && node.checkVisibility() && node.getBoundingClientRect().width > 0).map((node) => node.dataset.inkTool)); return tools.length > pane ? tools[pane] : tools.at(-1) ?? '' }
   const focus = () => page.evaluate(() => { const node = document.activeElement; return `${node.tagName}.${String(node.className).slice(0, 60)}` })
   const text = (pane = 0) => page.evaluate((index) => [...document.querySelectorAll('.cm-content')][index]?.innerText ?? '', pane)
-  // In a split view both boards are active; which pane has the pen is checked by its keyboard below.
-  const penIsOn = () => page.locator('.lw-drawing-board.is-input-active').first().waitFor({ timeout: 20_000 })
+  /** How many boards take the pen, for each pane. */
+  const boards = () => page.evaluate(() => [...document.querySelectorAll('.unified-paper')].map((sheet) => sheet.querySelectorAll('.lw-drawing-board.is-input-active').length))
+  /** The pen is in hand in this pane: exactly one board takes it there, and no pane has two. */
+  const penIsOn = async (pane = 0) => {
+    let now = []
+    await until(async () => { now = await boards(); return now[pane] > 0 }, `the pen in pane ${pane + 1}`, 20_000, 20)
+    if (now.some((count) => count > 1) || await page.locator('.lw-drawing-board.is-input-active').count() > now.length) throw new Error(`boards that take the pen in each pane: ${now.join('/')}`)
+  }
   const penOff = async () => { if (await page.locator('.lw-drawing-board.is-input-active').count()) await page.locator('button[aria-label="Tastatur"]').first().click(); await sleep(600) }
   const ready = async (name) => { await openFile(page, name); await page.locator('button[aria-label="Stift"]').first().waitFor({ timeout: 60_000 }); await sleep(1500) }
   /** E, L and P right after the pen came into hand. */
@@ -143,7 +151,7 @@ try {
       await page.keyboard.press('Control+End')
       await page.keyboard.type('elle', { delay: 15 })
       await page.keyboard.press('Control+d')
-      await penIsOn(); await sleep(1000)
+      await penIsOn(pane); await sleep(1000)
       const before = await panes()
       ok(`split view, pane ${pane + 1}: the text typed before Ctrl+D is whole`, before[pane].includes('elle') && await tool() === 'write', JSON.stringify(before.map((entry) => entry.slice(-12))))
       await shot(`split-${pane}`)
@@ -158,6 +166,43 @@ try {
       await keysWork(`split view, from pane ${pane + 1} on to pane ${2 - pane}`, 1 - pane)
       ok(`split view, from pane ${pane + 1} on to pane ${2 - pane}: the pen is there`, await penPane() === 1 - pane, `pane ${await penPane() + 1}`)
       ok(`split view, on to pane ${2 - pane}: neither text got the letters`, (await panes()).join('|') === before.join('|'), `${before.join('|')} -> ${(await panes()).join('|')}`)
+      ok(`split view, on to pane ${2 - pane}: no pane has two boards`, (await boards()).every((count) => count <= 1), (await boards()).join('/'))
+      await penOff()
+    }
+
+    // ── A stroke while both panes have a board ──
+    const strokes = () => ['Neben', 'Blatt'].map((name) => { const file = path.join(profile.vault, `${name}.famd`); return fs.existsSync(file) ? parseFamd(fs.readFileSync(file, 'utf8')).payload?.ink?.strokes.length ?? 0 : 0 })
+    let row = 0
+    const draw = async (pane) => {
+      const box = await page.locator('.unified-note-view').nth(pane).boundingBox()
+      const [x, y] = [box.x + box.width / 2 - 60, box.y + box.height * 0.4 + (row += 1) * 22]
+      await page.mouse.move(x, y); await page.mouse.down()
+      for (let k = 1; k <= 8; k += 1) await page.mouse.move(x + k * 9, y + k)
+      await page.mouse.up()
+    }
+    /** One stroke more in the note of `pane`, none in the other, also after every late save. */
+    const lands = async (label, pane, had, seen) => {
+      const want = had.map((count, index) => count + Number(index === pane)).join('/')
+      await until(() => strokes().join('/') === want, 'the stroke in the file', 15_000).catch(() => {})
+      await sleep(2500)
+      ok(label, strokes().join('/') === want, `boards ${seen.join('/')}; strokes ${had.join('/')} -> ${strokes().join('/')}, want ${want}`)
+    }
+    await sleep(2500)
+    for (const pane of [1, 0]) {
+      await page.locator('.cm-content').nth(pane).click()
+      await page.keyboard.press('Control+d')
+      await penIsOn(pane)
+      const [had, seen] = [strokes(), await boards()]
+      await draw(pane)
+      await lands(`split view: a stroke in pane ${pane + 1} as soon as its board is there is in its note, once, and in no other`, pane, had, seen)
+      if (pane === 1) {
+        // The eraser is taken in pane 2 only: the press on pane 1 writes, though the board of pane 2 is still there.
+        await page.keyboard.press('e'); await sleep(250)
+        const [before, both, taken] = [strokes(), await boards(), await tool()]
+        await draw(0)
+        await lands('split view: the eraser taken in pane 2 is not that of pane 1, where a stroke is written at once', 0, before, both)
+        ok('split view: both panes had their board then', both.join('/') === '1/1' && taken === 'eraser', `${both.join('/')}, ${taken}`)
+      }
       await penOff()
     }
   }

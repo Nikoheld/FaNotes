@@ -1001,6 +1001,9 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         showWholeWidthAgain()
     }
 
+    /** The page is about to change under a finger that rubs: nobody knows yet whether it is a palm, so what it took comes back. */
+    fun takeBackRubbing() { if (erasing && penPointer < 0) cancelInk() }
+
     private fun scheduleSettle() {
         removeCallbacks(settleCache)
         postDelayed(settleCache, 80)
