@@ -28,6 +28,10 @@
 //   side-turn     the pages are turned before the retry: the strokes are where they were drawn
 //   side-shut     the app is closed while they wait: it asks, and the next start brings both back
 //   side-open     the same with the note still open
+// The file of those side pages is there and cannot be read. It is never written over, the app says so, and what is drawn beside the PDF is kept:
+//   side-cut      cut off: the note can be left and come back to; the app asks at closing, and the next start puts the strokes into a copy
+//   side-broken   zeros, empty, a broken header, a newer version: once the file is whole again, the new stroke joins it
+//   side-blank    (a guard) a file without pages, and no file: written as before, without a message
 // CASE=pane-quit,text-main runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -510,6 +514,74 @@ await run('side-open', async (at) => {
   await drawBoth(at)
   await sleep(1200)
   await at.asksAndBringsBack('Leer', 1, 1)
+}, { pdf: true })
+
+const sideFile = (strokes) => serializeFamd('', { updatedAt: AT, ink: { schemaVersion: 1, kind: 'fanotes-pdf-side-pages', pdf: 'Leer.pdf', updatedAt: AT, ink: strokes.length ? [{ page: 1, width: 595, height: 842, ink: { schemaVersion: 1, paperStyle: 'blank', sourceWidth: 820, sourceHeight: 1160, strokes } }] : [] }, worksheets: [] }, 'v1')
+const OLD = { id: 'frueher', color: '#111111', brush: 'pen', opacity: 1, baseWidth: 3, points: Array.from({ length: 12 }, (_, at) => ({ x: 0.2 + at * 0.02, y: 0.8, pressure: 0.5, t: at * 8 })) }
+const GOOD = sideFile([OLD])
+const NOT_READABLE = /Seiten neben .* (ist beschädigt|brauchen eine neuere)/u
+/** Puts `text` in the place of the side pages while another note is open, and opens the PDF again. */
+const withSideFile = async (at, text, first) => {
+  const file = at.inVault('.fanotes/pdf-side/Leer.pdf.famd')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  if (!first) await at.open('Mathe')
+  if (text === null) fs.rmSync(file, { force: true })
+  else fs.writeFileSync(file, text)
+  await at.page().evaluate(() => { window.__said = [] })
+  if (first) await openBeside(at)
+  else { await at.open('Leer'); await penReady(at.page()) }
+  return file
+}
+/** One stroke on the PDF and one beside it; the one on the PDF is saved. */
+const bothDrawn = async (at, row = 0) => {
+  const before = at.onPdf().length
+  await drawBoth(at, row)
+  await until(() => at.onPdf().length === before + 1, 'the stroke on the PDF is saved', 15_000)
+  await sleep(1500)
+}
+await run('side-cut', async (at) => {
+  const cut = GOOD.slice(0, Math.round(GOOD.length * 0.6))
+  const file = await withSideFile(at, cut, true)
+  ok('side-cut: the app says that the file is damaged', await at.says(/ist beschädigt/u), JSON.stringify(await at.said()))
+  await bothDrawn(at)
+  ok('side-cut: nothing is written over it', fs.readFileSync(file, 'utf8') === cut)
+  ok('side-cut: and says that the new stroke is kept', await at.says(/FaNotes behält es/u), JSON.stringify(await at.said()))
+  await at.open('Mathe')
+  await at.open('Leer')
+  await penReady(at.page())
+  await bothDrawn(at, 2)
+  ok('side-cut: nothing is written over it after the note was left and opened again', fs.readFileSync(file, 'utf8') === cut)
+  await at.asksAndBringsBack('Leer', 2)
+  const copies = () => fs.readdirSync(path.dirname(file)).filter((name) => name.startsWith('Leer (')).map((name) => at.strokesBeside(name.slice(0, -5)).length)
+  await until(() => copies().includes(2), 'the copy has both strokes', 10_000).catch(() => undefined)
+  ok('side-cut: both strokes beside the PDF are in one copy of the note', copies().join() === '2', `strokes beside the copies: ${copies().join()}`)
+  ok('side-cut: and the damaged file is as it was', fs.readFileSync(file, 'utf8') === cut)
+}, { pdf: true })
+await run('side-broken', async (at) => {
+  let first = true
+  for (const [what, text, words] of [
+    ['zeros', '\0'.repeat(GOOD.length), /ist beschädigt/u],
+    ['empty', '', /ist beschädigt/u],
+    ['a broken header', GOOD.replace('chars=', 'chrs='), /ist beschädigt/u],
+    ['a newer version', GOOD.replace('"schemaVersion":1,"kind"', '"schemaVersion":2,"kind"'), /neuere FaNotes-Version/u],
+  ]) {
+    const file = await withSideFile(at, text, first)
+    first = false
+    ok(`side-broken, ${what}: the app says so`, await at.says(words), JSON.stringify(await at.said()))
+    await bothDrawn(at)
+    ok(`side-broken, ${what}: nothing is written over it`, fs.readFileSync(file, 'utf8') === text)
+    fs.writeFileSync(file, GOOD)
+    await until(() => at.strokesBeside().length === 2, 'the new stroke joins the old one', 40_000).catch(() => undefined)
+    ok(`side-broken, ${what}: whole again, the file has its old stroke and the new one`, at.strokesBeside().length === 2 && at.strokesBeside().some((stroke) => stroke.id === OLD.id), `${at.strokesBeside().length} of 2`)
+  }
+}, { pdf: true })
+await run('side-blank', async (at) => {
+  for (const [what, text] of [['a file without pages', sideFile([])], ['no file', null]]) {
+    await withSideFile(at, text, text !== null)
+    await drawBoth(at)
+    ok(`side-blank, ${what}: the stroke beside the PDF is saved`, await until(() => at.strokesBeside().length === 1, 'saved', 15_000).then(() => true, () => false), `${at.strokesBeside().length} of 1`)
+    ok(`side-blank, ${what}: without a message`, !(await at.said()).some((line) => NOT_READABLE.test(line) || /nicht gespeichert|behält es/u.test(line)), JSON.stringify(await at.said()))
+  }
 }, { pdf: true })
 
 const versionKept = (note) => async (at) => {

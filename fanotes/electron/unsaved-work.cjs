@@ -17,7 +17,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const { composeSidePages, readSidePages } = require('./side-pages-save.cjs')
+const { assertReplaceable, composeSidePages, readSidePages } = require('./side-pages-save.cjs')
 
 const BATCH_VERSION = 1
 const BATCH_FILE = 'batch.json'
@@ -248,13 +248,14 @@ async function openParts(note, io) {
       const adds = addsSidePages(disk, note.sidePages.data)
       if (adds) parts.sidePages = { inPlace: adds !== 'copy' }
     }
-    else if (disk !== source) parts.sidePages = { inPlace: note.sidePages.base !== undefined ? (disk === null ? note.sidePages.base === null : digest(disk) === note.sidePages.base) : disk === null }
+    else if (disk !== source) parts.sidePages = { inPlace: isReplaceable(disk) && (note.sidePages.base !== undefined ? (disk === null ? note.sidePages.base === null : digest(disk) === note.sidePages.base) : disk === null) }
   }
   // Text boxes merge one by one and the newer edit of a box wins, so they never replace anything newer.
   if (note.textFields) parts.textFields = { inPlace: true }
   return parts
 }
 
+const isReplaceable = (disk) => { try { assertReplaceable(disk); return true } catch { return false } }
 /** Whether the file lacks something of these pages. `copy`: it is damaged and stays as it is. */
 const addsSidePages = (disk, { source, known }) => {
   if (disk === null) return Boolean(readSidePages(source)?.ink.ink.length)
