@@ -353,6 +353,7 @@ import { ownPathForNewNote } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
 import { createListWriter, type ListWriter } from './lib/listWrites'
 import { forgetTabSnapshot, hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, tabSnapshotShown, startTabSnapshots } from './lib/tabSnapshot'
+import { INK_CLIP_TYPE } from './lib/inkClipboard'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
@@ -11589,6 +11590,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     const onPaste = (event: ClipboardEvent) => {
       if (isModalOpen() || isPlainTextField(event.target)) return
+      // Copied handwriting: the pen's page takes it.
+      if (event.clipboardData?.types.includes(INK_CLIP_TYPE)) return
       if (takeHtmlFiles(event.clipboardData, event)) return
       // A copied PDF file: its pages go into the open note.
       if (takePdf(event.clipboardData, event)) return

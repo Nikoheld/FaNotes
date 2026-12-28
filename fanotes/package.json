@@ -213,6 +213,7 @@
     "check:select-lasso": "node scripts/check-select-lasso.mjs",
     "check:lasso-electron": "node scripts/check-lasso-electron.mjs",
     "check:lasso-turn-logic": "node scripts/check-lasso-turn-logic.mjs",
+    "check:ink-copy-electron": "node scripts/check-ink-copy-electron.mjs",
     "check:lasso-colours-electron": "node scripts/check-lasso-colours-electron.mjs",
     "check:lasso-two-devices-electron": "node scripts/check-lasso-two-devices-electron.mjs",
     "check:lasso-chrome-electron": "node scripts/check-lasso-chrome-electron.mjs",

@@ -853,6 +853,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
     private var toolMemory = ch.fasrv.fanotes.ink.InkToolMemory()
     private var toolMemoryLoaded: String? = null
     private var toolMemoryRestored = false
+    private var brushWidths: BrushWidths = emptyMap()
+    private var brushWidthsLoaded = ""
     private var latestStyle = StrokeStyle()
     private var toolsStale = false
     private val penButtons = HashMap<String, View>()
@@ -864,6 +866,11 @@ class NotePageView(context: Context) : FrameLayout(context) {
         // The setting comes back through the activity; the echo must not reset newer local state.
         toolMemoryLoaded = encoded
         onToolMemory(encoded)
+        val widths = encodeBrushWidths(brushWidths)
+        if (widths != brushWidthsLoaded) {
+            brushWidthsLoaded = widths
+            onBrushWidths(widths)
+        }
     }
     /** Every style change made by the pen toolbar, its cards and the quick menu. */
     var onStyle: (StrokeStyle) -> Unit = {}
@@ -875,6 +882,15 @@ class NotePageView(context: Context) : FrameLayout(context) {
             if (value == toolMemoryLoaded) return
             toolMemoryLoaded = value
             toolMemory = ch.fasrv.fanotes.ink.decodeToolMemory(value)
+        }
+    /** Desk setting `brush-widths`, saved together with the tool memory. */
+    var onBrushWidths: (String) -> Unit = {}
+    var brushWidthsRaw: String?
+        get() = brushWidthsLoaded
+        set(value) {
+            if (value.orEmpty() == brushWidthsLoaded) return
+            brushWidthsLoaded = value.orEmpty()
+            brushWidths = decodeBrushWidths(value)
         }
     /** Desk setting `toolbar-position`: top bar or side rail (desktop "Werkzeugleiste"). */
     var toolbarPosition: ch.fasrv.fanotes.desk.ToolbarPosition
@@ -906,7 +922,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         override fun changeStyle(next: StrokeStyle) = changePenStyle(next)
         override fun chooseBrush(id: String) {
             ink.placingSymbol = null
-            changePenStyle(ch.fasrv.fanotes.ink.styleWithBrush(latestStyle, id))
+            changePenStyle(latestStyle.withBrush(id, brushWidths))
         }
         override fun pickCustomColor(hex: String) = pickPenColor(hex, custom = true)
         override fun armSymbol(id: String?) {
@@ -2476,6 +2492,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
     }
 
     private fun changePenStyle(next: StrokeStyle, remember: Boolean = true) {
+        if (remember && toolMemory.drawingMode) brushWidths = brushWidths + (latestStyle.brush to latestStyle.baseWidth) + (next.brush to next.baseWidth)
         latestStyle = next
         if (remember) {
             toolMemory = toolMemory.remember(next)
@@ -2532,7 +2549,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         ink.placingSymbol = null
         if (penCard.cardId == "figures" || penCard.cardId == "studio") penCard.hide()
         switchInkMode(ch.fasrv.fanotes.ink.INK_MODE_DRAWING)
-        if (latestStyle.brush != "marker") changePenStyle(ch.fasrv.fanotes.ink.styleWithBrush(latestStyle, "marker"))
+        if (latestStyle.brush != "marker") changePenStyle(latestStyle.withBrush("marker", brushWidths))
         onTool(InkTool.PEN)
         refreshTools()
     }
@@ -2571,7 +2588,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         disarmStamps()
         closeCard()
         switchInkMode(ch.fasrv.fanotes.ink.INK_MODE_DRAWING)
-        changePenStyle(ch.fasrv.fanotes.ink.styleWithBrush(latestStyle, "highlighter"))
+        changePenStyle(latestStyle.withBrush("highlighter", brushWidths))
         onTool(InkTool.PEN)
         refreshTools()
     }
