@@ -21,6 +21,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, root, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
+import { takePauses, watchPauses } from './lib/window-pauses.mjs'
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !has('openssl') ? 'no openssl' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -285,11 +286,8 @@ const run = async (kind) => {
         const other = follow(file)
         const mark = front.uploads.length
         const drawn = []
-        await page.evaluate(() => {
-          window.__tasks = []
-          window.__taskObserver ??= new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__tasks.push(Math.round(entry.duration)) })
-          window.__taskObserver.observe({ type: 'longtask' })
-        })
+        await watchPauses(page)
+        await takePauses(page)
         const started = Date.now()
         // Words of six quick strokes with a second between them: the pen never rests for long.
         while (Date.now() - started < WRITE_SECONDS * 1000) {
@@ -300,7 +298,7 @@ const run = async (kind) => {
         }
         const ended = Date.now()
         // Saving a big note takes tasks of its own; a sync must not add to them (check-sync-ink-stalls has the limit).
-        const tasks = await page.evaluate(() => { window.__taskObserver.disconnect(); return window.__tasks })
+        const tasks = await takePauses(page)
         const during = sent(mark)
         await until(() => other.count() >= expected, 'the last word arrives', 150_000).catch(() => {})
         const last = Math.round((Date.now() - ended) / 100) / 10

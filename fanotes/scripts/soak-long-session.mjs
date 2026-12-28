@@ -25,6 +25,7 @@ import { buildVault } from './lib-latency-vault.mjs'
 import { famdV1, inkDrawing, markdownNote, pdf, prng } from './bench-desktop/lib/fixture-formats.mjs'
 import { connect, createProfile, dismissNotices, electronBinary, launch, root, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
 import { INSTRUMENT, MAIN_IPC_COUNTER, MAIN_PROBE, diskSizes, processTable, readRenderer } from './lib/soak-probe.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const env = (name, fallback) => Number(process.env[`FANOTES_SOAK_${name}`] ?? fallback)
 const QUICK = process.env.FANOTES_SOAK_QUICK === '1'
@@ -391,7 +392,8 @@ try {
     await sleep(2500)
     await penOn()
     const box = await canvasBox()
-    await page.evaluate(() => { window.__tasks = []; new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' }) })
+    await page.evaluate(pauseMeter)
+    await page.evaluate(() => { window.__tasks = []; window.__onPause((entry) => { window.__tasks.push(Math.round(entry.duration)) }) })
     for (let stroke = 0; stroke < 85; stroke += 1) await penStroke(box.x + 40 + (stroke % 4) * 150, box.y + 30 + Math.floor(stroke / 4) * 14, 110, stroke)
     await until(() => fs.statSync(file).size !== before, 'the page was saved', 60_000, 500)
     await sleep(8000)
