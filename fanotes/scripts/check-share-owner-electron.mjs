@@ -1,0 +1,74 @@
+// A PDF and a note with one name, in the real app: which of them the handwriting file of that name goes along with when it is
+// shared (docs/FANOTE_FORMAT.md 11.6), asked over the app's own interface. All cases of the rule are in
+// check-share-wrong-note.mjs; here is the part of the main process: names, folders, a file nobody can read, nothing written.
+// Real Electron under Xvfb, temp profile, made-up files. Needs `vite build` (dist/), xvfb-run, playwright-core.
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { connect, createProfile, createReporter, electronBinary, launch, quit, root, stop } from './lib/desktop-flow.mjs'
+
+const skip = (why) => { console.log(`share-owner-electron: skipped (${why})`); process.exit(77) }
+if (process.env.FANOTES_SKIP_BROWSER === '1') skip('FANOTES_SKIP_BROWSER=1')
+if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
+if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
+if (!fs.existsSync(electronBinary)) skip('no electron')
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { skip('no playwright-core; set PLAYWRIGHT_CORE') }
+
+const { serializeFamd, emptyFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
+const { payload } = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'fixtures', 'famd-owner-cases.json'), 'utf8'))
+const { ok, failed } = createReporter()
+const profile = createProfile('share-owner-', { experimentalFanoteFormat: false })
+const inVault = (name) => path.join(profile.vault, name)
+const textOf = (name) => `# ${name}\n\nEin eigener Text.\n`
+/** 'pdf': drawn on the PDF; 'note': repeats the text of the note; 'unclear': says nothing. */
+const make = (name, whose, pdf = true) => {
+  fs.mkdirSync(path.dirname(inVault(name)), { recursive: true })
+  fs.writeFileSync(inVault(`${name}.md`), textOf(name))
+  if (pdf) fs.writeFileSync(inVault(`${name}.pdf`), '%PDF-1.4 made up')
+  const ink = { ...payload.ink, strokes: [payload.stroke], ...(whose === 'pdf' ? { pdfLayout: payload.pdfLayout } : {}) }
+  fs.writeFileSync(inVault(`${name}.famd`), serializeFamd(whose === 'note' ? textOf(name) : '', { ...emptyFamdPayload(), ink, ...(whose === 'pdf' ? { pdfFrame: 2 } : {}) }))
+}
+make('Papier', 'pdf')
+make('Fach/Papier', 'pdf')
+make('Heft', 'note')
+make('Offen', 'unclear')
+make('Allein', 'note', false)
+make('Zu', 'pdf')
+fs.chmodSync(inVault('Zu.famd'), 0o000)
+const readable = () => fs.readdirSync(profile.vault, { recursive: true }).filter((name) => /\.(?:md|pdf|famd)$/u.test(name) && name !== 'Zu.famd').sort()
+const bytes = () => JSON.stringify(readable().map((name) => [name, fs.readFileSync(inVault(name), 'base64')]))
+const before = bytes()
+
+const app = launch(profile)
+let browser = null
+try {
+  const connected = await connect(app)
+  browser = connected.browser
+  const ask = (name) => connected.page.evaluate(async (file) => { try { return await window.fanotes.famdOwner(file) } catch (error) { return { error: String(error?.message ?? error) } } }, name)
+  const is = async (name, outcome, withFamd) => {
+    const info = await ask(name)
+    ok(`${name}: ${withFamd ? 'its handwriting goes along' : 'the handwriting of the other file stays'}`, info?.outcome === outcome && info.withFamd === withFamd, JSON.stringify(info))
+  }
+  for (const name of ['Papier', 'Fach/Papier']) { await is(`${name}.md`, 'pdf', false); await is(`${name}.pdf`, 'pdf', true) }
+  await is('Heft.md', 'note', true)
+  await is('Heft.pdf', 'note', false)
+  const open = await ask('Offen.md')
+  ok('Offen.md: nobody can say, so it is not somebody else\'s', open?.outcome === 'unclear', JSON.stringify(open))
+  ok('Allein.md: no question', await ask('Allein.md') === null)
+  ok('Fehlt.md: no question about a file that is not there', !(await ask('Fehlt.md'))?.withFamd)
+  if (process.getuid?.() !== 0) {
+    const closed = await ask('Zu.md')
+    ok('Zu.md: a file nobody can read is no answer', Boolean(closed?.error) || closed?.outcome === 'unreadable', JSON.stringify(closed))
+  }
+  ok('asking changes no file', bytes() === before, readable().join())
+  await quit(app, connected.page)
+} catch (error) {
+  ok('the check ran to its end', false, String(error?.stack ?? error))
+} finally {
+  await stop(app, browser)
+  fs.chmodSync(inVault('Zu.famd'), 0o600)
+  profile.dispose()
+}
+console.log(failed() ? `share-owner-electron: ${failed()} failed` : 'share-owner-electron: ok')
+process.exit(failed() ? 1 : 0)
