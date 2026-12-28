@@ -115,6 +115,17 @@ class LargeNoteTabletTest {
         assertTrue(editor().isSuggestionsEnabled)
     }
 
+    /** One block for the whole text means that every frame draws all its lines. */
+    @Test
+    fun aLargeNoteOpenedAfterAnotherIsDrawnInSmallBlocks() {
+        start()
+        open("Gross.md")
+        val layout = editor().layout
+        val blocks = Class.forName("android.text.DynamicLayout").getDeclaredMethod("getNumberOfBlocks").apply { isAccessible = true }.invoke(layout) as Int
+        assertTrue("$blocks blocks for ${layout.lineCount} lines", blocks > 50)
+        assertEquals("the caret as before: at the end", editor().length(), editor().selectionEnd)
+    }
+
     @Test
     fun theFoldMarksEndWithTheLastHeading() {
         start()

@@ -2023,12 +2023,13 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 // A change made by the app (replace all, AI, a reload) is one undo step, not the end of the history (A-8).
                 editor.rememberChange(shown, visible, editor.selectionEnd.coerceAtLeast(0), selection.second)
             }
+            val another = path != boundPath
             boundPath = path
             boundFolds = folded
             writing = true
             batchingPreview = true
             try {
-                replaceEditorText(shown, visible)
+                replaceEditorText(shown, visible, another)
                 editor.setSelection(selection.first, selection.second)
             } finally {
                 batchingPreview = false
@@ -2058,11 +2059,14 @@ class NotePageView(context: Context) : FrameLayout(context) {
     /**
      * Applies an external note the way the desktop editor does: only the span
      * that differs is replaced, then the selection is mapped through it.
+     *
+     * A large text of [another] note is set as a whole. Android draws a text in blocks of a few lines; what replaces another text
+     * in one go becomes one single block, and every frame would draw all lines of the note.
      */
-    private fun replaceEditorText(current: String, next: String) {
+    private fun replaceEditorText(current: String, next: String, another: Boolean = false) {
         val editable = editor.text
         val change = ch.fasrv.fanotes.desk.minimalReplacement(current, next)
-        if (editable == null || change.from == 0 && change.to == current.length) {
+        if (editable == null || change.from == 0 && change.to == current.length || another && ch.fasrv.fanotes.desk.isLargeNote(change.insert.length)) {
             editor.setText(next)
             return
         }
