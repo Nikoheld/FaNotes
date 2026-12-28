@@ -335,6 +335,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
 
     private fun boxesChanged() {
         if (boxes == null) return
+        session?.dropSetAsideRedo()
         showBoxes()
         showHistory()
         changed()
@@ -701,7 +702,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     /** The undo and redo buttons. */
     private fun showHistory() {
         canUndo = session?.canUndo == true
-        canRedo = session?.canRedo == true
+        // While a hand rubs, the redo is set aside; a tap on it takes the rubbing back first (see [settle]), so it goes through.
+        canRedo = session?.let { it.canRedo || (it.redoSetAside && sheet?.handRubs == true) } == true
     }
 
     /** Menu entry "Insert subsection here": arms placing for a subsection. */
