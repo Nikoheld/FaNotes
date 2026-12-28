@@ -71,7 +71,7 @@ import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
 import { canPopOut } from '../lib/notePopout'
 import { holdTypingForNewNote, noNewNote, takeNewNoteTyping, typingNotTaken, type HeldKey } from '../lib/editorHandoff'
-import { whenPointerLeavesSidebar } from '../lib/sidebarDrag'
+import { watchDrags, whenPointerLeavesSidebar, withoutSidebarDrag } from '../lib/sidebarDrag'
 import { windowTop } from '../lib/windowTop'
 
 type MaybePromise<T = void> = T | Promise<T>
@@ -644,13 +644,18 @@ export const FileTree = memo(function FileTree({
     return scroller ? keepRowsInPlace(scroller) : undefined
   }, [])
 
+  useEffect(watchDrags, [])
+
   // Reveal the active note only when it was opened from elsewhere (search, a link, the palette) and its row is
   // not visible. A tab switch or a click in the sidebar never opens, closes or scrolls anything: the person
   // already sees what they want, or deliberately looks at another part of the tree.
   useEffect(() => {
     if (!activePath) return undefined
     if (takeNoteOpenOrigin(activePath) !== 'other') return undefined
-    const frame = window.requestAnimationFrame(() => {
+    let forget = () => {}
+    // A row dragged at that moment (the note of the last time opens a little after the list is there) keeps every row
+    // where it is: a folder that opens above would put another one under the pointer.
+    const frame = window.requestAnimationFrame(() => { forget = withoutSidebarDrag(() => {
       const row = () => treeRef.current?.querySelector<HTMLElement>(`.file-tree__item.is-active > .file-tree__row`)
       const scroller = treeRef.current?.closest<HTMLElement>('.file-tree-wrap')
       const visible = (element: HTMLElement | null | undefined) => {
@@ -669,8 +674,8 @@ export const FileTree = memo(function FileTree({
         return next
       })
       window.requestAnimationFrame(() => revealTreeRow(row(), true))
-    })
-    return () => window.cancelAnimationFrame(frame)
+    }) })
+    return () => { window.cancelAnimationFrame(frame); forget() }
   }, [activePath])
 
   useEffect(() => {
