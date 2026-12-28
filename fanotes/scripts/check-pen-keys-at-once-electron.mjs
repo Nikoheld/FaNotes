@@ -36,7 +36,7 @@ try {
   const { page } = connected
   await dismissNotices(page)
   const shot = async (name) => { if (process.env.QOL_SHOTS) await page.screenshot({ path: path.join(process.env.QOL_SHOTS, `pen-keys-${name}.png`) }) }
-  /** The tool in hand; with the pen in the second pane the first one's bar is there as well, before it. */
+  /** The tool in hand; a split view has the bar of the pane in use only (check-pen-one-bar-electron.mjs). */
   const tool = async (pane = 0) => { const tools = await page.evaluate(() => [...document.querySelectorAll('.lw-draw-toolbar button[data-ink-tool]')].filter((node) => node.classList.contains('is-active') && node.checkVisibility() && node.getBoundingClientRect().width > 0).map((node) => node.dataset.inkTool)); return tools.length > pane ? tools[pane] : tools.at(-1) ?? '' }
   const focus = () => page.evaluate(() => { const node = document.activeElement; return `${node.tagName}.${String(node.className).slice(0, 60)}` })
   const text = (pane = 0) => page.evaluate((index) => [...document.querySelectorAll('.cm-content')][index]?.innerText ?? '', pane)
