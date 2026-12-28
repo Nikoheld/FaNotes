@@ -1,13 +1,22 @@
 package ch.fasrv.fanotes.desk
 
+import ch.fasrv.fanotes.ink.InkDocument
+import ch.fasrv.fanotes.ink.InkSession
+import ch.fasrv.fanotes.ink.SectionPicturesEdit
+import ch.fasrv.fanotes.ink.SectionTurns
+import ch.fasrv.fanotes.ink.withFolded
+
 /**
  * Undo and redo of the places a handwriting section edit (insert, fold, unfold, reorder, resize) gave the placed
  * pictures, the twin of [SectionTextBoxHistory]. The ink side of the edit is one [ch.fasrv.fanotes.ink.InkSession] step
  * that swaps the whole page; this history keeps, next to it, the placements the pictures had before and after, keyed by
- * the id of that step. An undo of exactly that step puts the pictures back, a redo moves them again.
+ * the id of that step. An undo of exactly that step puts the pictures back, a redo moves them again. With the session at hand
+ * a picture the user has moved since keeps that move ([placeOverStep]).
  */
 class SectionPictureHistory(private val limit: Int = 50) {
-    private class Entry(val inkStamp: Long, val before: Map<String, SheetImagePlacement>, val after: Map<String, SheetImagePlacement>)
+    private class Entry(val inkStamp: Long, val before: Map<String, SheetImagePlacement>, val after: Map<String, SheetImagePlacement>, val step: Step? = null)
+    /** The pictures on both sides; undo and redo renew them, as the ink session does with the page. */
+    private class Step(var before: PictureSide, var after: PictureSide, val turns: SectionTurns)
 
     private val undo = ArrayDeque<Entry>()
     private val redo = ArrayDeque<Entry>()
@@ -25,8 +34,20 @@ class SectionPictureHistory(private val limit: Int = 50) {
     fun record(inkStamp: Long, before: Map<String, SheetImagePlacement>, after: Map<String, SheetImagePlacement>) {
         val moved = after.keys.filter { id -> before[id]?.let { it != after[id] } == true }
         if (moved.isEmpty()) return
+        add(Entry(inkStamp, moved.associateWith { before.getValue(it) }, moved.associateWith { after.getValue(it) }))
+    }
+
+    /** The section edit [edit] is the newest step of [session]; [sheets] are the pictures before it. Recorded also when none moved. */
+    fun record(session: InkSession, sheets: List<PlacedSheet>, edit: SectionPicturesEdit) {
+        val page = SheetFrame(session.pageBehind ?: return)
+        val before = sheets.associate { it.id to it.placement }
+        val changes = sectionPictureChanges(sheets, edit.moves)
+        add(Entry(session.undoStamp, before.filterKeys { it in changes }, changes, Step(PictureSide(page, before), PictureSide(SheetFrame(edit.document), before + changes), edit.turns)))
+    }
+
+    private fun add(entry: Entry) {
         redo.clear()
-        undo.addLast(Entry(inkStamp, moved.associateWith { before.getValue(it) }, moved.associateWith { after.getValue(it) }))
+        undo.addLast(entry)
         if (undo.size > limit) undo.removeFirst()
     }
 
@@ -46,11 +67,41 @@ class SectionPictureHistory(private val limit: Int = 50) {
         return entry.after
     }
 
+    /**
+     * Call right after the ink undo of the step [inkStamp] with the pictures [sheets]: their places by the rule of [placeOverStep],
+     * or null when the step is no section edit. What is folded away on the page of [session] is set right along with it.
+     */
+    fun undo(inkStamp: Long, session: InkSession, sheets: List<PlacedSheet>): Map<String, SheetImagePlacement>? {
+        val step = undo.lastOrNull()?.takeIf { it.inkStamp == inkStamp }?.step
+        val places = undo(inkStamp) ?: return null
+        val left = session.pageAhead
+        return if (step == null || left == null) places else over(step, back = true, left, session, sheets)
+    }
+
+    /** The same right after an ink redo. */
+    fun redo(inkStamp: Long, session: InkSession, sheets: List<PlacedSheet>): Map<String, SheetImagePlacement>? {
+        val step = redo.lastOrNull()?.takeIf { it.inkStamp == inkStamp }?.step
+        val places = redo(inkStamp) ?: return null
+        val left = session.pageBehind
+        return if (step == null || left == null) places else over(step, back = false, left, session, sheets)
+    }
+
+    private fun over(step: Step, back: Boolean, left: InkDocument, session: InkSession, sheets: List<PlacedSheet>): Map<String, SheetImagePlacement> {
+        val to = session.document
+        val next = if (back) picturesOverStep(sheets, step.after, step.before, step.turns, true, left, to) else picturesOverStep(sheets, step.before, step.after, step.turns, false, left, to)
+        val was = PictureSide(SheetFrame(left), sheets.associate { it.id to it.placement })
+        val now = PictureSide(SheetFrame(to), next.places)
+        step.before = if (back) now else was
+        step.after = if (back) was else now
+        session.updateDocument(withFolded(to, emptyMap(), next.folds))
+        return next.places.filter { (id, place) -> was.places[id] != place }
+    }
+
     /** Drops every entry's place of a removed worksheet. */
     fun purge(worksheetId: String) {
         // Entries are immutable maps: rebuild without the id.
         fun strip(queue: ArrayDeque<Entry>) {
-            val kept = queue.map { Entry(it.inkStamp, it.before - worksheetId, it.after - worksheetId) }.filter { it.before.isNotEmpty() }
+            val kept = queue.map { Entry(it.inkStamp, it.before - worksheetId, it.after - worksheetId, it.step) }.filter { it.before.isNotEmpty() || it.step != null }
             queue.clear()
             queue.addAll(kept)
         }

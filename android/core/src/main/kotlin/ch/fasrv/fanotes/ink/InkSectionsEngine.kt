@@ -175,6 +175,11 @@ internal class SectionWork(
     private val addedOpaque = ArrayList<JsonValue>()
     private val addedRawSections = ArrayList<JsonValue>()
     private var createdId: String? = null
+    /** What this operation did to the paper; see [SectionTurns]. */
+    private val turns = ArrayList<SectionTurns.Turn>()
+
+    /** px from the paper's origin; a page that grows or shrinks at its bottom keeps them. */
+    private fun paperPx(y: Double) = y * height - document.originY
 
     init {
         val folded = hiddenSectionPictureIds(document)
@@ -334,6 +339,7 @@ internal class SectionWork(
         // Tracked before the grow so the new edges are remapped like every other point.
         sections += section
         growSheetBy(growPx)
+        turns += SectionTurns.Shift(paperPx(section.top), growPx)
         shiftFrom(section.top, growPx / height, skipTopOf = section, skipBodyOf = section)
         if (section.parentId == null) {
             // A section inserted through an existing body takes the subsections that landed inside it.
@@ -415,6 +421,7 @@ internal class SectionWork(
         // Edges sitting exactly on the body end land exactly on this body top: the expand shifts from that edge.
         val seamTops = sections.filter { it.top == bodyEnd }
         val seamBodies = sections.filter { it !== section && it.bodyTop == bodyEnd }
+        if (hiddenPx > 0) turns += SectionTurns.Fold(section.id, paperPx(section.bodyTop), paperPx(bodyEnd), opens = false)
         shiftFrom(bodyEnd, -hiddenPx / height, skipStrokes = hiddenSet)
         for (other in seamTops) other.top = section.bodyTop
         for (other in seamBodies) other.bodyTop = section.bodyTop
@@ -456,6 +463,7 @@ internal class SectionWork(
         addedOpaque += hidden.rawStrokes
         // Parked entries that could not be read go back to the section list as they are (kept, not shown).
         addedRawSections += hidden.rawSections
+        turns += SectionTurns.Fold(section.id, paperPx(section.bodyTop), paperPx(section.bodyTop) + hidden.heightPx, opens = true)
         shiftFrom(section.bodyTop, hidden.heightPx / height, skipBodyOf = section)
         val bodyTopPx = section.bodyTop * height
         for (stroke in hidden.strokes) {
@@ -594,6 +602,7 @@ internal class SectionWork(
             min(deltaPx, room) > 0 -> ResizePlan(min(deltaPx, room), section)
             else -> null
         } ?: return 0.0
+        turns += SectionTurns.Shift(paperPx(plan.next.top), plan.deltaPx)
         if (plan.deltaPx > 0) {
             growSheetBy(plan.deltaPx)
             shiftFrom(plan.next.top, plan.deltaPx / height)
@@ -654,6 +663,7 @@ internal class SectionWork(
             deltas[index] = cursor - spans[index].start
             cursor += spans[index].end - spans[index].start
         }
+        turns += SectionTurns.Order(spans.mapIndexed { index, span -> SectionTurns.Band(paperPx(span.start), paperPx(span.end), deltas[index] * height) })
         fun deltaAt(y: Double): Double {
             for (index in spans.indices) if (y >= spans[index].start && y < spans[index].end) return deltas[index]
             return 0.0
@@ -712,6 +722,7 @@ internal class SectionWork(
         val next = sections.find { it !== section && it.top == nextTop } ?: return false
         val growPx = ceil(stroke.bottom * height + SECTION_BODY_MARGIN_PX - nextTop * height)
         if (!(growPx > 0)) return false
+        turns += SectionTurns.Shift(paperPx(next.top), growPx)
         growSheetBy(growPx)
         shiftFrom(next.top, growPx / height)
         return true
@@ -803,6 +814,6 @@ internal class SectionWork(
             if (picture != null && picture !in hidden && width > 0) moves[picture] = stroke.top * height / width
             if (box != null && box !in hiddenBoxes && width > 0) boxMoves[box] = stroke.top * height / width
         }
-        return SectionEdit(next, moves, hidden, changed = true, sectionId = createdId, textBoxMoves = boxMoves, hiddenTextBoxes = hiddenBoxes)
+        return SectionEdit(next, moves, hidden, changed = true, sectionId = createdId, textBoxMoves = boxMoves, hiddenTextBoxes = hiddenBoxes, turns = SectionTurns(turns))
     }
 }

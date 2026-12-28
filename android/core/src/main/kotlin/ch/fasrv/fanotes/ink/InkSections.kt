@@ -124,6 +124,7 @@ data class InkSection(
  * collapsed bodies afterwards ([hidden]). [changed] is false when the operation did nothing (then [document] is the
  * input). [sectionId] names the section an insert created. [textBoxMoves] and [hiddenTextBoxes] are the same for the
  * text boxes given as [SheetTextBoxSpan]s (top edge in paper widths; apply them with `noteTextFieldsAfterSectionEdit`).
+ * [turns] is what the operation did to the paper, for the undo and redo of what lies on it.
  */
 data class SectionPicturesEdit(
     val document: InkDocument,
@@ -133,6 +134,7 @@ data class SectionPicturesEdit(
     val sectionId: String? = null,
     val textBoxMoves: Map<String, Double> = emptyMap(),
     val hiddenTextBoxes: Set<String> = emptySet(),
+    val turns: SectionTurns = SectionTurns.NONE,
 )
 
 typealias SectionEdit = SectionPicturesEdit

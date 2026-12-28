@@ -32,18 +32,18 @@ class SectionTextBoxHistoryTest {
             val result = run(sectionTextBoxSpans(fields, doc.sourceWidth, doc.sourceHeight))
             session.updateDocument(result.document)
             val moved = noteTextFieldsAfterSectionMoves(fields, result.textBoxMoves, result.document.sourceWidth, result.document.sourceHeight)
-            history.record(session.undoStamp, fields, moved)
+            history.record(session, fields, result)
             fields = moved
             return result
         }
 
         fun undo() {
             val stamp = session.undoStamp
-            if (session.undo()) history.undo(stamp)?.let { fields = noteTextFieldsWithPlaces(fields, it) }
+            if (session.undo()) history.undo(stamp, session, fields)?.let { fields = noteTextFieldsWithPlaces(fields, it) }
         }
 
         fun redo() {
-            if (session.redo()) history.redo(session.undoStamp)?.let { fields = noteTextFieldsWithPlaces(fields, it) }
+            if (session.redo()) history.redo(session.undoStamp, session, fields)?.let { fields = noteTextFieldsWithPlaces(fields, it) }
         }
 
         fun type(id: String, text: String) {
@@ -165,19 +165,23 @@ class SectionTextBoxHistoryTest {
             val (_, redone, undone) = aroundARedo(palm = true, act = act)
             fun List<NoteTextField>.placeless() = map { it.copy(y = 0.0, aspect = null) }
             assertEquals(wanted.placeless(), redone.placeless(), "$name, redo")
-            assertEquals(wanted.filter { it.id == "tf-new" }, redone.filter { it.id == "tf-new" }, "$name: the new box stays in its place")
-            assertEquals(wanted, undone, "$name, undo")
+            assertPlaced(wanted, undone, "$name, undo")
             assertEquals(aroundARedo(palm = false, act = act).let { it.second to it.third }, redone to undone, "$name: as without a palm")
         }
     }
 
-    /** A box moved meanwhile gets the place of the step, with a palm as without one; told of the change, the session has no redo left. */
+    private fun assertPlaced(wanted: List<NoteTextField>, now: List<NoteTextField>, what: String) {
+        fun List<NoteTextField>.places() = map { listOf(it.id, it.text, it.x, it.width, Math.round(100 * it.y * (it.aspect ?: (1273.0 / 900.0)))) }
+        assertEquals(wanted.places(), now.places(), what)
+    }
+
+    /** A box moved meanwhile keeps that move, with a palm as without one; told of the change, the session has no redo left. */
     @Test
-    fun aBoxMovedWhileAPalmRubsStaysWhenTheSessionIsTold() {
+    fun aBoxMovedWhileAPalmRubsStaysWhereTheUserPutIt() {
         val act: App.() -> Unit = { fields = fields.map { if (it.id == "tf-below") it.copy(y = 0.9) else it } }
         assertEquals(aroundARedo(palm = false, act = act).let { it.second to it.third }, aroundARedo(palm = true, act = act).let { it.second to it.third })
         val wanted = app().apply(act).fields
-        assertNotEquals(wanted, aroundARedo(palm = true, act = act).third)
+        assertPlaced(wanted, aroundARedo(palm = true, act = act).third, "undo")
         val (_, redone, undone) = aroundARedo(palm = true, told = true, act = act)
         assertEquals(wanted, redone)
         assertEquals(wanted, undone)

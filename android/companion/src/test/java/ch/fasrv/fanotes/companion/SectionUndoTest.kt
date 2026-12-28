@@ -5,7 +5,9 @@ import android.os.Looper
 import android.view.MotionEvent
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.desk.BoxPlace
 import ch.fasrv.fanotes.desk.NoteTextField
+import ch.fasrv.fanotes.desk.SheetFrame
 import ch.fasrv.fanotes.desk.noteTextFieldTopPx
 import ch.fasrv.fanotes.famd.isoNow
 import ch.fasrv.fanotes.ink.HiddenSectionInk
@@ -170,6 +172,51 @@ class SectionUndoTest {
         editor.undo()
         assertEquals(low, editor.boxes().first())
         assertEquals(low, reopen(editor, "Dropped").boxes().first())
+    }
+
+    // ---- a box the user moves after a step ---------------------------------------------------------------------------
+
+    /** [box] dragged to [top] px of the paper (nothing above or left of it has grown). */
+    private fun NoteEditorController.dragBox(id: String, top: Double, x: Double = 0.4) { moveTextField(id, ch.fasrv.fanotes.desk.NoteLinkPoint(1, x, top / doc().sourceHeight)); assertEquals(px(top), topOf(id)) }
+    private fun NoteEditorController.topOf(id: String) = boxes().single { it[0] == id }[2] as Long
+
+    @Test fun aBoxDraggedOutOfAnOpenedSectionStaysOnShow() {
+        for (top in listOf(20.0, 1500.0)) {
+            val name = "Out${top.toInt()}"
+            val editor = open(name, two(), listOf(box("in", 0.3, "in"), box("low", 0.8, "low")))
+            val low = editor.topOf("low")
+            editor.toggleSection("a"); val step = low - editor.topOf("low")
+            assertTrue(step > 0); assertEquals(1, editor.boxes().size)
+            editor.toggleSection("a")
+            editor.dragBox("in", top)
+            val open = editor.page()
+            editor.undo()
+            assertEquals("undo", if (top == 20.0) 20L else 1500 - step, editor.topOf("in"))
+            val folded = editor.page()
+            editor.redo(); assertEquals("redo", open, editor.page())
+            editor.undo(); assertEquals("undo again", folded, editor.page())
+            val again = reopen(editor, name)
+            assertEquals("reopened", folded, again.page())
+            again.toggleSection("a"); assertEquals("opened by hand", open.first, again.page().first)
+        }
+    }
+
+    @Test fun aBoxMovedAfterAStepKeepsItsMove() {
+        val editor = open("Moved", two(), listOf(box("a", 0.8, "a"), box("b", 0.85, "b"), box("c", 0.9, "c")))
+        val before = editor.topOf("c")
+        editor.placeSection(0.6, false)
+        val step = editor.topOf("c") - before
+        assertTrue(step > 0)
+        editor.dragBox("a", 1700.0); editor.dragBox("b", 200.0)
+        val moved = editor.page()
+        editor.undo()
+        assertEquals(listOf(1700 - step, 200L, before), listOf("a", "b", "c").map { editor.topOf(it) })
+        editor.redo(); assertEquals(moved, editor.page())
+        editor.undo(); editor.dragBox("a", 300.0); editor.dragBox("b", 1400.0)
+        editor.redo()
+        assertEquals(listOf(300L, 1400 + step, before + step), listOf("a", "b", "c").map { editor.topOf(it) })
+        val last = editor.page()
+        assertEquals(last, reopen(editor, "Moved").page())
     }
 
     // ---- a title typed after a step --------------------------------------------------------------------------------

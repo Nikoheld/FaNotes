@@ -387,7 +387,9 @@ class SectionTitleTest {
             var at = states.size - 1
             fun check(page: NoteEditorController, step: String) {
                 assertEquals("$where, $step", states[at], page.all())
-                if (late != null) assertEquals("$where, $step", late, page.at("Late"))
+                // Folded again, the 300 px of the body above it are gone: it goes along with the strokes beside it.
+                val shift = if (kind == Kind.FOLDED && at == 0) 300L else 0L
+                if (late != null) assertEquals("$where, $step", late.mapIndexed { i, value -> if (i == 2) (value as Long) - shift else value }, page.at("Late"))
             }
             check(editor, "")
             walk.forEachIndexed { index, step ->

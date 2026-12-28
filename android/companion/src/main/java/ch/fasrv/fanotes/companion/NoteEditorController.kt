@@ -4,11 +4,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ch.fasrv.fanotes.desk.BoxPlace
+import ch.fasrv.fanotes.desk.BoxSide
 import ch.fasrv.fanotes.desk.NoteLinkPoint
 import ch.fasrv.fanotes.desk.NoteTextField
 import ch.fasrv.fanotes.desk.NoteTextFieldEditor
 import ch.fasrv.fanotes.desk.NoteTextFieldSurface
+import ch.fasrv.fanotes.desk.SheetFrame
 import ch.fasrv.fanotes.desk.parseNoteTextFields
+import ch.fasrv.fanotes.desk.placedOn
 import ch.fasrv.fanotes.desk.writeNoteTextFieldsAndTombstones
 import ch.fasrv.fanotes.famd.companionPath
 import ch.fasrv.fanotes.famd.noteInkId
@@ -494,7 +498,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (pictureFree) ink.pageStep(next) else { ink.replace(next); pageSteps.clear() }
         if (editor != null && boxesBefore != null) {
             // Undo and redo of this step put the boxes back or move them again.
-            if (pictureFree) pageSteps.add(ink.undoStamp, PageStep(BoxSide(SheetFrame(before), boxesBefore), BoxSide(SheetFrame(next), editor.fields)), ink::holds)
+            if (pictureFree) pageSteps.add(ink.undoStamp, PageStep(BoxSide(SheetFrame(before), boxesBefore), BoxSide(SheetFrame(next), editor.fields), edit.turns), ink::holds)
             // The boxes are already on the new sheet: the sheet-grow rule must not move them a second time.
             rememberSheet(next)
         }
@@ -764,22 +768,24 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             val left = SheetFrame(from)
             val frame = SheetFrame(to)
             val now = editor.fields
-            val hidden = ch.fasrv.fanotes.ink.hiddenSectionTextBoxIds(from)
             var spare = emptyList<String>()
             if (step == null) {
                 if (left != frame) editor.withBoxes(now.map { placedOn(it, BoxPlace.of(it, left), frame) })
             } else if (back) {
                 spare = step.made.filter { made -> editor.field(made.id)?.let { made.untouched(it, left) } == true }.map { it.id }
-                val places = step.boxes(now, back = true, left, frame, hidden)
+                val places = step.boxes(now, back = true, from, to)
                 step.made = step.made.map { made -> editor.field(made.id)?.let { made.seen(it, left) } ?: made }
                 step.after = BoxSide(left, now)
-                editor.withBoxes(places)
+                editor.withBoxes(places.fields)
+                // A box dragged out of the section this folds again is not folded away with it; one that goes now is nowhere.
+                session?.updateDocument(ch.fasrv.fanotes.ink.withFolded(to, places.folds - spare.toSet(), emptyMap()))
                 spare.forEach { if (selectedTextField == it) selectedTextField = null; editor.delete(it) }
                 step.before = BoxSide(frame, editor.fields)
             } else {
-                val places = step.boxes(now, back = false, left, frame, hidden)
+                val places = step.boxes(now, back = false, from, to)
                 step.before = BoxSide(left, now)
-                editor.withBoxes(places)
+                editor.withBoxes(places.fields)
+                session?.updateDocument(ch.fasrv.fanotes.ink.withFolded(to, places.folds, emptyMap()))
                 for (made in step.made) editor.putBack(placedOn(made.last, made.place, frame))
                 step.after = BoxSide(frame, editor.fields)
             }
