@@ -1779,6 +1779,7 @@
   "Das SVG-Bild konnte nicht gelesen werden.": "The SVG picture could not be read.",
   "Das Symbolziel ist ein symbolischer Link.": "The symlink target is a symbolic link.",
   "Das Teilen hat nicht geklappt.": "Sharing failed.",
+  "Das Textfeld kommt noch nicht zurück: Die Datei der Notiz lässt sich gerade nicht lesen.": "The text field cannot come back yet: the note’s file cannot be read right now.",
   "Das Textfeld konnte nicht gesetzt werden.": "The text box could not be placed.",
   "Das Textfeld konnte nicht gespeichert werden.": "The text field could not be saved.",
   "Das Token konnte nicht geladen werden.": "The token could not be loaded.",
