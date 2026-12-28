@@ -3,6 +3,7 @@
 // the window makes; the save is held at that moment.
 //   a save that knows its version is refused; one that knows none puts the other text into the history first
 //   during 200 saves another program lists the folder all the time and always finds the note (electron/replace-read.cjs)
+//   the drive refuses the last step of a save: the save says so, the note is as before, nothing is left behind, and the next one works
 //   a `.famd` saved by itself keeps the `.md` beside it alike: not over a text of another program, and in turn with a save of the `.md`
 // Run: node scripts/check-other-programs-electron.mjs
 import { spawn, spawnSync } from 'node:child_process'
@@ -32,7 +33,7 @@ const file = (name) => path.join(profile.vault, name)
 const read = (name) => fs.readFileSync(file(name), 'utf8')
 const put = (name, text) => { const temporary = path.join(profile.temporary, 'fremd.new'); fs.writeFileSync(temporary, text); fs.renameSync(temporary, file(name)) }
 for (const name of ['Bekannt', 'Unbekannt', 'Immer']) fs.writeFileSync(file(`${name}.md`), textOf(name))
-for (const name of ['Gleich', 'Anders', 'Lücke', 'Reihe']) {
+for (const name of ['Gleich', 'Anders', 'Lücke', 'Reihe', 'Fehler']) {
   fs.writeFileSync(file(`${name}.md`), textOf(name))
   fs.writeFileSync(file(`${name}.famd`), serializeFamd(textOf(name), { ...emptyFamdPayload(AT), ink }))
 }
@@ -42,6 +43,8 @@ fs.writeFileSync(file('Anders.md'), textOf('Anders', '\nvon einem anderen Progra
 const history = () => { const folder = file('.fanotes/history'); return fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }).map((name) => path.join(folder, String(name))).filter((name) => name.endsWith('.md')).map((name) => fs.readFileSync(name, 'utf8')) : [] }
 
 const held = holdNoteWrite(profile)
+process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim()
+process.env.FANOTES_TEST_INK_WRITES = '1'
 const app = launch(profile)
 let browser
 try {
@@ -71,6 +74,15 @@ try {
   held.release()
   const answer = await second.end
   ok('the same with a save that knows no version: written, the other text is in the history', answer === 'saved' && read('Unbekannt.md') === textOf('Unbekannt', '\nhier\n') && history().some((text) => text === textOf('Unbekannt', '\nfremd\n')), `${answer}, ${history().length} versions`)
+
+  const [failing, untouched] = [path.join(profile.configHome, 'ink-writes.json'), read('Fehler.famd')]
+  fs.writeFileSync(failing, JSON.stringify({ fail: true }))
+  const failure = await save('Fehler.famd', textOf('Fehler', '\nneu\n')).end
+  const [reached, after, rest] = [fs.existsSync(path.join(profile.configHome, 'ink-failed.log')), read('Fehler.famd'), fs.readdirSync(profile.vault).filter((name) => name.endsWith('.tmp'))]
+  fs.rmSync(failing)
+  ok('the drive refuses the last step of a save: the save fails, the note is as before, nothing is left behind', reached && /EIO/u.test(failure) && after === untouched && !rest.length, JSON.stringify([reached, failure, after === untouched, rest]))
+  const next = await save('Fehler.famd', textOf('Fehler', '\nneu\n')).end
+  ok('and the next save works', next === 'saved' && parseFamd(read('Fehler.famd')).markdown.includes('neu'), next)
 
   // A cloud folder's client that lists the folder at the wrong moment takes a missing name for a deleted note.
   const lister = spawn(process.execPath, ['-e', `

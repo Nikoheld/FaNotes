@@ -169,7 +169,10 @@ const run = async (format, size) => {
     throw new Error(`${error.message}; want ${want}, file ${await tally(note).catch(() => '?')}; ${JSON.stringify(await page.evaluate(() => window.__noteInsertTrace?.slice(-4)).catch(() => null))}`)
   })
   const copies = () => fs.readdirSync(profile.vault).filter((name) => /Konflikt|conflict/iu.test(name))
-  const inkWrites = (order) => { const target = path.join(profile.configHome, 'ink-writes.json'); if (order) { fs.writeFileSync(`${target}.new`, JSON.stringify(order)); fs.renameSync(`${target}.new`, target) } else fs.rmSync(target, { force: true }) }
+  // How many writes the app let wait or fail (lib/slow-ink-writes.cjs), and how many there were when the first of a case was ordered.
+  const obeyed = () => ['ink-held.log', 'ink-failed.log'].flatMap((log) => { try { return fs.readFileSync(path.join(profile.configHome, log), 'utf8').split('\n').filter(Boolean) } catch { return [] } }).length
+  let ordered = null
+  const inkWrites = (order) => { if (order?.delay || order?.fail) ordered ??= obeyed(); const target = path.join(profile.configHome, 'ink-writes.json'); if (order) { fs.writeFileSync(`${target}.new`, JSON.stringify(order)); fs.renameSync(`${target}.new`, target) } else fs.rmSync(target, { force: true }) }
 
   const calls = path.join(profile.configHome, 'ink-calls.log')
   let writeOns = 0
@@ -681,6 +684,7 @@ const run = async (format, size) => {
             if (name === 'away-chosen') ok(say('the chosen note opens, and strokes were drawn until then'), await chosen(), `${drawn} strokes; ${await page.locator('.note-tab.active').getAttribute('title').catch(() => 'nothing')} is open; ${await page.locator('.toast').allInnerTexts().catch(() => [])}`)
             await sleep(4000)
             const away = await page.evaluate(() => window.__away)
+            if (name === 'away-stays') await until(() => fs.existsSync(path.join(profile.configHome, 'ink-failed.log')) && fs.readFileSync(path.join(profile.configHome, 'ink-failed.log'), 'utf8').includes(`${note}.famd`), 'the reading time could not be written', 5000)
             ok(say(name === 'away-stays' ? 'its tab did not close' : 'it was closed for a moment'), away === (name !== 'away-stays'), String(away))
           } finally { reads('0'); inkWrites(null) }
           await page.keyboard.press('Escape')
@@ -892,7 +896,12 @@ const run = async (format, size) => {
       } catch (error) {
         ok(say('ran to its end'), false, String(error?.stack ?? error).slice(0, 700))
         await page.keyboard.press('Escape').catch(() => {})
-      } finally { inkWrites(null) }
+      } finally {
+        inkWrites(null)
+        // Without this a case whose order never reached the write would be green and prove nothing.
+        if (ordered !== null) ok(say('the write that had to wait or fail did so'), obeyed() > ordered, `${obeyed() - ordered}`)
+        ordered = null
+      }
     }
   } catch (error) {
     ok(`${label}: ran to its end`, false, String(error?.stack ?? error).slice(0, 300))
