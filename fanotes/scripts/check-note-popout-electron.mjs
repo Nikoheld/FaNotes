@@ -5,6 +5,7 @@
 // FANOTES_POPOUT_SHOTS=<dir> saves screenshots, FANOTES_POPOUT_ONLY=<text> runs only the checks whose title has it.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 
@@ -14,10 +15,20 @@ if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout
 if (!fs.existsSync(path.join(appRoot, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
 let flow
 try { flow = await import('./lib/desktop-flow.mjs') } catch { skip('no playwright-core; set PLAYWRIGHT_CORE') }
-const { createProfile, launch, connect, stop, sleep, until, dismissNotices, openFile, waitPdfRendered, quit } = flow
+const { createProfile, launch, connect, stop, sleep, until: plainUntil, dismissNotices, openFile, waitPdfRendered, quit } = flow
 const { charBox, findSpan, dragBetween, markedPieces, storedMarks } = await import('./lib/pdf-mark-drag.mjs')
 const { plainPdf } = await import('./lib/pdf-mark-fixtures.mjs')
 const shots = process.env.FANOTES_POPOUT_SHOTS || ''
+/** The longest wait of a case, for its line in the log. */
+let longest = { ms: 0, what: '' }
+const until = async (test, what, ...rest) => {
+  const from = Date.now()
+  const say = () => (typeof what === 'function' ? what() : what)
+  try { return await plainUntil(test, '', ...rest) } catch (error) {
+    if (error.message === 'timed out: ') error.message = `timed out: ${say()}`
+    throw error
+  } finally { if (Date.now() - from > longest.ms) longest = { ms: Date.now() - from, what: say() } }
+}
 if (shots) fs.mkdirSync(shots, { recursive: true })
 
 const AT = '2026-12-18T08:00:00.000Z'
@@ -34,6 +45,9 @@ for (let number = 1; number <= 20; number += 1) fs.writeFileSync(inVault(`Viele 
 
 // The stub can hand over late what a note keeps beside its text (see electron-test-stub.cjs).
 process.env.FANOTES_TEST_INK_WRITES = '1'
+// And the text of a note.
+const readDelay = path.join(profile.temporary, 'read-delay')
+process.env.FANOTES_TEST_READ_DELAY = readDelay
 let app
 let browser
 let page
@@ -96,8 +110,11 @@ const toTop = (where, text) => until(async () => {
 }, `"${text}" at the top`)
 /** Every window of its own closed, whatever a check left open. */
 const closeAll = async () => {
-  for (const win of (await popouts()).values()) await win.evaluate(() => window.close()).catch(() => undefined)
-  await until(async () => (await popouts()).size === 0, 'no window of its own')
+  // Electron's own list: a window that is still being opened shows no note yet, and is closed as soon as it can be.
+  await until(async () => {
+    for (const candidate of browser.contexts().flatMap((context) => context.pages())) if (!candidate.isClosed() && candidate.url().includes('#note-popout=')) await candidate.evaluate(() => window.close()).catch(() => undefined)
+    return !(await windows()).some((win) => win.url.includes('#note-popout='))
+  }, 'no window of its own')
   await sleep(250)
 }
 const selectWord = async (where, word) => {
@@ -123,16 +140,27 @@ const noConflictCopies = () => {
   assert.deepEqual(extra, [])
 }
 
+/** What is there when a case fails: the windows as Electron has them, what each one shows, the tabs. */
+const present = async () => {
+  const list = await windows().catch((error) => String(error))
+  const pages = browser.contexts().flatMap((context) => context.pages()).filter((candidate) => !candidate.isClosed() && candidate.url().includes('#note-popout='))
+  const shown = await Promise.all(pages.map((candidate) => candidate.evaluate(() => ({ title: document.title, note: document.querySelector('.note-popout')?.getAttribute('data-note-path') ?? null, state: document.readyState, age: Math.round(performance.now()) })).catch((error) => String(error).split('\n')[0])))
+  return JSON.stringify({ windows: Array.isArray(list) ? list.map(({ title, url, focused, bounds }) => ({ title, own: url.includes('#note-popout='), focused, bounds })) : list, shown, tabs: await tabs().catch(() => null), errors: errors.slice(-3) })
+}
+
 const only = process.env.FANOTES_POPOUT_ONLY || ''
 const check = async (title, body) => {
   if (only && !title.includes(only) && !title.startsWith('*')) return
   const before = errors.length
+  const from = Date.now()
+  longest = { ms: 0, what: '' }
+  const numbers = () => `(${((Date.now() - from) / 1000).toFixed(1)} s, longest wait ${(longest.ms / 1000).toFixed(1)} s: ${longest.what}; load ${os.loadavg()[0].toFixed(1)} on ${os.cpus().length} cores)`
   try {
     await body()
     assert.deepEqual(errors.slice(before), [], 'errors in a window')
-    console.log(`PASS ${title}`)
+    console.log(`PASS ${title} ${numbers()}`)
   } catch (error) {
-    console.log(`FAIL ${title}\n${error.stack}`)
+    console.log(`FAIL ${title} ${numbers()}\n${error.stack}\n  there: ${await present()}`)
     process.exitCode = 1
     if (shots) {
       await page.screenshot({ path: path.join(shots, `fail-${title.replace(/\W+/gu, '-').slice(0, 40)}.png`) }).catch(() => undefined)
@@ -248,6 +276,8 @@ try {
   await check('closed in the main window the note goes on in its own, and the button brings it back', async () => {
     const win = await popout('Lesen.md')
     await openTab('Lesen')
+    // Its tab was there before: closed while the note is still being opened, it would come back with the note.
+    await until(() => page.evaluate(() => { const tab = document.querySelector('.note-tab.active'); return tab?.textContent.includes('Lesen') && !tab.classList.contains('is-preview') }), 'Lesen is on the screen')
     await page.locator('.note-tab', { hasText: 'Lesen' }).locator('.tab-close').click()
     await until(async () => !(await tabs()).includes('Lesen'), 'the tab is closed')
     assert.ok((await popouts()).has('Lesen.md'))
@@ -551,7 +581,21 @@ try {
     await quit(app, page)
     await stop(app, browser)
     await start()
-    assert.ok(await popout('Skript.pdf'), 'and after a second start')
+    for (const name of ['Skript.pdf', 'Zweite.md']) assert.ok(await popout(name), 'and after a second start')
+    // Closed again while the windows are still coming back: the one that was not there yet is not forgotten.
+    await quit(app, page)
+    await stop(app, browser)
+    fs.writeFileSync(readDelay, 'hold Skript')
+    await start()
+    await popout('Zweite.md')
+    // The list of windows is written 250 ms after a change.
+    await sleep(900)
+    assert.ok(!(await popouts()).has('Skript.pdf'), 'Skript.pdf is still being read')
+    await quit(app, page)
+    await stop(app, browser)
+    fs.rmSync(readDelay)
+    await start()
+    for (const name of ['Zweite.md', 'Skript.pdf']) assert.ok(await popout(name), 'after a start that was cut short')
     await closeAll()
   })
 
@@ -585,14 +629,35 @@ try {
           const parent = /^PPid:\s+(\d+)/mu.exec(status)[1]
           // Pss counts shared pages once.
           const pss = Number(/^Pss:\s+(\d+)/mu.exec(fs.readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8'))?.[1] ?? 0)
-          return [[pid, { parent, pss }]]
+          return [[pid, { parent, pss, renderer: /--type=renderer/u.test(fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8')), reader: /fanotes-ocr$/u.test(fs.readlinkSync(`/proc/${pid}/exe`)) }]]
         } catch { return [] }
       }))
       const mine = new Set([String(app.child.pid)])
       for (let grew = true; grew;) { grew = false; for (const [pid, { parent }] of all) if (mine.has(parent) && !mine.has(pid)) { mine.add(pid); grew = true } }
-      return { count: mine.size, megabytes: Math.round([...mine].reduce((sum, pid) => sum + (all.get(pid)?.pss ?? 0), 0) / 1024) }
+      // The program that reads handwriting is not part of a window, and ends by itself some time after its last page.
+      const counted = [...mine].map((pid) => all.get(pid)).filter((entry) => entry && !entry.reader)
+      return { count: counted.length, renderers: counted.filter((entry) => entry.renderer).length, megabytes: Math.round(counted.reduce((sum, entry) => sum + entry.pss, 0) / 1024) }
     }
-    const settle = async () => { await sleep(4000); return processes() }
+    // Closed windows' processes are gone, and what the main window no longer needs is collected: that alone is waited for, not a time.
+    const collect = async () => { const session = await page.context().newCDPSession(page); await session.send('HeapProfiler.collectGarbage'); await session.detach() }
+    const settle = async () => {
+      await until(() => processes().renderers <= alone, `no renderer besides the ${alone} of before is left`)
+      const last = []
+      return until(async () => {
+        await collect()
+        last.push(processes())
+        const megabytes = last.slice(-4).map((entry) => entry.megabytes)
+        return megabytes.length === 4 && Math.max(...megabytes) - Math.min(...megabytes) <= 5 ? last.at(-1) : null
+      }, () => `the memory stands still: ${last.map((entry) => entry.megabytes).join(', ')} MB`, 30_000, 500)
+    }
+    // The app reads handwriting for the search once, after some seconds without a key or click; that loads its models (150 MB
+    // and more) into the main window and a program of its own. Here it is the stroke in Skript.pdf: read before the first
+    // measurement, or it would count for the windows.
+    if (fs.existsSync(inVault('Skript.famd')) && /popout-stroke/u.test(read('Skript.famd'))) {
+      const readings = path.join(profile.userData, 'ink-readings')
+      await until(() => fs.existsSync(readings) && fs.readdirSync(readings).some((name) => name.endsWith('.txt')), 'the handwriting is read for the search', 90_000, 500)
+    }
+    const alone = processes().renderers
     const openAll = async () => {
       for (let number = 1; number <= 20; number += 1) {
         const name = `Viele ${String(number).padStart(2, '0')}`

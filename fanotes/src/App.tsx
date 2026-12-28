@@ -1713,6 +1713,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [activePath])
 
+  /** Notes that had a window of their own when the app was closed, and whose window is not back yet. */
+  const popoutsToComeRef = useRef<Set<string>>(new Set())
   // The open tabs, the split and the pins come back with the vault.
   useEffect(() => {
     if (!workspaceRestoredRef.current || !bootstrap) return
@@ -1720,7 +1722,8 @@ export default function App({ startupBootstrap }: AppProps) {
       saveWorkspaceMemory(bootstrap.vaultPath, {
         tabs: visibleTabs(tabs).map((tab) => tab.path),
         pinned: visibleTabs(tabs).filter((tab) => tab.pinned).map((tab) => tab.path),
-        popouts: tabs.filter((tab) => tab.popout).map((tab) => tab.path),
+        // With those still on their way back after a start: a quit in between would forget them.
+        popouts: [...new Set([...tabs.filter((tab) => tab.popout).map((tab) => tab.path), ...popoutsToComeRef.current])],
         active: activePath,
         split: splitPath,
         ...(tabs.some((tab) => tab.preview && !tab.hidden) ? { preview: tabs.find((tab) => tab.preview && !tab.hidden)!.path } : {}),
@@ -3746,10 +3749,12 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     // Read before the tabs come back: they are written again as they do.
     const memory = loadWorkspaceMemory(vaultPath)
+    const existing = new Set(collectNotePaths(currentTree))
+    const toCome = new Set(memory?.popouts?.filter((path) => existing.has(path)))
+    popoutsToComeRef.current = toCome
     await restoreTabs(vaultPath, currentTree)
     if (session !== vaultSessionGenerationRef.current) return
-    const existing = new Set(collectNotePaths(currentTree))
-    await popoutsRef.current?.restore(memory?.popouts?.filter((path) => existing.has(path)) ?? [], memory?.tabs ?? [])
+    await popoutsRef.current?.restore([...toCome], memory?.tabs ?? [], (path) => { toCome.delete(path) })
   }, [restoreTabs])
 
   useEffect(() => {
