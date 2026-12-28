@@ -1458,6 +1458,59 @@ try {
     const source = readFileSync(join(appRoot, 'src/writing/ui/CheckPanel.tsx'), 'utf8')
     assert.match(source, /replaceInBlockRange\(controller\.state, entry\.block\.key, entry\.issue\.from, entry\.issue\.to, replacement, 'keep', entry\.text\)/u, 'the panel passes the text the finding was made for')
   })
+
+  const { ViewFeed } = await load('/src/writing/editor/viewFeed.ts')
+  const feedWith = () => {
+    const listeners = new Set()
+    const source = { state: 0, subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) } }
+    const frames = []
+    const later = []
+    const clock = { frame: (run) => { const entry = { run, off: false }; frames.push(entry); return () => { entry.off = true } }, after: (run) => later.push(run) }
+    const feed = new ViewFeed(source, clock)
+    const seen = []
+    const stop = feed.subscribe(() => seen.push(feed.snapshot()))
+    return {
+      feed, seen, stop, source, listeners,
+      change: () => { source.state += 1; for (const listener of listeners) listener() },
+      frame: () => { for (const entry of frames.splice(0)) if (!entry.off) entry.run() },
+      settle: () => { for (const run of later.splice(0)) run() },
+      waitingFrames: () => frames.filter((entry) => !entry.off).length,
+    }
+  }
+  await test('the window follows typing once per frame, with the newest text', () => {
+    const view = feedWith()
+    for (let key = 0; key < 2000; key += 1) view.feed.typing(view.change)
+    assert.deepEqual(view.seen, [], 'no update of the window in a key')
+    assert.equal(view.waitingFrames(), 1)
+    view.frame()
+    assert.deepEqual(view.seen, [2000])
+    view.feed.typing(view.change)
+    view.frame()
+    assert.deepEqual(view.seen, [2000], "the window's own follow-up to the last update comes first")
+    view.settle()
+    view.frame()
+    assert.deepEqual(view.seen, [2000, 2001])
+    assert.equal(view.feed.waiting, false)
+  })
+  await test('any other change, and a click while the window is behind, show at once', () => {
+    const view = feedWith()
+    view.change()
+    assert.deepEqual(view.seen, [1])
+    view.feed.typing(view.change)
+    assert.equal(view.feed.waiting, true)
+    view.feed.flush()
+    assert.deepEqual(view.seen, [1, 2])
+    view.frame()
+    assert.deepEqual(view.seen, [1, 2], 'the frame has nothing more to do')
+    assert.throws(() => view.feed.typing(() => { throw new Error('key') }), /key/u)
+    view.change()
+    assert.deepEqual(view.seen, [1, 2, 3], 'after a key that failed, too')
+    view.feed.typing(view.change)
+    view.stop()
+    view.frame()
+    assert.equal(view.listeners.size, 0)
+    assert.deepEqual(view.seen, [1, 2, 3], 'a closed story shows nothing any more')
+  })
 } finally {
   await vite.close()
 }

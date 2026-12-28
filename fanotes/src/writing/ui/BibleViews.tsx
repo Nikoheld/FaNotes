@@ -7,6 +7,7 @@ import { scenesInOrder } from '../model/binder'
 import { runsText } from '../model/runs'
 import type { BinderNode, Scene } from '../model/types'
 import { LABEL_COLORS } from './BoardViews'
+import { StoryInput, StoryTextarea } from './StoryField'
 import { L, formatNumber, uiEnglish } from './i18n'
 
 const sceneTextCache = new WeakMap<Scene, string>()
@@ -76,14 +77,14 @@ export function BibleSheets({ kind, entries, binder, scenes, writer, onSave, onO
         </ul>
       </aside>
       {entry ? (
-        <article className="wm-sheet">
-          <input className="wm-sheet-name" value={entry.name} aria-label={L('Name', 'Name')} data-i18n-ignore onChange={(event) => patch({ name: event.target.value })} />
+        <article key={entry.id} className="wm-sheet">
+          <StoryInput className="wm-sheet-name" value={entry.name} aria-label={L('Name', 'Name')} data-i18n-ignore onText={(name) => patch({ name })} />
           <div className="wm-sheet-row">
             <label>{kind === 'character' ? L('Rolle', 'Role') : L('Art des Ortes', 'Kind of place')}
-              <input value={entry.role ?? ''} placeholder={kind === 'character' ? L('z. B. Hauptfigur, Gegenspielerin', 'e.g. protagonist, antagonist') : L('z. B. Dorf, Wohnung, Schiff', 'e.g. village, flat, ship')} data-i18n-ignore onChange={(event) => patch({ role: event.target.value || undefined })} />
+              <StoryInput value={entry.role ?? ''} placeholder={kind === 'character' ? L('z. B. Hauptfigur, Gegenspielerin', 'e.g. protagonist, antagonist') : L('z. B. Dorf, Wohnung, Schiff', 'e.g. village, flat, ship')} data-i18n-ignore onText={(text) => patch({ role: text || undefined })} />
             </label>
             <label>{L('Auch genannt', 'Also called')}
-              <input value={(entry.aliases ?? []).join(', ')} placeholder={L('Spitznamen, Kurzformen (mit Komma)', 'Nicknames, short forms (comma separated)')} data-i18n-ignore onChange={(event) => patch({ aliases: event.target.value.split(',').map((alias) => alias.trim()).filter(Boolean) })} />
+              <StoryInput atBlur value={(entry.aliases ?? []).join(', ')} placeholder={L('Spitznamen, Kurzformen (mit Komma)', 'Nicknames, short forms (comma separated)')} data-i18n-ignore onText={(text) => patch({ aliases: text.split(',').map((alias) => alias.trim()).filter(Boolean) })} />
             </label>
           </div>
           <div className="wm-swatches" role="group" aria-label={L('Farbe', 'Colour')}>
@@ -92,14 +93,14 @@ export function BibleSheets({ kind, entries, binder, scenes, writer, onSave, onO
           </div>
           {entry.fields.map((field, index) => (
             <div key={index} className="wm-field">
-              <input className="wm-field-label" value={field.label} aria-label={L('Feldname', 'Field name')} data-i18n-ignore onChange={(event) => patch({ fields: entry.fields.map((item, at) => (at === index ? { ...item, label: event.target.value } : item)) })} />
-              <textarea rows={2} value={field.value} aria-label={field.label} data-i18n-ignore onChange={(event) => patch({ fields: entry.fields.map((item, at) => (at === index ? { ...item, value: event.target.value } : item)) })} />
+              <StoryInput className="wm-field-label" value={field.label} aria-label={L('Feldname', 'Field name')} data-i18n-ignore onText={(label) => patch({ fields: entry.fields.map((item, at) => (at === index ? { ...item, label } : item)) })} />
+              <StoryTextarea rows={2} value={field.value} aria-label={field.label} data-i18n-ignore onText={(value) => patch({ fields: entry.fields.map((item, at) => (at === index ? { ...item, value } : item)) })} />
               <button type="button" className="wm-icon" title={L('Feld entfernen', 'Remove field')} onClick={() => patch({ fields: entry.fields.filter((_, at) => at !== index) })}><Trash2 size={13} /></button>
             </div>
           ))}
           <button type="button" className="secondary-button wm-small" onClick={() => patch({ fields: [...entry.fields, { label: L('Neues Feld', 'New field'), value: '' }] })}><Plus size={13} /> {L('Feld', 'Field')}</button>
           <label className="wm-sheet-notes">{L('Notizen', 'Notes')}
-            <textarea rows={8} value={entry.notes ?? ''} data-i18n-ignore onChange={(event) => patch({ notes: event.target.value || undefined })} />
+            <StoryTextarea rows={8} value={entry.notes ?? ''} data-i18n-ignore onText={(text) => patch({ notes: text || undefined })} />
           </label>
           <section className="wm-appearances">
             <h4>{L('Kommt vor in', 'Appears in')} ({found.length})</h4>
@@ -179,10 +180,10 @@ export function Timeline({ events, characters, places, binder, writer, onSave, o
               </div>
               <div className="wm-event-body">
                 <div className="wm-sheet-row">
-                  <input className="wm-event-when" value={event.when ?? ''} placeholder={L('Wann? (z. B. Tag 3, Morgen)', 'When? (e.g. day 3, morning)')} data-i18n-ignore onChange={(change) => onSave({ ...event, when: change.target.value || undefined })} />
-                  <input className="wm-event-title" value={event.name} aria-label={L('Ereignis', 'Event')} data-i18n-ignore onChange={(change) => onSave({ ...event, name: change.target.value })} />
+                  <StoryInput className="wm-event-when" value={event.when ?? ''} placeholder={L('Wann? (z. B. Tag 3, Morgen)', 'When? (e.g. day 3, morning)')} data-i18n-ignore onText={(text) => onSave({ ...event, when: text || undefined })} />
+                  <StoryInput className="wm-event-title" value={event.name} aria-label={L('Ereignis', 'Event')} data-i18n-ignore onText={(name) => onSave({ ...event, name })} />
                 </div>
-                <textarea rows={2} value={event.notes ?? ''} placeholder={L('Was passiert?', 'What happens?')} data-i18n-ignore onChange={(change) => onSave({ ...event, notes: change.target.value || undefined })} />
+                <StoryTextarea rows={2} value={event.notes ?? ''} placeholder={L('Was passiert?', 'What happens?')} data-i18n-ignore onText={(text) => onSave({ ...event, notes: text || undefined })} />
                 <div className="wm-event-links">
                   <Chips ids={event.scenes ?? []} options={scenes} placeholder={L('+ Szene', '+ Scene')} onChange={(ids) => onSave({ ...event, scenes: ids })} />
                   <Chips ids={event.characters ?? []} options={characters.map((entry) => ({ id: entry.id, name: entry.name }))} placeholder={L('+ Figur', '+ Character')} onChange={(ids) => onSave({ ...event, characters: ids })} />

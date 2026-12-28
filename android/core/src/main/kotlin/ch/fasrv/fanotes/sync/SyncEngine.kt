@@ -2127,7 +2127,7 @@ class SyncEngine(
                 table.files[path] = LocalBase(entry.id, entry.revision, sent.plainSha256, sent.size, 0L, sent.identity, sent.blank, sent.created)
                 if (here != null) listSettled(table, path, sent.goneSeen)
                 table.uploads.remove(path)
-                openSent[entry.id] = sent.baseRevision
+                openSent.found(entry.id, sent.baseRevision)
                 idIndex[entry.id] = path
                 return ApplyResult("noop", path)
             }
@@ -3210,8 +3210,7 @@ class SyncEngine(
      */
     private fun sentSlot(key: String, id: String) = sha256Hex("fanotes-sync-sent\n$key\n$id".toByteArray(Charsets.UTF_8))
 
-    /** Files with a record not known to be settled, and the revision their last upload built on. */
-    private val openSent = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val openSent = OpenSentRecords()
     private val sentKeyLock = Mutex()
 
     /** Best effort: without the record a lost answer ends with both versions kept. */
@@ -3226,32 +3225,21 @@ class SyncEngine(
                 }
             }
             val slot = sentSlot(key, id)
-            val known = parseSentUploads(current.readMergeBase(slot)).filter { it.sha256 != upload.sha256 }
-            current.writeMergeBase(slot, encodeSentUploads((known + upload).takeLast(MAX_SENT_PER_FILE)))
-            openSent[id] = upload.baseRevision
+            openSent.remember(id, upload.baseRevision) {
+                val known = parseSentUploads(current.readMergeBase(slot)).filter { it.sha256 != upload.sha256 }
+                current.writeMergeBase(slot, encodeSentUploads((known + upload).takeLast(MAX_SENT_PER_FILE)))
+            }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (_: Exception) {
         }
     }
 
-    /** After [table] was written: a record of uploads that built on another version than the one known now has done its work. */
+    /** After [table] was written: a record of uploads that built on an older version than the one known now has done its work. */
     private suspend fun forgetSettledSent(table: EngineState) {
         val key = table.sentKey ?: return
-        if (openSent.isEmpty()) return
         val current = host ?: return
-        val revisions = table.files.values.associate { it.id to it.revision }
-        for ((id, base) in openSent.toList()) {
-            if (base == (revisions[id] ?: 0L)) continue
-            try {
-                current.writeMergeBase(sentSlot(key, id), null)
-                openSent.remove(id, base)
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                // Left where it is: it names one version of one file and can settle nothing else.
-            }
-        }
+        openSent.forgetSettled({ table.files.values.associate { it.id to it.revision } }) { id -> current.writeMergeBase(sentSlot(key, id), null) }
     }
 
     /** The upload of this device that [entry] is, or null. Throws [LocalReadFailed] when that cannot be told now: the entry waits. */
@@ -4718,6 +4706,49 @@ class SyncEngine(
             }
         }
         return done.await()
+    }
+}
+
+/**
+ * The files with a record of uploads not known to be settled, and the revision their last upload built on. Uploads run side by side
+ * and each may save the state: saving it for one file must not take away the record another one has just written. The lock is
+ * held while a record is written or removed, never during an upload.
+ */
+internal class OpenSentRecords {
+    private val open = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lock = Mutex()
+
+    suspend fun remember(id: String, base: Long, write: suspend () -> Unit) = lock.withLock {
+        write()
+        open[id] = base
+    }
+
+    /** A record of an earlier start turned out to tell of the version the server has. */
+    fun found(id: String, base: Long) {
+        open[id] = base
+    }
+
+    /** Removes the records of the files whose version in [revisions] is newer than the one their last upload built on. */
+    suspend fun forgetSettled(revisions: () -> Map<String, Long>, remove: suspend (String) -> Unit) {
+        val seen = open.toList()
+        if (seen.isEmpty()) return
+        val known = revisions()
+        for ((id, base) in seen) {
+            // An upload can build on a newer version than the state has (a deletion the server just told of): not settled.
+            if ((known[id] ?: continue) <= base) continue
+            try {
+                lock.withLock {
+                    if (open[id] == base) {
+                        remove(id)
+                        open.remove(id)
+                    }
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Left where it is: it names one version of one file and can settle nothing else.
+            }
+        }
     }
 }
 
