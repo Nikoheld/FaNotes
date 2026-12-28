@@ -20,7 +20,7 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { germanIndexOf } = require('./german-search.cjs')
-const { renameWithRetry } = require('./fs-retry.cjs')
+const { replaceRead } = require('./replace-read.cjs')
 const { stemGroupTaken } = require('./note-companions.cjs')
 const { foldPath, folderExistsIn, parseExclusionList } = require('./exclusion-list.cjs')
 
@@ -1358,11 +1358,11 @@ const createVault = ({ root, excluded = [], folders = {}, newNotes = null, versi
     await require('./note-history.cjs').recordNoteHistorySnapshot(await realRoot(), rel, before, { force }).catch(() => {})
     const temp = await writeTemp(real, data, expected.mode & 0o777)
     try {
-      const current = await fsp.stat(real)
-      if (current.mtimeMs !== expected.mtimeMs || current.size !== expected.size || current.ino !== expected.ino) {
-        throw new McpError(CHANGED, 'conflict')
-      }
-      await renameWithRetry(temp, real)
+      await replaceRead(temp, real, async () => {
+        const current = await fsp.lstat(real).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
+        if (!current || current.mtimeMs !== expected.mtimeMs || current.size !== expected.size || current.ino !== expected.ino) throw new McpError(CHANGED, 'conflict')
+        return current
+      })
     } catch (error) {
       await fsp.rm(temp, { force: true }).catch(() => {})
       throw error

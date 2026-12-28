@@ -3,7 +3,8 @@ name: Android app
 # The FaNotes tablet app (android/app, ch.fasrv.fanotes) and the shared Kotlin core (android/core) of both apps.
 # - core: the core and sync tests on every pull request (both apps build core, and its tests read desktop files:
 #   the merge fixtures, en.json, App.tsx, DrawingBoard.tsx, and the real sync server and desktop sync engine for
-#   CrossClientSyncTest, which needs fanotes/node_modules). Kanti+ (android-companion.yml) does not run them again.
+#   the two-device tests, which need fanotes/node_modules). Kanti+ (android-companion.yml) does not run them again.
+#   One job per group of android/core-test-groups.sh. core-complete keeps the old name and counts: every class ran once.
 # - scripts, build, tests, tests-complete: only when the tablet app can be affected (the paths in the "changes" job).
 #   build: both builds (the GitHub sideload APK and the Google Play App Bundle, unsigned here) and the Play bundle
 #   checks. tests: ALL unit tests of :app, in four shards by class name (android/app/build.gradle.kts,
@@ -55,6 +56,11 @@ permissions:
   # The "changes" job lists the pull request's files, or on main the earlier runs.
   pull-requests: read
   actions: read
+
+env:
+  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   changes:
@@ -121,24 +127,35 @@ jobs:
           node fanotes/scripts/check-release-publish.mjs
 
   core:
-    name: Core and sync tests (both apps)
+    name: Core tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # A group takes 5 to 12 minutes. The classes of the package vault wait for the disk about 600,000 times, most of all
+    # TrashRestoreFaultTest, which is in "rest": 1 ms more per wait is 10 minutes more. So "rest" has the widest limit.
+    timeout-minutes: ${{ matrix.shard == 'rest' && 40 || 30 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The groups of android/core-test-groups.sh. core-complete is red when one of them is missing here.
+        shard: [lists, sync, vault, rest]
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha || github.sha }}
+      # "rest" holds no two-device test, the only ones that start node.
       - uses: actions/setup-node@v5
+        if: matrix.shard != 'rest'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: fanotes/package-lock.json
-      - name: Desktop dependencies for the cross-client sync test
+      - name: Desktop dependencies for the two-device tests
+        if: matrix.shard != 'rest'
         working-directory: fanotes
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: npm ci --no-audit --no-fund
       - name: PDF marks of the tablet land at the same place on the desktop
+        if: matrix.shard == 'vault'
         run: node fanotes/scripts/check-pdf-marks-tablet.mjs
       - uses: actions/setup-java@v5
         with:
@@ -146,7 +163,8 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          # One group on main writes the cache; four would crowd out the others.
+          cache-read-only: ${{ github.ref != 'refs/heads/main' || matrix.shard != 'rest' }}
       - name: Gradle settings for CI
         # The runner's cores and memory, and the build cache, which
         # setup-gradle stores with the Gradle home. Test tasks never come from it (android/build.gradle.kts).
@@ -159,22 +177,53 @@ jobs:
           org.gradle.configuration-cache=true
           EOF
       - name: Regular expressions compile with Android's engine (ICU)
+        if: matrix.shard == 'rest'
         run: python3 android/scripts/check-android-regex.py
-      - name: Core and sync tests
+      - name: Core tests, group ${{ matrix.shard }}
         working-directory: android
         env:
-          # The cross-client sync test fails instead of skipping when node or fanotes/node_modules is missing.
+          # The two-device tests fail instead of skipping when node or fanotes/node_modules is missing.
           FANOTES_CROSS_SYNC: required
+          GROUP: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           chmod +x gradlew
-          # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
+          # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures, and only
+          # before the first test: a test never gets a second try.
           for attempt in 1 2 3 4; do
-            if ./gradlew :core:test --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
-            if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
+            if ./core-test-groups.sh "$GROUP" -- --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            if [ "$attempt" -eq 4 ] || grep -q '^\[core tests\]' "$RUNNER_TEMP/gradle.log" || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
             echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
             sleep $((attempt * 90))
           done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: core-test-results-${{ matrix.shard }}
+          path: android/core/build/test-results/test/*.xml
+          retention-days: 7
+
+  core-complete:
+    # scripts/release/checks.mjs and the merge rules read this name.
+    name: Core and sync tests (both apps)
+    needs: core
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every group is green (not red, cancelled or skipped)
+        env:
+          RESULT: ${{ needs.core.result }}
+        run: echo "core tests - $RESULT"; test "$RESULT" = success
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-test-results-*
+          path: ${{ runner.temp }}/results
+      - name: The groups together are all test classes, each once
+        run: android/core-test-groups.sh verify "$RUNNER_TEMP/results"
 
   build:
     # The tests have their own jobs below. The name stays: scripts/release/checks.mjs reads it.

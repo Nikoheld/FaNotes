@@ -42,6 +42,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   # Each lagged round (round 1: CPU x6 and 900 ms main-process lag, round 2: CPU x10 and 400 ms) on each vault runs as
   # its own parallel job: the same 2 rounds x 5 sequences x 5 notes per vault as one job ran one after the other. Every

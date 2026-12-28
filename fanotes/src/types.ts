@@ -1143,6 +1143,8 @@ export type FaNotesApi = {
   /** `known`: the text of the file these pages come from, null for none; what the file has gained since stays. The answer is the text of the file when that is not `source`. */
   writePdfSidePages?: (relativePath: string, source: string, known?: string | null) => Promise<boolean | string>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
+  /** Which file a PDF note has now; other words once that file was replaced or rewritten. */
+  notePdfFile?: (relativePath: string) => Promise<string>
   /** Account statistics files of the vault (`.fanotes/stats/<device>.json`), desktop only. */
   readAccountStats?: () => Promise<Array<{ device: string; text: string; unreadable?: boolean }>>
   writeAccountStats?: (device: string, text: string) => Promise<boolean>

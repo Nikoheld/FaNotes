@@ -20,4 +20,15 @@ class PdfSearchTest {
         assertTrue(hits[0].excerpt.contains("Ausschnitt") || hits[0].excerpt.length < 80)
         assertEquals(400, searchPdfPages(List(20) { "wort ".repeat(30) }, "wort").size)
     }
+
+    @Test
+    fun aSearchStartsAtThePageBeingRead() {
+        val hits = searchPdfPages(listOf("Beta", "leer", "Beta und Beta", "leer"), "beta")
+        assertEquals(0, firstPdfHitFrom(hits, 1))
+        assertEquals(1, firstPdfHitFrom(hits, 2))
+        assertEquals(1, firstPdfHitFrom(hits, 3))
+        // Nothing further on: around to the first.
+        assertEquals(0, firstPdfHitFrom(hits, 4))
+        assertEquals(0, firstPdfHitFrom(emptyList(), 3))
+    }
 }

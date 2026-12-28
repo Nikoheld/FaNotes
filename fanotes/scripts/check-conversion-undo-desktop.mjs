@@ -87,6 +87,7 @@ const scene = async (name, { keep, drawing = false, fanote = false, md = false }
       await sleep(1500)
     },
     /** How the app's ink writes behave from now on: `{ delay }`, `{ fail }`, null for normal. */
+    inkHeld: () => fs.existsSync(path.join(profile.configHome, 'ink-held.log')),
     inkWrites: (order) => { const at = path.join(profile.configHome, 'ink-writes.json'); if (order) fs.writeFileSync(at, JSON.stringify(order)); else fs.rmSync(at, { force: true }) },
     /** The power goes. */
     kill: async () => {
@@ -277,6 +278,7 @@ const scenes = {
     h.inkWrites({ delay: 1500 })
     let watched = h.watch()
     await h.key('Control+z'); await h.reaches('undone while ink is written slowly', h.own, false)
+    h.ok('that ink was really written slowly', h.inkHeld())
     await h.key('Control+y'); await h.reaches('redone', 0, true)
     for (const key of ['Control+z', 'Control+y', 'Control+z', 'Control+y', 'Control+z']) { await h.page.keyboard.press(key); await sleep(250) }
     await h.reaches('back and forth faster than the writes', h.own, false)
