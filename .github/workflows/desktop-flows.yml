@@ -97,6 +97,7 @@ on:
       - 'fanotes/scripts/check-lasso-two-devices-electron.mjs'
       - 'fanotes/scripts/check-tool-width-keys-electron.mjs'
       - 'fanotes/scripts/check-pen-keys-at-once-electron.mjs'
+      - 'fanotes/scripts/check-pen-one-bar-electron.mjs'
       - 'fanotes/scripts/check-pen-escape-electron.mjs'
       - 'fanotes/scripts/check-pen-menus-pdf-page-electron.mjs'
       - 'fanotes/scripts/check-picture-note-ink-electron.mjs'
