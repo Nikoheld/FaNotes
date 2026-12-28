@@ -6,6 +6,7 @@ import { parseAnnotations, payloadHoldsPlacedText, type NoteAnnotation } from '.
 import { parseOfficeSource, type OfficeSource } from '../../electron/officeSource.mjs'
 import { parsePageStats, type PageStats } from './pageStats'
 import { isPaperStyle } from './paperStyles'
+import { isZeroedFile } from './zeroedFile'
 import { canonicalMetaBytes, isMetaJsonPath } from './sync/metaMerge'
 import type { PaperStyle } from '../types'
 import {
@@ -331,9 +332,10 @@ const fanoteIdentityBytes = (bytes: Uint8Array, logicalOfEntry: (entry: ZipEntry
   }
 }
 
-/** Blank means no prose and no ink. A truncated famd is unreadable and must not be uploaded. */
+/** Blank means no prose and no ink. A truncated famd, and any file with zeros for its content, is unreadable and must not be uploaded. */
 export const noteSyncKind = (path: string, bytes: Uint8Array): NoteSyncKind => {
   if (!bytes.byteLength) return 'blank'
+  if (isZeroedFile(path, bytes)) return 'unreadable'
   if (isFanoteSyncPath(path)) return fanoteSyncKind(bytes)
   if (!isFamdSyncPath(path)) return 'present'
   let text: string
@@ -401,6 +403,7 @@ export const judgeNoteBytes = (path: string, bytes: Uint8Array): NoteJudgement =
 
 const judgeFamdBytes = (bytes: Uint8Array, withCanonical: boolean): NoteJudgement => {
   if (!bytes.byteLength) return { kind: 'blank', identity: bytes, canonical: bytes }
+  if (isZeroedFile('note.famd', bytes)) return { kind: 'unreadable', identity: null, canonical: bytes }
   let text: string
   let parsed: ReturnType<typeof parseFamd>
   try {

@@ -9,6 +9,7 @@ import ch.fasrv.fanotes.famd.canonicalSyncBytes
 import ch.fasrv.fanotes.famd.identitySyncBytes
 import ch.fasrv.fanotes.famd.isoNow
 import ch.fasrv.fanotes.famd.isFamdSyncPath
+import ch.fasrv.fanotes.famd.isOnlyZeros
 import ch.fasrv.fanotes.famd.noteSyncKind
 import ch.fasrv.fanotes.famd.withLocalPageStats
 import ch.fasrv.fanotes.json.JsonValue
@@ -2406,7 +2407,7 @@ class SyncEngine(
                 val expectedSha = if (local != null && changedLocal == null && remoteKind == NoteSyncKind.BLANK && local.kind == NoteSyncKind.PRESENT) null else local?.let { sha256Hex(it.bytes) }
                 var conflictToRecord: SyncConflict? = null
                 var copyWritten: String? = null
-                if (local != null && !storyAdopt && changedLocal != null) {
+                if (local != null && !storyAdopt && changedLocal != null && !isOnlyZeros(local.bytes)) {
                     val at = java.time.Instant.ofEpochMilli(options.now())
                     val copyPath = freeConflictCopyPath(path, at, currentHost)
                     currentHost.write(copyPath, local.bytes, at.toEpochMilli())
@@ -3059,6 +3060,17 @@ class SyncEngine(
             // A date that is not the common version's has to be judged, or kept from the account: [uploadPath] does both.
             val common = loadNoteBase(path, base, syncKeys, currentHost)?.let { parseFanoteBase(it, base!!.sha256) }?.created
             if (madeAtAnotherTime(here, common)) return null
+        }
+        if (!fanote && currentHost.openStream(path)?.use { withContext(Dispatchers.IO) { isOnlyZeros(it) } } == true) {
+            // What a power cut left. A large file comes back in the background; without that, [uploadPath] restores it.
+            val cipherBytes = (base?.size ?: 0L) + SYNC_ENCRYPTION_OVERHEAD_BYTES
+            val back = base != null && !base.blank && path !in table.replaced
+            if (back && !takesBackgroundDownload(path, cipherBytes, currentHost)) return null
+            log("warn", "“$path” could not be read, so it was not uploaded.", "unreadable", path)
+            uploadProblem(entry, FileSyncProblem.UNREADABLE, DAMAGED_NOTE_MESSAGE)
+            if (back) queueBackgroundDownload(BackgroundDownload(base!!.id, base.revision, cipherBytes, path, base.sha256, null, restore = true))
+            else damagedHere += path
+            return "skipped"
         }
         val edits = editCounts[path]
         val goneSeen = goneCounts[path]
@@ -3827,28 +3839,31 @@ class SyncEngine(
             if (united != null) return restoreListWith(entry, base, localBytes, plain, united, copy, goneSeen, download.revision, table, syncKeys, active, currentHost, depth)
         }
         val at = java.time.Instant.ofEpochMilli(options.now())
-        val copyPath = freeConflictCopyPath(entry.path, at, currentHost)
-        currentHost.write(copyPath, localBytes, at.toEpochMilli())
+        // Of a file with nothing but zeros in it there is nothing to keep.
+        val copyPath = if (isOnlyZeros(localBytes)) null else freeConflictCopyPath(entry.path, at, currentHost)
+        if (copyPath != null) currentHost.write(copyPath, localBytes, at.toEpochMilli())
         val stat = currentHost.writeIfUnchanged(entry.path, plain, at.toEpochMilli(), sha256Hex(localBytes))
         if (stat == null) {
-            runCatching { currentHost.remove(copyPath) }
+            if (copyPath != null) runCatching { currentHost.remove(copyPath) }
             return "skipped"
         }
-        val conflict = SyncConflict(entry.path, copyPath, isoNow(at.toEpochMilli()))
-        table.conflicts.add(conflict)
+        val conflict = copyPath?.let { SyncConflict(entry.path, it, isoNow(at.toEpochMilli())) }
+        if (conflict != null) table.conflicts.add(conflict)
         if (table.conflicts.size > 50) table.conflicts.removeAt(0)
-        if (refused) {
+        if (conflict == null) {
+            log("warn", "“${entry.path}” held nothing but zeros here, as after a power cut. The server copy was restored.", "restored", entry.path, "zeros")
+        } else if (refused) {
             log("warn", "The server refused “${entry.path}” because it is empty or much shorter than the copy there. The local copy is now “$copyPath”, and the server copy was restored.", "conflict", entry.path, "refused-short")
         } else {
             log("warn", "“${entry.path}” was empty locally. That copy is now “$copyPath”, and the server copy was kept.", "conflict", entry.path, "was-empty")
         }
-        options.onConflict(conflict)
+        if (conflict != null) options.onConflict(conflict)
         publish(state.value.copy(conflicts = table.conflicts.toList()))
         val identity = identitySyncBytes(entry.path, plain)?.let { sha256Hex(it) }.orEmpty()
         // The file now holds the downloaded revision, so that is the base the next upload names.
         table.files[entry.path] = base.copy(revision = download.revision, sha256 = sha256Hex(plain), size = stat.size, mtimeMs = stat.mtimeMs, contentSha256 = identity, blank = false, created = dateHere(entry.path, plain))
         options.onApplied(listOf(entry.path), emptyList())
-        return "conflict"
+        return if (copyPath == null) "resolved" else "conflict"
     }
 
     /** Whether the server's guard refuses a file of [now] bytes over one of [before]: it counts the encrypted sizes (sync-api.mjs). */
@@ -4248,7 +4263,7 @@ class SyncEngine(
                     } == base.contentSha256)
                 )
             if (!unchanged) return "declined"
-        } else if (local != null) {
+        } else if (local != null && currentHost.openStream(item.path)?.use { withContext(Dispatchers.IO) { isOnlyZeros(it) } } != true) {
             // A vanished file that is back: the next scan sees it.
             return "dropped"
         }
@@ -4339,6 +4354,11 @@ class SyncEngine(
                 if (kind == NoteSyncKind.BLANK && local != null) return "declined"
                 fanoteFileIdentity(plain).orEmpty()
             } else {
+                // What a power cut left on another device is no version of the file.
+                if (withContext(Dispatchers.IO) { plain.inputStream().use { isOnlyZeros(it) } }) {
+                    dropPart()
+                    return "failed"
+                }
                 meta.sha256
             }
             val written = cycleLock.withLock {
