@@ -951,20 +951,78 @@ export const shiftCursor = (view: CalendarViewId, cursor: Date, delta: number) =
   return addDays(cursor, delta)
 }
 
-export const searchOccurrences = (occurrences: CalendarOccurrence[], query: string, calendars: CalendarDef[]) => {
+/** Which events have `query` in their title, place, notes, note or calendar. */
+const eventMatcher = (query: string, calendars: CalendarDef[]) => {
   const needle = query.trim().toLocaleLowerCase('de')
-  if (!needle) return occurrences
   const names = new Map(calendars.map((calendar) => [calendar.id, calendar.name.toLocaleLowerCase('de')]))
-  return occurrences.filter((occurrence) => {
-    const haystack = [
-      occurrence.event.title,
-      occurrence.event.location,
-      occurrence.event.notes,
-      occurrence.event.notePath,
-      names.get(occurrence.event.calendarId) ?? '',
-    ].join('\n').toLocaleLowerCase('de')
-    return haystack.includes(needle)
-  })
+  return (event: CalendarEvent) => [event.title, event.location, event.notes, event.notePath, names.get(event.calendarId) ?? '']
+    .join('\n').toLocaleLowerCase('de').includes(needle)
+}
+
+export const searchOccurrences = (occurrences: CalendarOccurrence[], query: string, calendars: CalendarDef[]) => {
+  if (!query.trim()) return occurrences
+  const matches = eventMatcher(query, calendars)
+  return occurrences.filter((occurrence) => matches(occurrence.event))
+}
+
+/** The first instance of `event` that starts at or after `limit` (forward), or the last one that is over by `limit`. */
+const nearestInstance = (event: CalendarEvent, limit: Date, forward: boolean): CalendarOccurrence | null => {
+  const bounds = eventBounds(event)
+  if (!bounds) return null
+  const duration = bounds.end.getTime() - bounds.start.getTime()
+  if (duration <= 0) return null
+  const until = event.recurrenceUntil ? parseDateKey(event.recurrenceUntil) : null
+  const untilEnd = until ? addDays(until, 1) : null
+  const spanDays = Math.max(1, Math.round(duration / 86_400_000))
+  const endOf = (start: Date) => (event.allDay ? addDays(start, spanDays) : new Date(start.getTime() + duration))
+  const skipped = new Set(event.exceptionDates)
+  const interval = event.recurrenceInterval && event.recurrenceInterval > 1 ? event.recurrenceInterval : 1
+  // A series that ended long ago: backwards from its end, not from the shown days.
+  const from = !forward && untilEnd && untilEnd < limit ? untilEnd : limit
+  let best: Date | null = null
+  for (const series of seriesFor(event, bounds.start)) {
+    // The step is an estimate a little too early: forwards it is walked up from there, backwards from a few steps later.
+    const near = firstStepFor(series.origin, event.recurrence, from, 0, interval)
+    const last = event.recurrence === 'none' ? 0 : forward ? near + 500 : near + 3
+    for (let step = forward ? near : last; forward ? step <= last : step >= 0; step += forward ? 1 : -1) {
+      const start = series.at(step)
+      if (forward ? (untilEnd && start >= untilEnd) || (best && start >= best) : best && start <= best) break
+      if (skipped.has(dateKey(start)) || (untilEnd && start >= untilEnd)) continue
+      if (forward ? start < limit : endOf(start) > limit) continue
+      best = start
+      break
+    }
+  }
+  return best && { event, start: best, end: endOf(best), key: `${event.id}@${dateKey(best)}` }
+}
+
+/**
+ * The nearest event with `query` outside the days that are shown: `forward` the first one after them, else the last one
+ * before them. Nothing on that side: the nearest one on the other side. Asked with every letter, so it goes from event to
+ * event and never through the days in between.
+ */
+export const nextSearchMatch = (document: CalendarDocument, query: string, shown: { start: Date, end: Date }, forward: boolean): CalendarOccurrence | null => {
+  if (!query.trim()) return null
+  const visible = new Set(document.calendars.filter((calendar) => calendar.visible).map((calendar) => calendar.id))
+  const matches = eventMatcher(query, document.calendars)
+  const events = document.events.filter((event) => visible.has(event.calendarId) && matches(event))
+  const nearest = (ahead: boolean) => {
+    let best: CalendarOccurrence | null = null
+    // Day keys sort like days: what is over, on the other side or farther away than the best one so far needs no calculation.
+    const edge = dateKey(ahead ? shown.end : shown.start)
+    let bestKey = ''
+    for (const event of events) {
+      const first = event.start.slice(0, 10)
+      const last = event.recurrence === 'none' ? first : event.recurrenceUntil ?? '9999-12-31'
+      if (ahead ? last < edge || (bestKey && first > bestKey) : first > edge || last < bestKey) continue
+      const found = nearestInstance(event, ahead ? shown.end : shown.start, ahead)
+      if (!found || (best && (ahead ? found.start >= best.start : found.start <= best.start))) continue
+      best = found
+      bestKey = dateKey(found.start)
+    }
+    return best
+  }
+  return nearest(forward) ?? nearest(!forward)
 }
 
 export const minutesSinceMidnight = (date: Date) => date.getHours() * 60 + date.getMinutes()

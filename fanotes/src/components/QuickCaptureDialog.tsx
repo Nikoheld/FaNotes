@@ -36,7 +36,7 @@ export function QuickCaptureDialog({ onSave, onClose }: { onSave: (text: string)
     >
       <textarea
         className="quick-capture__text"
-        autoFocus
+        // Not `autoFocus`: the dialog then would not know where the cursor was, and could not put it back.
         data-autofocus=""
         value={text}
         placeholder={uiText('Was fällt dir ein? Aufgabe, Idee, Frage …', 'What came to mind? Task, idea, question …')}
