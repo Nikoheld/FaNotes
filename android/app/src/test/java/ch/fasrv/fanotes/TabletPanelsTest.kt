@@ -118,6 +118,7 @@ class TabletPanelsTest {
     @After
     fun close() {
         FaNotesViewModel.vaultIo = kotlinx.coroutines.Dispatchers.IO
+        FaNotesViewModel.noteIo = kotlinx.coroutines.Dispatchers.IO
         if (::window.isInitialized) window.pause().stop().destroy()
         idle()
     }
@@ -671,7 +672,7 @@ class TabletPanelsTest {
         fun go() = held.countDown()
     }
 
-    private fun slowDisk() = SlowDisk().also { FaNotesViewModel.vaultIo = it }
+    private fun slowDisk() = SlowDisk().also { FaNotesViewModel.noteIo = it }
 
     /** A tap on a row, and then what Android does when a key ends the touch mode: the first button gets the focus. */
     private fun tapInTheList(name: String) {

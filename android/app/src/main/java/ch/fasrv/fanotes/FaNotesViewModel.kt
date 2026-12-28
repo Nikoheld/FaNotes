@@ -898,7 +898,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (saves) if (open.value?.path == path) saveNow() else saveToLeave()
                 val leaving = open.value?.path
                 val revision = editRevision
-                val read = withContext(vaultIo) { hold.take(); readForPane(path, shown = leaving == path) }
+                val read = withContext(noteIo) { hold.take(); readForPane(path, shown = leaving == path) }
                 val note = if (read.missing == null) sheetsStay(read.note) else read.note
                 if (generation != openGeneration) return@launch
                 if (ch.fasrv.fanotes.vault.isFanotePath(note.path) && !ch.fasrv.fanotes.vault.isFanotePath(path)) {
@@ -9168,6 +9168,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         /** Where the tree is read. Tests swap in an immediate dispatcher, so a read finishes before the caller continues. */
         @androidx.annotation.VisibleForTesting
         internal var vaultIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+
+        /** Where a note is read for the page: not where the tree is read, a note opens while the tree is still under way. */
+        @androidx.annotation.VisibleForTesting
+        internal var noteIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
     }
 }
 
