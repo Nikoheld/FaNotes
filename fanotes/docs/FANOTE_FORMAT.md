@@ -1136,8 +1136,10 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    9. It has `ink.pdfLayout`: the **PDF**.
    10. Else: **unclear**.
 
-   Step 9 needs the layout to be recorded. Kanti+ (on a new PDF) and the desktop (from 2026.12.1) record it; the tablet
-   app does not yet, so its handwriting on a PDF beside a typed note is unclear.
+   Step 9 needs the layout to be recorded. Kanti+ (on a new PDF), the desktop (from 2026.12.1) and the tablet app record
+   it. The tablet app does so with a save that happens anyway, and never while a text note of the name is beside the PDF
+   (looked up in the write lock, right before the write); a record that is there already stays. Handwriting of an older
+   tablet app beside a typed note is unclear until then.
 
    The answer is formed again inside the write lock, from the files as they are before the write, right before every
    write, rename, move and delete. The answer from opening a note is good for showing only.
