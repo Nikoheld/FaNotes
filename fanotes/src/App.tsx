@@ -12657,7 +12657,6 @@ export default function App({ startupBootstrap }: AppProps) {
                             title={splitTab.title}
                             inputDisabled={Boolean(tabHolds[splitTab.path])}
                             toolbarSlotId={SPLIT_PDF_TOOLBAR_SLOT_ID}
-                            autoFit={false}
                             onOpenUrl={isWeb ? undefined : (url) => { void openHyperlink(url, splitTab.path) }}
                             onCopyPageLink={isWeb ? undefined : (page) => copyPdfPageLink(splitTab.path, page)}
                             quotes={readPdfMarks(splitTab.content)}
