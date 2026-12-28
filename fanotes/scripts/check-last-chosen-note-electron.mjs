@@ -54,6 +54,9 @@ const inkText = async (name) => (name.endsWith('.fanote') ? (await store.readFan
 const strokesIn = async (name) => { try { return parseFamd(await inkText(name)).payload.ink.strokes.length } catch { return -1 } }
 const orders = path.join(profile.configHome, 'ink-writes.json')
 const slow = (order) => (order ? fs.writeFileSync(orders, JSON.stringify(order)) : fs.rmSync(orders, { force: true }))
+// Without this a case whose order never reached the write would prove nothing, or blame the app for a note that rightly opened.
+const heldWrites = () => { try { return fs.readFileSync(path.join(profile.configHome, 'ink-held.log'), 'utf8').split('\n').filter(Boolean) } catch { return [] } }
+const didWait = (before, label) => ok(`${label}: the write that had to wait did so`, heldWrites().length > before, heldWrites().slice(before).join(' '))
 
 let app = null
 let browser = null
@@ -144,11 +147,13 @@ try {
   if (process.env.PART !== 'moments') {
     for (const [home, other] of PAIRS) {
       const { had, otherHad } = await ready(home, other)
+      const before = heldWrites().length
       slow({ delay: true, archive: true })
       await draw()
       await thereAndBack(home, other)
       slow(null)
       await settled(home, other, had, otherHad, 1, path.extname(home))
+      didWait(before, path.extname(home))
     }
   }
 
@@ -158,10 +163,12 @@ try {
     for (const [label, order] of [['a write 150 ms late', { delay: 150 }], ['a write 1.5 s late', { delay: 1500 }], ['an answer 1.5 s late', { after: 1500 }], ['a page read 0.8 s late', { delay: 600, read: 800 }]]) {
       if (!only(label)) continue
       const { had, otherHad } = await ready(home, other)
+      const before = heldWrites().length
       slow(order)
       await draw()
       await thereAndBack(home, other)
       await settled(home, other, had, otherHad, 1, label)
+      didWait(before, label)
       slow(null)
     }
     if (only('pen down')) {

@@ -1114,7 +1114,7 @@ export type FaNotesApi = {
   renameEntry: (relativePath: string, nextName: string, vaultId?: string) => Promise<string>
   /** Copies a folder with everything in it (notes, sidecars, images) next to it as "<name> Kopie"; desktop only. */
   duplicateFolder?: (relativePath: string) => Promise<{ relativePath: string }>
-  moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string) => Promise<string>
+  moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string, restoreName?: string) => Promise<string>
   /** Resolves to an undo token (desktop) when the entry can be restored shortly afterwards. */
   trashEntry: (relativePath: string, vaultId?: string) => Promise<string | null | void>
   /** Desktop only: the other files that the last rename, move or trash of this path really took along; null when there was none. */
@@ -1140,6 +1140,8 @@ export type FaNotesApi = {
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
   writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
+  /** Which file a PDF note has now; other words once that file was replaced or rewritten. */
+  notePdfFile?: (relativePath: string) => Promise<string>
   /** Account statistics files of the vault (`.fanotes/stats/<device>.json`), desktop only. */
   readAccountStats?: () => Promise<Array<{ device: string; text: string; unreadable?: boolean }>>
   writeAccountStats?: (device: string, text: string) => Promise<boolean>

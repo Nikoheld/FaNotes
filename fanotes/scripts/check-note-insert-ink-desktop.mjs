@@ -34,6 +34,10 @@
 //                     comes, and both go, last or first one first; the insertion is taken out while another note is open; the
 //                     window gets narrower during the redo; a stroke of another device arrives during the redo (not .fanote).
 //                     Afterwards every own stroke, and what is left of it, stands where it stood before the insertion
+//   place-held-leave, place-held-shut, place-held-quit  (no PDF; -shut: full) the page of a redone insertion never stands still (a
+//                     picture that does not come), and a stroke is drawn. Another note is chosen, or the tab closed: that happens, and
+//                     nobody is told that the handwriting was not saved. FaNotes is quit: it closes without a question. Each time
+//                     every stroke is in the file afterwards, and in its place
 //   draw-slow-frames         (no PDF) the same as draw-quit on a machine whose frames come 300 ms late
 //   draw-switch, draw-switch-tab  (PDF) a stroke while the note is closed and opened again, and another note is chosen at once, in
 //                     the tree or by its tab: the stroke is in its own note, once, and nowhere else
@@ -89,7 +93,7 @@ const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
 const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'rest-undo', 'rest-redo', 'tidy-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'away-folder', 'away-left', 'away-chosen', 'away-stays', 'away-append', 'away-both', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed', 'draw-quit-late', 'half-draw', 'half-type', 'half-outside', 'half-keys', 'half-fail', 'half-fail-on', 'half-switch', 'half-quit']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'rest-undo', 'rest-redo', 'tidy-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'place-held-leave', 'place-held-quit', 'place-held-shut', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'away-folder', 'away-left', 'away-chosen', 'away-stays', 'away-append', 'away-both', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed', 'draw-quit-late', 'half-draw', 'half-type', 'half-outside', 'half-keys', 'half-fail', 'half-fail-on', 'half-switch', 'half-quit']
 const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
@@ -101,7 +105,7 @@ const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => ((!name.startsWith('draw-switch') && !name.startsWith('away-') && name !== 'draw-quit-late') || format === 'pdf') && (!(name === 'boxes' || name.startsWith('half-')) || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames', 'rest-undo', 'rest-redo', 'tidy-redo', 'redo-older', 'redo-typed'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => ((!name.startsWith('draw-switch') && !name.startsWith('away-') && name !== 'draw-quit-late') || format === 'pdf') && (!(name === 'boxes' || name.startsWith('half-')) || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames', 'rest-undo', 'rest-redo', 'tidy-redo', 'redo-older', 'redo-typed'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (!['press-ready', 'place-held-shut'].includes(name) || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -169,7 +173,10 @@ const run = async (format, size) => {
     throw new Error(`${error.message}; want ${want}, file ${await tally(note).catch(() => '?')}; ${JSON.stringify(await page.evaluate(() => window.__noteInsertTrace?.slice(-4)).catch(() => null))}`)
   })
   const copies = () => fs.readdirSync(profile.vault).filter((name) => /Konflikt|conflict/iu.test(name))
-  const inkWrites = (order) => { const target = path.join(profile.configHome, 'ink-writes.json'); if (order) { fs.writeFileSync(`${target}.new`, JSON.stringify(order)); fs.renameSync(`${target}.new`, target) } else fs.rmSync(target, { force: true }) }
+  // How many writes the app let wait or fail (lib/slow-ink-writes.cjs), and how many there were when the first of a case was ordered.
+  const obeyed = () => ['ink-held.log', 'ink-failed.log'].flatMap((log) => { try { return fs.readFileSync(path.join(profile.configHome, log), 'utf8').split('\n').filter(Boolean) } catch { return [] } }).length
+  let ordered = null
+  const inkWrites = (order) => { if (order?.delay || order?.fail) ordered ??= obeyed(); const target = path.join(profile.configHome, 'ink-writes.json'); if (order) { fs.writeFileSync(`${target}.new`, JSON.stringify(order)); fs.renameSync(`${target}.new`, target) } else fs.rmSync(target, { force: true }) }
 
   const calls = path.join(profile.configHome, 'ink-calls.log')
   let writeOns = 0
@@ -256,6 +263,47 @@ const run = async (format, size) => {
     const pressKept = (k) => page.evaluate((index) => { void window.__takeOut[index]({ stopPropagation() {}, preventDefault() {} }) }, k)
     /** Own strokes are changed, more is put in, or the note is not even open between the insertion and its undo. */
     const changed = async ({ name, note, say, before }) => {
+      if (name.startsWith('place-held')) {
+        const see = async () => {
+          const ink = await inkFile(note)
+          const { height } = await sheet()
+          return { off: Math.max(...ink.strokes.map((stroke) => [numberOf(stroke, size), stroke]).filter(([k]) => k >= 0).map(([k, stroke]) => Math.abs(stroke.points[0].y * height - before.at[k][0][1]))), page: ink.sourceHeight, sheet: height, tally: tallyOf(ink.strokes) }
+        }
+        const unsaved = () => page.locator('[class*="toast"]', { hasText: 'gespeichert werden' }).count()
+        const free = () => page.evaluate(() => { window.__hold?.disconnect(); document.querySelectorAll('[data-held]').forEach((node) => node.remove()) })
+        await untilPut(note, 2, 'inserted'); await atRest(1500)
+        await history('Control+z'); await untilPut(note, 0, 'undone'); await atRest(1500)
+        // As long as this is on the sheet the app takes a picture of it as still to come.
+        await page.evaluate(() => {
+          const put = () => { const paper = document.querySelector('.unified-paper'); if (paper && !paper.querySelector(':scope > [data-held]')) paper.append(Object.assign(document.createElement('i'), { className: 'worksheet-skeleton', hidden: true })); paper?.querySelector(':scope > .worksheet-skeleton[hidden]')?.setAttribute('data-held', '') }
+          put(); window.__hold = new MutationObserver(put); window.__hold.observe(document.body, { childList: true, subtree: true })
+        })
+        await history('Control+Shift+Z'); await untilPut(note, 2, 'redone'); await sleep(1500)
+        const at = await draw()
+        const from = Date.now()
+        if (name === 'place-held-quit') {
+          await quit(app, page); await stop(app, browser)
+          const took = Date.now() - from
+          const there = await until(() => rests(note, `${size}/2/1`), 'the stroke', 8000).then(() => true, () => false)
+          ok(say(`quit while the page is still laid out: it closes by itself, with the stroke in the file (${took} ms)`), there && took < 20_000, await tally(note))
+          await start()
+        } else {
+          if (name === 'place-held-shut') await page.keyboard.press('Control+w'); else await clickFile(page, 'Start')
+          const gone = () => page.evaluate((title) => !(document.querySelector('.note-tab.active')?.getAttribute('title') ?? '').startsWith(title), note)
+          await until(async () => await gone() || await unsaved(), 'an answer', 20_000)
+          ok(say(`the note is left while its page is still laid out (${Date.now() - from} ms)`), await gone() && !await unsaved(), `left ${await gone()}, told that it is not saved ${await unsaved()}`)
+          await sleep(1000)
+        }
+        await free()
+        await openFile(note); await pen()
+        await until(async () => await rests(note, `${size}/2/1`), 'every stroke', 20_000).catch(() => {})
+        await sleep(1500)
+        const now = await see()
+        ok(say('every stroke is in the file once, and there is no conflict copy'), now.tally === `${size}/2/1` && !copies().some((entry) => entry.startsWith(note)), `${now.tally}; ${copies()}`)
+        ok(say('the own strokes are shown where they were'), now.off < 1.2, `off ${now.off.toFixed(1)}; page ${now.page}, sheet ${now.sheet}`)
+        await place(note, at)
+        return
+      }
       const first = await keepButton()
       await untilPut(note, 2, 'inserted'); await atRest(1500)
       await history('Control+z'); await untilPut(note, 0, 'undone'); await atRest(1500)
@@ -681,6 +729,7 @@ const run = async (format, size) => {
             if (name === 'away-chosen') ok(say('the chosen note opens, and strokes were drawn until then'), await chosen(), `${drawn} strokes; ${await page.locator('.note-tab.active').getAttribute('title').catch(() => 'nothing')} is open; ${await page.locator('.toast').allInnerTexts().catch(() => [])}`)
             await sleep(4000)
             const away = await page.evaluate(() => window.__away)
+            if (name === 'away-stays') await until(() => fs.existsSync(path.join(profile.configHome, 'ink-failed.log')) && fs.readFileSync(path.join(profile.configHome, 'ink-failed.log'), 'utf8').includes(`${note}.famd`), 'the reading time could not be written', 5000)
             ok(say(name === 'away-stays' ? 'its tab did not close' : 'it was closed for a moment'), away === (name !== 'away-stays'), String(away))
           } finally { reads('0'); inkWrites(null) }
           await page.keyboard.press('Escape')
@@ -892,7 +941,12 @@ const run = async (format, size) => {
       } catch (error) {
         ok(say('ran to its end'), false, String(error?.stack ?? error).slice(0, 700))
         await page.keyboard.press('Escape').catch(() => {})
-      } finally { inkWrites(null) }
+      } finally {
+        inkWrites(null)
+        // Without this a case whose order never reached the write would be green and prove nothing.
+        if (ordered !== null) ok(say('the write that had to wait or fail did so'), obeyed() > ordered, `${obeyed() - ordered}`)
+        ordered = null
+      }
     }
   } catch (error) {
     ok(`${label}: ran to its end`, false, String(error?.stack ?? error).slice(0, 300))

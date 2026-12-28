@@ -57,7 +57,6 @@ test('desktop flows: every check runs in exactly one shard', async () => {
   const times = divide(list, 9).map((shard) => shard.seconds)
   assert.ok(Math.max(...times) - Math.min(...times) < 60, times.join())
   assert.equal(new Set(list.map((check) => check.name)).size, list.length)
-  assert.deepEqual(list.map((check) => check.name.toLowerCase()), list.map((check) => check.name.toLowerCase()).sort(), 'sorted by name')
   assert.ok(list.every((check) => check.run && check.seconds > 0))
   const scripts = JSON.parse(fs.readFileSync(new URL('../../fanotes/package.json', import.meta.url), 'utf8')).scripts
   for (const check of list) for (const [, name] of check.run.matchAll(/npm run ([\w:-]+)/gu)) assert.ok(scripts[name], name)
@@ -119,4 +118,15 @@ test('the overall result is green only when every check is', async () => {
   assert.equal(exitCode({ x: { state: 'green' }, y: { state: 'running' } }), 3)
   assert.equal(exitCode({ x: { state: 'green' } }), 0)
   assert.equal(exitCode({ x: { state: 'running' }, y: { state: 'red' } }), 1)
+})
+
+// The last one: what fails here also stands in the short end of the output that run-fast-checks.mjs shows.
+test('the lists of checks are sorted by name', async () => {
+  const { misplaced, sortedText } = await import('../../fanotes/scripts/run-desktop-flows.mjs')
+  for (const file of ['desktop-flows.json', 'nightly-flows.json']) {
+    const text = fs.readFileSync(new URL(`../../fanotes/scripts/${file}`, import.meta.url), 'utf8')
+    const wrong = misplaced(JSON.parse(text))
+    assert.ok(!wrong, `${file} is not sorted by name: "${wrong?.name}" is at the wrong place. Run: node fanotes/scripts/run-desktop-flows.mjs --sort${file === 'desktop-flows.json' ? '' : ` --file ${file}`}`)
+    assert.equal(sortedText(text), text, `${file}: --sort changes nothing in a sorted list`)
+  }
 })

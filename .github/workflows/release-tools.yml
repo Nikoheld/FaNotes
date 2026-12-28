@@ -7,6 +7,10 @@ on:
     paths:
       - 'scripts/release/**'
       - '.github/workflows/**'
+      # The lists of checks and what divides them: scripts/release/checks.test.mjs looks after their order.
+      - 'fanotes/scripts/desktop-flows.json'
+      - 'fanotes/scripts/nightly-flows.json'
+      - 'fanotes/scripts/run-desktop-flows.mjs'
   workflow_dispatch:
 
 permissions:
@@ -15,6 +19,11 @@ permissions:
 concurrency:
   group: release-tools-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   tools:

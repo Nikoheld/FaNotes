@@ -171,7 +171,8 @@ try {
     assert.match(board, /rememberRecentColorRef\.current\(element\.value\)/u, 'I3')
     const restored = board.slice(board.indexOf('replaceLiveInk: (ink, seen) =>'), board.indexOf('historyDepth: () => (ink'))
     assert.match(restored, /pushInkUndoStep\(undoRef\.current, snapshotStrokes\(now\)\)\s+endInkRedo\(\)/u, 'a restored version is new work: an inserted note taken back before stays out')
-    assert.equal((board.match(/selectedStrokeIndexesRef\.current = \[\]\n\s+selectionOriginRef\.current = null\n\s+selectionMovedRef\.current = false\n\s+setSelectionRect\(null\)\n\s+setTokens\(\[\]\)/gu) ?? []).length, 3, 'I4: undo, redo and a restored version drop the selection')
+    assert.equal((board.match(/selectedStrokeIndexesRef\.current = \[\]\n\s+selectionOriginRef\.current = null\n\s+selectionMovedRef\.current = false\n\s+setSelectionRect\(null\)\n\s+setTokens\(\[\]\)/gu) ?? []).length, 1, 'I4: a restored version drops the selection')
+    assert.equal((board.match(/const kept = selectionThroughStep\((?:previous|next)\)[\s\S]{0,1600}?selectedStrokeIndexesRef\.current = kept \?\? \[\]\n/gu) ?? []).length, 2, 'I4: undo and redo keep it only for the same strokes, else they drop it')
     assert.match(read('electron/shell-accelerators.cjs'), /resetzoom\|zoomin\|zoomout/u, 'S3')
   })
 } finally {

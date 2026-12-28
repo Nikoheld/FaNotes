@@ -3,12 +3,12 @@
 // main-process wiring. Plain Node: synthetic data in a temp dir, no Electron, no network.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const zlib = require('node:zlib')
+const { tempFolder } = require('./lib/temp-folder.cjs')
 const d = require('../electron/diagnostics.cjs')
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-senddata-'))
+const tmp = () => tempFolder('fanotes-senddata-')
 const ON = { diagnosticsEnabled: true, diagnosticsCrashes: true, diagnosticsLogs: true, diagnosticsPerf: true, diagnosticsUsage: true, diagnosticsSettingsVersion: 1, diagnosticsNoticeSeen: true }
 const OFF = { ...ON, diagnosticsEnabled: false }
 const HASH = '0123456789ab'

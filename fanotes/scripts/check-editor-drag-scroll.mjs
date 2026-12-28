@@ -7,12 +7,12 @@
 // page away near the edge and selected text, which the next typed letter then replaced.
 // Run: node scripts/check-editor-drag-scroll.mjs   (FANOTES_SKIP_BROWSER=1 skips)
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { noFileWatcher } from './lib/vite-no-watch.mjs'
+import { tempFolder } from './lib/temp-folder.cjs'
 
 const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
@@ -23,7 +23,7 @@ if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !exists
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
   root, appType: 'spa', logLevel: 'error',
-  cacheDir: mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'fanotes-dragscroll-vite-')),
+  cacheDir: tempFolder('fanotes-dragscroll-vite-'),
   server: { host: '127.0.0.1', port: 5300 + Math.floor(Math.random() * 90), strictPort: false, fs: { strict: false }, hmr: false },
   plugins: [noFileWatcher()],
 })
