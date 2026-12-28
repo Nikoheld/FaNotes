@@ -1,5 +1,4 @@
 // Strg+Z / Strg+Umschalt+Z for text marks (the page of the mark comes into view), Delete on a clicked mark.
-import assert from 'node:assert/strict'
 import { charBox, dragBetween, findSpan, markedDetail } from '../lib/pdf-mark-drag.mjs'
 
 export default async ({ page, shot, until, sleep, openFile, waitPdfRendered, atPage, goTo }) => {
@@ -14,8 +13,17 @@ export default async ({ page, shot, until, sleep, openFile, waitPdfRendered, atP
     await dragBetween(page, ...await boxOf(number, word))
     await page.locator('.pdf-mark-palette button').nth(colour).click()
   }
-  const marked = (number, want, what) => until(async () => JSON.stringify((await markedDetail(page, number)).map((piece) => piece.text).sort()) === JSON.stringify(want), what, 5000)
-    .catch(async (error) => { throw new Error(`${error.message}: ${JSON.stringify(await markedDetail(page, number))}`) })
+  /**
+   * Waits until page `number` shows exactly the marks `want`, a colour with them where it is given. All from one reading: while the
+   * page is drawn again a mark is missing for a moment. The message shows what was read last.
+   */
+  const marked = async (number, want, what, colours = {}) => {
+    let read = null
+    await until(async () => {
+      read = (await markedDetail(page, number)).map(({ text, color }) => [text, color])
+      return JSON.stringify(read.map(([text]) => text).sort()) === JSON.stringify(want) && read.every(([text, color]) => !(text in colours) || color === colours[text])
+    }, what, 5000).catch((error) => { throw new Error(`${error.message}: ${JSON.stringify(read)}`) })
+  }
   await mark(1, 'Energie', 2)
   await marked(1, ['Energie'], 'marked')
   await mark(1, 'Kraft', 0)
@@ -34,7 +42,5 @@ export default async ({ page, shot, until, sleep, openFile, waitPdfRendered, atP
   await goTo(8)
   await page.keyboard.press('Control+z')
   await atPage(1, 'Strg+Z shows the page of the mark')
-  await marked(1, ['Energie', 'Kraft'], 'the deleted mark is back')
-  const colour = (await markedDetail(page, 1)).find((piece) => piece.text === 'Energie')?.color
-  assert.equal(colour, '#22c55e', 'in its colour')
+  await marked(1, ['Energie', 'Kraft'], 'the deleted mark is back in its colour', { Energie: '#22c55e' })
 }
