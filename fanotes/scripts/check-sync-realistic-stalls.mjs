@@ -1,4 +1,4 @@
-// "The window is blocked for seconds while a sync or an index run is active": long tasks of the window on a vault like the
+// "The window is blocked for seconds while a sync or an index run is active": pauses of the window on a vault like the
 // reports describe. Real Electron under Xvfb, temp profile, signed in to the real fanotes-site/server.mjs on a local port
 // (never production); a second device (the sync engine in this process) keeps changing notes.
 // Vault (all `.fanote` archives): ~250 notes (Markdown, some with pictures), 8 handwritten notes of 20k-120k points,
@@ -46,12 +46,17 @@ const INDEX_S = Number(process.env.SYNC_REAL_INDEX_S || 90)
 const OPEN = process.env.SYNC_REAL_OPEN || ''
 const PROFILE = process.env.SYNC_REAL_PROFILE || ''
 const baseline = process.env.SYNC_REAL_BASELINE === '1'
-const MAX_TASK_MS = Number(process.env.SYNC_REAL_MAX_TASK_MS || 250)
+// While files arrive. The limit was 250 ms until December 2026, with the browser's meter for long tasks. That one leaves out what runs
+// right after an answer from the main process, so it showed 69 to 121 ms where the window really stood still for 143 to 315 ms per
+// cycle and up to 338 ms in the download (lib/window-pauses.mjs, same app). GitHub's machines are about 1.25 times slower: 425 ms.
+const MAX_TASK_MS = Number(process.env.SYNC_REAL_MAX_TASK_MS || 500)
+// Nothing arrives in the index phase, and nothing of 50 ms was measured in it: the old limit stays.
+const INDEX_MAX_TASK_MS = Math.min(250, MAX_TASK_MS)
 // The PDFs of 45 and 60 MB, with a limit of their own: a synced file comes into the window as a whole, and the copy the browser
-// makes of it for its checksum follows at once. With files this large that is one block of 160 to 370 ms (measured on main in
-// December 2026), whatever else the app did before. The other phases keep the 250 ms.
+// makes of it for its checksum follows at once. With files this large that was 354 ms in December 2026, about 445 ms on GitHub,
+// whatever else the app did before.
 const LARGE_PDFS = 'large PDFs'
-const LARGE_MAX_TASK_MS = Number(process.env.SYNC_REAL_LARGE_MAX_TASK_MS || 400)
+const LARGE_MAX_TASK_MS = Number(process.env.SYNC_REAL_LARGE_MAX_TASK_MS || 600)
 const PASSWORD = 'korrektes pferd batterie'
 const AT = '2026-11-01T08:00:00.000Z'
 const require = createRequire(import.meta.url)
@@ -402,7 +407,7 @@ if (process.env.SYNC_REAL_OUT) fs.writeFileSync(process.env.SYNC_REAL_OUT, JSON.
 assert.deepEqual(problems, [], 'notes and typing stay whole')
 if (!baseline) {
   for (const row of rows) {
-    const limit = row.phase === LARGE_PDFS ? LARGE_MAX_TASK_MS : MAX_TASK_MS
+    const limit = row.phase === LARGE_PDFS ? LARGE_MAX_TASK_MS : row.phase === 'index' ? INDEX_MAX_TASK_MS : MAX_TASK_MS
     assert.ok(row.longest <= limit, `${row.phase}: the window was blocked for ${row.longest} ms (limit ${limit} ms)`)
   }
   console.log('sync realistic stalls: ok')
