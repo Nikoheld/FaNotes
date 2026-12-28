@@ -30,6 +30,7 @@ on:
       - 'fanotes/scripts/check-recognition-pin.mjs'
       - 'fanotes/scripts/check-handwriting-db.mjs'
       - 'fanotes/scripts/fixtures/*merge-golden.json'
+      - 'fanotes/scripts/fixtures/tablet-pdf-layout.json'
       - 'fanotes-site/public/viewer/**'
       - 'fanotes/vite.config.ts'
       - 'fanotes/package-lock.json'
@@ -49,6 +50,11 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   # Three parts run in parallel (no part reads another's output; the two browser parts build the web app each):
