@@ -1,0 +1,192 @@
+package ch.fasrv.fanotes.vault
+
+import ch.fasrv.fanotes.ink.InkStroke
+import ch.fasrv.fanotes.ink.PDF_INK_LAYOUT_KEY
+import ch.fasrv.fanotes.ink.PdfInkEditSetup
+import ch.fasrv.fanotes.ink.PdfRenderedPage
+import ch.fasrv.fanotes.ink.StrokePoint
+import ch.fasrv.fanotes.ink.pdfLayoutPin
+import ch.fasrv.fanotes.ink.pdfNoteInkPages
+import ch.fasrv.fanotes.ink.preparePdfInkEdit
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.text.Normalizer
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+/**
+ * `ink.pdfLayout` says that a `.famd` is the PDF's (FANOTE_FORMAT.md 11.3, step 9), so a save writes it anew only when
+ * the column is certain and no text note has the name of the PDF. With or without it the pages are where they were.
+ * Synthetic data only.
+ */
+class PdfLayoutRecordTest {
+    private val pages = listOf(PdfRenderedPage(595.0, 842.0), PdfRenderedPage(595.0, 842.0))
+    private val aspects = pages.map { it.height / it.width }
+
+    private fun vault(vararg names: String): Path = Files.createTempDirectory("pdf-record").also { root ->
+        for (name in names) Files.write(root.resolve(name), if (name.endsWith(".pdf")) FanoteTestVault.pdfBytes else "# Made-up text\n".encodeToByteArray())
+    }
+
+    private fun stroke(y: Double) = InkStroke(listOf(StrokePoint(0.2, y, 0.0, 0.5, 0.0, 0.0, "pen"), StrokePoint(0.3, y, 8.0, 0.5, 0.0, 0.0, "pen")), 3.0, true, "#111111")
+
+    /** Opens [path], lays it out as the phone editor does, adds a stroke and saves; returns what the editor held. */
+    private fun draw(store: NoteStore, path: String = "X.pdf", y: Double = 0.2): PdfInkEditSetup {
+        val note = store.readNote(path)
+        val setup = preparePdfInkEdit(note.document, note.payload, pages)
+        store.save(note, setup.document.copy(strokes = setup.document.strokes + stroke(y)), note.markdown, guardDisk = true)
+        return setup
+    }
+
+    /** The record the file holds, after checking that its strokes lie on the pages the editor drew them on. */
+    private fun record(store: NoteStore, setup: PdfInkEditSetup, path: String = "X.pdf"): Double? {
+        val stored = store.readNote(path).document
+        assertEquals(setup.pages, pdfNoteInkPages(stored, aspects), "the pages are where they were")
+        assertEquals(setup.document.sourceWidth, stored.sourceWidth)
+        assertEquals(setup.document.sourceHeight, stored.sourceHeight)
+        return stored.pdfLayoutPin()?.column
+    }
+
+    private fun store(root: Path) = NoteStore(DirectoryVault(root))
+
+    @Test
+    fun aPdfAloneRecordsItsColumn() {
+        val store = store(vault("X.pdf"))
+        val setup = draw(store)
+        assertEquals(820.0, record(store, setup))
+    }
+
+    @Test
+    fun aTextNoteOfTheNameKeepsTheRecordOut() {
+        val twins = listOf(
+            "X.pdf" to "X.md", "X.pdf" to "X.markdown", "X.pdf" to "X.fanote", "X.pdf" to "x.MD",
+            "Übung.pdf" to Normalizer.normalize("übung.md", Normalizer.Form.NFD),
+        )
+        for ((pdf, note) in twins) {
+            val root = vault(pdf, note)
+            val store = store(root)
+            val setup = draw(store, pdf)
+            assertNull(record(store, setup, pdf), note)
+            // A second save, with the file there, adds none either.
+            assertNull(record(store, draw(store, pdf, 0.3), pdf), note)
+            assertEquals("# Made-up text\n", Files.readString(root.resolve(note)), note)
+        }
+    }
+
+    @Test
+    fun aNoteOfAnotherNameOrFolderDoesNotCount() {
+        val root = vault("X.pdf", "X2.md", "Y.md")
+        Files.createDirectories(root.resolve("Sub"))
+        Files.write(root.resolve("Sub/X.md"), "# Made-up text\n".encodeToByteArray())
+        val store = store(root)
+        assertEquals(820.0, record(store, draw(store)))
+    }
+
+    @Test
+    fun olderInkGetsTheColumnItsSheetGivesBackUnlessANoteHasTheName() {
+        for (beside in listOf(false, true)) {
+            val root = vault("X.pdf", "X.md")
+            val store = store(root)
+            draw(store)
+            if (!beside) Files.delete(root.resolve("X.md"))
+            val setup = draw(store, y = 0.3)
+            assertEquals(if (beside) null else 820.0, record(store, setup))
+        }
+    }
+
+    @Test
+    fun aRecordInTheFileStaysWhenANoteComesLater() {
+        val root = vault("X.pdf")
+        val store = store(root)
+        draw(store)
+        Files.write(root.resolve("X.md"), "# Made-up text\n".encodeToByteArray())
+        assertEquals(820.0, record(store, draw(store, y = 0.3)))
+    }
+
+    /** The note comes between the layout on open and the save: the save itself looks. */
+    @Test
+    fun theSaveLooksNotTheOpening() {
+        val root = vault("X.pdf")
+        val store = store(root)
+        val note = store.readNote("X.pdf")
+        val setup = preparePdfInkEdit(note.document, note.payload, pages)
+        Files.write(root.resolve("X.md"), "# Made-up text\n".encodeToByteArray())
+        val saved = store.save(note, setup.document.copy(strokes = listOf(stroke(0.2))), note.markdown, guardDisk = true)
+        assertNull(record(store, setup))
+        assertNull(saved.document.pdfLayoutPin(), "what the save returns is what it wrote")
+    }
+
+    @Test
+    fun aFolderThatCannotBeListedGetsNoRecord() {
+        val root = vault("X.pdf")
+        var listable = true
+        val inner = DirectoryVault(root)
+        val store = NoteStore(object : VaultIo by inner {
+            override fun list(path: String): List<VaultEntry> = if (listable) inner.list(path) else throw java.io.IOException("made-up listing fault")
+        })
+        val note = store.readNote("X.pdf")
+        val setup = preparePdfInkEdit(note.document, note.payload, pages)
+        listable = false
+        store.save(note, setup.document.copy(strokes = listOf(stroke(0.2))), note.markdown, guardDisk = true)
+        listable = true
+        assertNull(record(store, setup))
+    }
+
+    /** A PDF that is an archive: its own file is no text note, a loose one of its name is. */
+    @Test
+    fun aPdfArchiveDoesNotCountItself() {
+        for (beside in listOf(false, true)) {
+            val root = vault()
+            val workspace = FanoteWorkspace(
+                DirectoryVault(root), Files.createTempDirectory("pdf-record-work").toFile(),
+                FanoteWorkspaceOptions(FanoteTestVault.generator, writable = { true }),
+            )
+            val store = NoteStore(DirectoryVault(root), fanote = workspace, newArchiveGenerator = { FanoteTestVault.generator })
+            val path = store.importPdf("", "X.pdf", FanoteTestVault.pdfBytes)
+            assertEquals("X.fanote", path)
+            if (beside) Files.write(root.resolve("X.md"), "# Made-up text\n".encodeToByteArray())
+            val setup = draw(store, path)
+            assertEquals(if (beside) null else 820.0, record(store, setup, path))
+        }
+    }
+
+    /** A recovery copy of the ink of a PDF note with its record, on a sheet [height] tall. */
+    private fun recovered(height: Double): RecoveredWork {
+        val note = store(vault("X.pdf")).readNote("X.pdf")
+        val laid = preparePdfInkEdit(note.document, note.payload, pages).document
+        assertEquals(820.0, laid.pdfLayoutPin()?.column)
+        return RecoveredWork("X.pdf", null, "", laid.copy(sourceHeight = height, strokes = listOf(stroke(0.2))), note.payload, true)
+    }
+
+    private fun restored(root: Path, work: RecoveredWork): Pair<String, ch.fasrv.fanotes.ink.InkDocument> {
+        val store = store(root)
+        val path = restoreRecoveredWork(store, DirectoryVault(root), work, "(wiederhergestellt)", "Unbekannte Notiz").path
+        return path to store.readNote(path).document
+    }
+
+    @Test
+    fun aPdfNoteRestoredAsATextNoteHasNoRecordAndTheSameSheet() {
+        val work = recovered(2000.0)
+        val (path, document) = restored(vault(), work)
+        assertEquals("X (wiederhergestellt).md", path)
+        assertNull(document.pdfLayoutPin())
+        assertEquals(work.document.sourceWidth, document.sourceWidth)
+        assertEquals(work.document.sourceHeight, document.sourceHeight)
+        assertEquals(work.document.strokes[0].points.toList(), document.strokes[0].points.toList())
+    }
+
+    @Test
+    fun aSheetTallerThanTheDesktopsWritingPageKeepsTheRecord() {
+        val (path, document) = restored(vault(), recovered(60_000.0))
+        assertEquals("X (wiederhergestellt).md", path)
+        assertEquals(820.0, document.pdfLayoutPin()?.column, "the desktop would move the strokes without it")
+    }
+
+    @Test
+    fun aRecoveryCopyRestoredAsAPdfNoteKeepsItsRecord() {
+        val (path, document) = restored(vault("X.pdf"), recovered(2000.0))
+        assertEquals("X (wiederhergestellt).pdf", path)
+        assertEquals(820.0, document.pdfLayoutPin()?.column)
+    }
+}

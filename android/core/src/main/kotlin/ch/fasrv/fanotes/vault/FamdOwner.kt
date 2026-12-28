@@ -218,6 +218,18 @@ fun famdOwner(io: VaultIo, path: String, awaited: Collection<String> = emptyList
     famdName(io, path, awaited)!!.answer
 
 /**
+ * True when a text note has the name of the PDF at [pdf]: `X.md`, `X.markdown` or any `X.fanote` in its folder (NFC,
+ * capitals ignored). The PDF's own archive is none. Only the folder is listed; throws when it cannot be.
+ */
+internal fun textNoteBeside(io: VaultIo, pdf: String): Boolean {
+    val path = pdf.trim('/')
+    val key = stemKey(path)
+    return io.list(parentOf(path)).any {
+        !it.directory && it.path.trim('/') != path && extensionOf(it.path) in TEXT_ENDINGS && stemKey(it.path.trim('/')) == key
+    }
+}
+
+/**
  * Keeps [famd] byte for byte as `X (Konflikt <hash>).famd` and returns that path; throws when it cannot be kept, and the
  * change it was for is not made then. The name comes from the bytes, so two devices make one file. A file with other
  * bytes is never written over.

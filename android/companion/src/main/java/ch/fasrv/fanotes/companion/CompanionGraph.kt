@@ -239,6 +239,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             override fun going(paths: List<String>) = engine.goingFrom(paths)
             override fun stayed(paths: List<String>) = engine.stayedHere(paths)
         },
+        awaited = { engine.awaitedPaths() },
     )
 
     fun fanoteGenerator() = ch.fasrv.fanotes.fanote.FanoteGenerator("Kanti+", BuildConfig.VERSION_NAME, "android")
@@ -349,6 +350,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         gate = noteGate,
                         exclusive = { path, action -> fanoteWorkspace.alone(path, action) },
                         rename = { path, name -> store.rename(path, name) },
+                        awaited = { engine.awaitedPaths() },
                     )
                 },
                 syncCycle = {

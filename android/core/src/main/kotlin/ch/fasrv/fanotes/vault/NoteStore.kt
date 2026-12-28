@@ -734,6 +734,8 @@ class NoteStore(
         payloadPatch: ((JsonValue.Obj) -> Unit)?,
         own: (String, String?) -> Boolean = { _, _ -> false },
         before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
+        /** False inside a working copy: its folder says nothing about the names beside the note. */
+        inVault: Boolean = true,
     ): OpenNote {
         if (isFanotePath(opened.path)) return saveFanoteNote(opened, document, text, now, textFieldBase, guardDisk, payloadPatch, own, before)
         // The editor's text may still have the line it was opened with: there is one line, and it names this note's record.
@@ -758,7 +760,7 @@ class NoteStore(
         val fileBody = if (markdown.endsWith("\n") && withMarker == markdown && worksheetIdsFromMarkdown(markdown).isNotEmpty() && !markdown.contains("fanotes-famd")) markdown
             else markdownFileBody(withMarker)
         // The ink as written: the document's strokes, the note's title and this save's time.
-        val page = document.copy(title = note.title, updatedAt = now)
+        val page = (if (inVault) withPdfRecordAllowed(note, document) else document).copy(title = note.title, updatedAt = now)
         // Emptied by the person, not only empty: the note was read with strokes, or it already said so.
         val ink = withoutEmptiedSign(if (documentHasMarks(note.document) || emptiedOnPurpose(note.document)) withEmptiedSign(page) else page)
         val historyPath = if (note.kind == NoteKind.PDF || note.path.endsWith(FAMD_EXTENSION)) famdPath else note.path
@@ -844,6 +846,19 @@ class NoteStore(
         )
     }
 
+    /**
+     * [document] as a save of [note] writes it. A layout record the PDF note did not have (`ink.pdfLayout`) says the
+     * `.famd` is the PDF's (FANOTE_FORMAT.md 11.3, step 9), so none is written while a text note has its name, or where
+     * the folder cannot be listed. Looked at by the save itself. No stroke moves: without the record the column comes
+     * from the sheet's height. A record the note was read with stays.
+     */
+    private fun withPdfRecordAllowed(note: OpenNote, document: InkDocument): InkDocument {
+        val key = ch.fasrv.fanotes.ink.PDF_INK_LAYOUT_KEY
+        if (note.kind != NoteKind.PDF || key !in document.extras.fields || key in note.document.extras.fields) return document
+        if (!runCatching { textNoteBeside(io, note.path) }.getOrDefault(true)) return document
+        return document.copy(extras = (document.extras.deepCopy() as JsonValue.Obj).also { it.fields.remove(key) })
+    }
+
     private fun workspaceFor(): FanoteWorkspace = fanote ?: throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
 
     /**
@@ -882,8 +897,9 @@ class NoteStore(
         return workspace.saving(note.path, note.created) { session, guarded ->
             if (session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
             val inner = note.copy(path = session.mainTreePath, diskStamp = note.diskStamp.takeIf { guarded })
+            val allowed = withPdfRecordAllowed(note, document)
             val saved = try {
-                session.store.saveFiles(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, own, before?.let { hear -> { _, files -> hear(session.treeRoot, files) } })
+                session.store.saveFiles(inner, allowed, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, own, before?.let { hear -> { _, files -> hear(session.treeRoot, files) } }, inVault = false)
             } catch (changed: NoteChangedOnDiskException) {
                 throw NoteChangedOnDiskException(workspace.adoptTreeConflict(session, changed.conflictPath))
             }
