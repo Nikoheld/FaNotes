@@ -1396,6 +1396,170 @@ class TabletPanelsTest {
         assertTrue("still open with the text", seen().any { typed(it) == "mathe" })
     }
 
+    // ---- the small steps of the school pages ----
+
+    /** The dates a dialog shows in its fields. */
+    private fun datesTyped() = seen().filter { it.window == windows().last() }.mapNotNull { typed(it) }.filter { Regex("""\d{4}-\d\d-\d\d""").matches(it) }
+
+    @Test
+    fun aNewEventIsOnTheDayThatIsShown() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        tap("Tag")
+        // The other arrow belongs to the small month at the side.
+        repeat(3) { seen().filter { "›" in it.says() }.maxByOrNull { it.box.left }!!.let { tap(it.box.center.x, it.box.center.y) } }
+        tap("Neuer Termin")
+        val wanted = java.time.LocalDate.now().plusDays(3).toString()
+        settle("the dialog with $wanted, it has ${datesTyped()}") { datesTyped().firstOrNull() == wanted }
+    }
+
+    @Test
+    fun aNewEventStartsNowAndNeverSlipsPastTheShownDay() {
+        val day = java.time.LocalDate.of(2026, 9, 16)
+        assertEquals("2026-09-16T10:15", newEventStart(day, day.atTime(10, 8)).toString())
+        assertEquals("2026-09-24T10:15", newEventStart(day.plusDays(8), day.atTime(10, 8)).toString())
+        assertEquals("2026-09-24T23:45", newEventStart(day.plusDays(8), day.atTime(23, 56)).toString())
+        assertEquals("2026-09-17T00:00", newEventStart(day, day.atTime(23, 56)).toString())
+    }
+
+    @Test
+    fun theSearchOfTheCalendarGoesToAMatchWeeksAway() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        val far = java.time.LocalDate.now().plusDays(70)
+        model.addCalendarEvent("Zahnarzt", far.toString(), model.calendar.value.calendars.first().id, "none", "10:00")
+        settle("the event") { model.calendar.value.events.size == 1 }
+        tap("Woche")
+        val heading = ch.fasrv.fanotes.desk.calendarHeading("week", far)
+        assertFalse("not there yet", heading in texts())
+        tap("Termine suchen")
+        settle("the search ready") { typingField() != null }
+        type("zahn")
+        find("Keine Treffer in diesem Zeitraum.")
+        tap("Zum nächsten Treffer")
+        settle("the week of the match") { heading in texts() }
+        find("Zahnarzt")
+        assertFalse("Zum nächsten Treffer" in texts())
+        tap("Heute")
+        settle("this week again") { heading !in texts() }
+        // The key of the keyboard does the same.
+        val field = seen().first { typed(it) == "zahn" }
+        tap(field.box.center.x, field.box.center.y)
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the week of the match with Enter") { heading in texts() }
+    }
+
+    @Test
+    fun theNextMatchIsTheNearestOne() {
+        val event = ch.fasrv.fanotes.desk.CalendarEvent("e", "c", "Probe", "2026-10-05T10:00", "2026-10-05T11:00")
+        val week = ch.fasrv.fanotes.desk.calendarRange("week", java.time.LocalDate.of(2026, 9, 16))
+        val later = event.copy(id = "l", start = "2026-11-02T10:00", end = "2026-11-02T11:00")
+        val before = event.copy(id = "b", start = "2026-06-01T10:00", end = "2026-06-01T11:00")
+        assertEquals("2026-10-05", nextCalendarMatch(listOf(later, event, before), week)?.first.toString())
+        assertEquals("2026-06-01", nextCalendarMatch(listOf(before), week)?.first.toString())
+        assertEquals("2026-09-23", nextCalendarMatch(listOf(event.copy(start = "2026-01-07T10:00", end = "2026-01-07T11:00", recurrence = "weekly")), week)?.first.toString())
+        assertNull(nextCalendarMatch(emptyList(), week))
+    }
+
+    @Test
+    fun aTapOnATaskInTheWeekOpensItInSight() {
+        val today = java.time.LocalDate.now().toString()
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz").let { list -> list.copy(tasks = list.tasks.map { it.copy(dueDate = today) }) }))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        settle("the task") { shownTasks() == setOf("Aufsatz") }
+        // The first of the two is in the week, the second in the list.
+        reach("Woche").let { tap(it.box.center.x, it.box.center.y) }
+        rest(300)
+        val screen = activity.window.decorView.height
+        // Only what is on the screen: a box below its edge is empty.
+        fun chip() = seen().filter { "Aufsatz" in it.says() && it.box.height > 6 && it.box.bottom < screen - 20 }.minByOrNull { it.box.top }
+        for (i in 1..6) {
+            if (chip() != null) break
+            drag(Offset(900f, 600f), Offset(900f, 450f), MotionEvent.TOOL_TYPE_FINGER)
+            rest(300)
+        }
+        val at = chip()!!.box
+        tap(at.center.x, at.center.y)
+        settle("the form of the task in sight, tapped at $at") { seen().any { typed(it) == "Aufsatz" && it.box.top >= 0 && it.box.bottom <= screen && it.box.height > 6 } }
+        assertFalse("the day of a new task is not touched", model.typedTask().due.value == today)
+    }
+
+    /** Under the filter [list]: the done task opens in sight, with the form of the other one open that cannot be saved. */
+    private fun aDoneTaskOpensInSight(list: String, fold: Boolean) {
+        val today = java.time.LocalDate.now().toString()
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz", "Vokabeln").let { all -> all.copy(tasks = all.tasks.map { it.copy(dueDate = today, done = it.title == "Vokabeln") }) }))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        settle("the tasks") { shownTasks() == setOf("Aufsatz", "Vokabeln") }
+        model.editTask(model.homework.value.tasks.first { it.title == "Aufsatz" })
+        model.editedTask("id-Aufsatz")!!.due.value = "Unsinn"
+        press("Woche")
+        press(list)
+        if (fold) {
+            press(ch.fasrv.fanotes.desk.HOMEWORK_COLLAPSE)
+            repeat(8) { drag(Offset(900f, 400f), Offset(900f, 650f), MotionEvent.TOOL_TYPE_FINGER) }
+            rest(300)
+        }
+        val screen = activity.window.decorView.height
+        fun chip() = seen().filter { "Vokabeln" in it.says() && it.box.height > 6 && it.box.bottom < screen - 20 }.minByOrNull { it.box.top }
+        for (i in 1..6) {
+            if (chip() != null) break
+            drag(Offset(900f, 600f), Offset(900f, 450f), MotionEvent.TOOL_TYPE_FINGER)
+            rest(300)
+        }
+        // Tapped at once: a list that still rolls takes the first tap as "stop", and the form has to come into sight all the same.
+        for (tries in 1..3) if (model.editedTask("id-Vokabeln") == null) chip()!!.box.let { tap(it.center.x, it.center.y) }
+        settle("the form of the done task in sight") { seen().any { typed(it) == "Vokabeln" && it.box.top >= 0 && it.box.bottom <= screen && it.box.height > 6 } }
+        assertEquals("the other form keeps what was typed", "Unsinn", model.editedTask("id-Aufsatz")?.due?.value)
+        assertTrue("and is on the page", seen().any { typed(it) == "Unsinn" })
+    }
+
+    @Test
+    fun aDoneTaskTappedInTheWeekOpensInSightUnderAll() = aDoneTaskOpensInSight("Alle", fold = true)
+
+    @Test
+    fun aDoneTaskTappedInTheWeekOpensInSightUnderDone() = aDoneTaskOpensInSight("Erledigt", fold = false)
+
+    @Test
+    fun theViewOfTheCalendarAndTheListOfTheTasksAreRemembered() {
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz")))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        val today = java.time.LocalDate.now()
+        val week = ch.fasrv.fanotes.desk.calendarHeading("week", today)
+        val heading = ch.fasrv.fanotes.desk.calendarHeading("month", today)
+        // The small month at the side has the same heading.
+        fun inMonth() = texts().count { it == heading } == 2
+        model.showDestination("calendar")
+        settle("the month") { inMonth() }
+        tap("Woche")
+        find(week)
+        model.showDestination("tasks")
+        settle("the task") { shownTasks() == setOf("Aufsatz") }
+        press("Erledigt")
+        settle("no done task") { "Aufsatz" !in texts() }
+        model.showDestination("calendar")
+        settle("the week again, on screen: ${texts()}") { week in texts() }
+        model.showDestination("tasks")
+        rest()
+        assertFalse("still the done ones", "Aufsatz" in texts())
+        // A look at one day from the month is no choice.
+        model.showDestination("calendar")
+        tap("Monat")
+        settle("the month") { inMonth() }
+        seen().filter { today.dayOfMonth.toString() in it.says() }.maxByOrNull { it.box.left }!!.let { tap(it.box.center.x, it.box.center.y) }
+        settle("the day") { !inMonth() }
+        model.showDestination("notes")
+        rest(300)
+        model.showDestination("calendar")
+        settle("the month again, not the day") { inMonth() }
+    }
+
     // ---- sharing in ----
 
     @Test

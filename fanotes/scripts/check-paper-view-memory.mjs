@@ -35,6 +35,7 @@ const {
   parsePaperViewMemory,
   prunePaperViewMemory,
   recallPaperView,
+  recallPaperViewForWidth,
   rememberPaperView,
   savePaperViewMemory,
   scaledPaperCentre,
@@ -64,6 +65,14 @@ assert.ok(entry.at > 0)
 assert.equal(recallPaperView(reloaded, 'Other.md'), null)
 assert.equal(paperViewMemoryKey('split:Math/Algebra.md'), 'split:Math/Algebra.md', 'split pane keeps its own camera')
 assert.equal(paperViewMemoryKey(''), '')
+{
+  const camera = { zoom: 1.2, rotation: 0, centreX: 300, centreY: 900, viewWidth: 700, at: 1 }
+  const panes = { 'split:A.md': camera, 'split:A.PDF': camera, 'A.md': camera }
+  assert.equal(recallPaperViewForWidth(panes, 'split:A.md', 500), null, 'a note in a second pane of another width opens afresh')
+  assert.equal(recallPaperViewForWidth(panes, 'split:A.md', 710), camera)
+  assert.equal(recallPaperViewForWidth(panes, 'split:A.PDF', 500), camera, 'a PDF there comes back at its place in every width')
+  assert.equal(recallPaperViewForWidth(panes, 'A.md', 500), camera)
+}
 assert.deepEqual(paperViewFromMemory(null), { zoom: 1, rotation: 0, pan: { x: 0, y: 0 } })
 assert.equal(paperViewFromMemory(entry).zoom, 2.443)
 
