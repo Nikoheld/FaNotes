@@ -1072,7 +1072,7 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      and re-reads the state: if the lease merely expired it claims again and continues idempotently (step 6),
      otherwise another device took over and it becomes a non-leader. `abort` is allowed only before the first
      `progress`.
-   - Free disk space of at least 1.2x the size of the notes (the backup uses hard links where possible).
+   - Free disk space of at least 1.2x the size of the notes and once more the largest of them (its backup copy).
    - Every open note has been packed or saved.
 2. **Plan.** Walk the vault and group families:
    - `X.md`(+`X.famd`) → markdown;
@@ -1158,8 +1158,10 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    Later runs (straggler runs, 11.4) add their items to the same journal under their own `migrationId`, so convert
    back reverts every run. A run with nothing to convert writes no journal and no backup folder.
 4. **Backup.** Every legacy file that will be removed or moved into an archive (notes, companions, side pages,
-   worksheets) goes to `.fanotes/legacy-backup/<migrationId>/<original path>`, as a hard link when the file system
-   allows it and a copy otherwise. Hard links cost no space because the originals are removed afterwards. The backup
+   worksheets) goes to `.fanotes/legacy-backup/<migrationId>/<original path>`, as a compared copy, never as a hard link:
+   a program that writes into the original in place, until it is removed, must not change the backup. The original goes
+   after its copy, so the extra space is that of one note. Other content of the same path gets a name of its own
+   (`.alt-<n>/` or `found-<id>/`); a backup is never written over. The backup
    is not synced, is listed in Settings with "Wiederherstellen" and "Löschen", and is offered for deletion after 90
    days, never deleted silently.
 5. **Per note:**
@@ -1170,6 +1172,10 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    - check the SHA-256 of **every** legacy file of the note, then delete them → `removed`. A file edited meanwhile
      removes nothing: the note is planned again whole, and the archive written from the old bytes goes into the
      backup (`edited-archives/`), so the edit converts under the note's own name instead of a stale twin.
+   - The note itself (`X.md`, `X.pdf`) goes first, its `X.famd` last. An `X.famd` with other bytes that is found when the
+     note itself is gone, or that repeats the text of the other note of this name, was **made since** (by that note, or by
+     the sync). It does not get into this archive, and the archive is not made again because of it: that would take the
+     note's own handwriting out of the vault. It stays loose and is converted, or taken in by the importer, as what it is.
    - A note that fails is tried again in the same run, at most 3 times in all; then it stays legacy (its archive,
      a duplicate of the files that stay, goes into the backup) until the user presses "Erneut prüfen". Later
      automatic runs do not plan it again, so no run, backup folder or Konflikt archive is added per start.
@@ -1206,7 +1212,7 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    tree and sync read it from its locations and hide the vault folder of that name. The conversion does the same
    (`createLocator` in `fanote-convert.cjs`): it plans by logical path, reads the legacy files in the linked folder,
    writes the archive next to them (in the location that holds them when a folder has several), backs them up into
-   the vault's `.fanotes/legacy-backup/` (copied, not hard-linked, when on another drive) and removes only those.
+   the vault's `.fanotes/legacy-backup/` and removes only those.
    The hidden vault folder is never read or written. A linked folder with a location that is not reachable is skipped
    whole (conversion and undo wait for it). Links that cannot be read stop the run. "Convert back", export and the
    working copies resolve the same way; previews, version history and the sync hooks name such an archive by its

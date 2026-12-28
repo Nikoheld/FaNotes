@@ -3,15 +3,15 @@
 require('./lib/test-run.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
+const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 const root = path.resolve(__dirname, '..')
 const requestedExecutable = process.argv[2] ? path.resolve(process.argv[2]) : null
 const executable = requestedExecutable || path.join(root, 'node_modules', 'electron', 'dist', 'electron')
 const applicationArguments = requestedExecutable ? [] : [root]
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-note-check-'))
+const temporary = tempFolder('fanotes-note-check-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -279,7 +279,7 @@ void (async () => {
       // Electron keeps writing its profile until it exits; removing the directory too early fails with ENOTEMPTY.
       for (let waited = 0; child.exitCode === null && child.signalCode === null && waited < 100; waited += 1) await new Promise((resolve) => setTimeout(resolve, 100))
     }
-    fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+    removeFolder(temporary)
   }
 })().catch((error) => {
   console.error(error)

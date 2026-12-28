@@ -18,6 +18,7 @@ import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -312,7 +313,7 @@ const parts = {
     const everywhere = ['Fremde.md', 'Meine.md', 'Andere.md'].map((name) => fs.readFileSync(s.file(name), 'utf8'))
     ok('conflict, moved to the trash: no other note gets the waiting keys', everywhere[0].trimEnd() === other.trimEnd() && everywhere[1].split('vier').length === 2 && everywhere[2].trimEnd() === '# Tippen\n\nAndere Notiz', JSON.stringify(everywhere))
     // Not judged: where the text of the note itself went (its file and copies, the app's trash, the history).
-    const held = fs.readdirSync(s.profile.temporary, { recursive: true }).map(String).filter((name) => /\.(?:md|famd|json)$/u.test(name) && !name.endsWith('Meine.md') && !name.includes('Fremde'))
+    const held = vaultFiles(s.profile.temporary, { hidden: true }).filter((name) => /\.(?:md|famd|json)$/u.test(name) && !name.endsWith('Meine.md') && !name.includes('Fremde'))
       .filter((name) => { try { return fs.readFileSync(path.join(s.profile.temporary, name), 'utf8').includes(mine) } catch { return false } })
     console.log(`     after the trash: file ${fs.existsSync(s.file('Papierkorb.md')) ? 'still there' : 'gone'}, its typed text in ${JSON.stringify(held)}`)
   }, { autosaveDelay: 4000 }),
