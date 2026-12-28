@@ -9,6 +9,7 @@ import { runsText } from '../model/runs'
 import type { Align, FontFamilyId, PageSetup, PageSizeId, ParagraphStyle, StoryManifest } from '../model/types'
 import { L, styleName } from './i18n'
 import { CheckPanel } from './CheckPanel'
+import { StoryInput } from './StoryField'
 import type { ComponentProps } from 'react'
 
 export type InspectorTab = 'scene' | 'page' | 'styles' | 'notes' | 'check'
@@ -105,9 +106,9 @@ export const Inspector = memo(function Inspector({ controller, manifest, footnot
         <div className="wm-inspector-body">
           <section>
             <h4>{L('Geschichte', 'Story')}</h4>
-            <label className="wm-field wide"><span>{L('Titel', 'Title')}</span><input value={manifest.title} data-i18n-ignore onChange={(event) => setManifest({ ...manifest, title: event.target.value })} /></label>
-            <label className="wm-field wide"><span>{L('Untertitel', 'Subtitle')}</span><input value={manifest.subtitle ?? ''} data-i18n-ignore onChange={(event) => setManifest({ ...manifest, subtitle: event.target.value })} /></label>
-            <label className="wm-field wide"><span>{L('Autor:in', 'Author')}</span><input value={manifest.author ?? ''} data-i18n-ignore onChange={(event) => setManifest({ ...manifest, author: event.target.value })} /></label>
+            <label className="wm-field wide"><span>{L('Titel', 'Title')}</span><StoryInput value={manifest.title} data-i18n-ignore onText={(title) => setManifest({ ...manifest, title })} /></label>
+            <label className="wm-field wide"><span>{L('Untertitel', 'Subtitle')}</span><StoryInput value={manifest.subtitle ?? ''} data-i18n-ignore onText={(subtitle) => setManifest({ ...manifest, subtitle })} /></label>
+            <label className="wm-field wide"><span>{L('Autor:in', 'Author')}</span><StoryInput value={manifest.author ?? ''} data-i18n-ignore onText={(author) => setManifest({ ...manifest, author })} /></label>
           </section>
           <section>
             <h4>{L('Format', 'Format')}</h4>
@@ -142,7 +143,7 @@ export const Inspector = memo(function Inspector({ controller, manifest, footnot
               <div key={part} className="wm-hf-fields">
                 <small>{part === 'header' ? L('Kopfzeile', 'Header') : L('Fusszeile', 'Footer')}</small>
                 {(['left', 'center', 'right'] as const).map((slot) => (
-                  <input key={slot} aria-label={`${part} ${slot}`} placeholder={{ left: L('links', 'left'), center: L('Mitte', 'centre'), right: L('rechts', 'right') }[slot]} value={page[part][slot]} data-i18n-ignore onChange={(event) => setPage({ [part]: { ...page[part], [slot]: event.target.value } } as Partial<PageSetup>)} />
+                  <StoryInput key={slot} aria-label={`${part} ${slot}`} placeholder={{ left: L('links', 'left'), center: L('Mitte', 'centre'), right: L('rechts', 'right') }[slot]} value={page[part][slot]} data-i18n-ignore onText={(text) => setPage({ [part]: { ...page[part], [slot]: text } } as Partial<PageSetup>)} />
                 ))}
               </div>
             ))}
@@ -156,7 +157,7 @@ export const Inspector = memo(function Inspector({ controller, manifest, footnot
             <Toggle label={L('Kapitel beginnen auf einer rechten Seite', 'Chapters start on a right-hand page')} checked={page.chapterStartsRight} onChange={(chapterStartsRight) => setPage({ chapterStartsRight })} />
             <Toggle label={L('Keine einzelnen Zeilen am Seitenrand (Hurenkinder, Schusterjungen)', 'No widows and orphans')} checked={page.widowsOrphans} onChange={(widowsOrphans) => setPage({ widowsOrphans })} />
             <Toggle label={L('Silbentrennung', 'Hyphenation')} checked={page.hyphenate} onChange={(hyphenate) => setPage({ hyphenate })} />
-            <label className="wm-field wide"><span>{L('Szenenwechsel', 'Scene break')}</span><input value={page.sceneBreak} data-i18n-ignore onChange={(event) => setPage({ sceneBreak: event.target.value || '* * *' })} /></label>
+            <label className="wm-field wide"><span>{L('Szenenwechsel', 'Scene break')}</span><StoryInput value={page.sceneBreak} data-i18n-ignore onText={(text) => setPage({ sceneBreak: text || '* * *' })} /></label>
             <button type="button" className="secondary-button wm-small" onClick={() => setPage(defaultPageSetup(page.size === 'custom' ? 'A5' : page.size, manifest.language))}><RotateCcw size={13} /> {L('Seite zurücksetzen', 'Reset page')}</button>
           </section>
         </div>
