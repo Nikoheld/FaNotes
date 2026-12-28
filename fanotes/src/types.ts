@@ -1116,7 +1116,7 @@ export type FaNotesApi = {
   renameEntry: (relativePath: string, nextName: string, vaultId?: string) => Promise<string>
   /** Copies a folder with everything in it (notes, sidecars, images) next to it as "<name> Kopie"; desktop only. */
   duplicateFolder?: (relativePath: string) => Promise<{ relativePath: string }>
-  moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string) => Promise<string>
+  moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string, restoreName?: string) => Promise<string>
   /** Resolves to an undo token (desktop) when the entry can be restored shortly afterwards. */
   trashEntry: (relativePath: string, vaultId?: string) => Promise<string | null | void>
   /** Desktop only: the other files that the last rename, move or trash of this path really took along; null when there was none. */

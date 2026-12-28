@@ -1944,13 +1944,20 @@ export default function App({ startupBootstrap }: AppProps) {
   const carriedInkRef = useRef<{ path: string; ink: CarriedInk<InkStroke> } | null>(null)
   /** The step of an inserted note (undo, redo) that is being written, until the strokes drawn meanwhile are on the new board. */
   const insertStepRef = useRef<() => Promise<void> | null>(() => null)
-  /** False: that step takes too long. Whoever leaves the note (or the app) then has to say that not everything is saved. */
-  const insertStepDone = useCallback(async (limitMs = 6_000) => {
-    const end = performance.now() + limitMs
+  const hurryInsertStepRef = useRef<() => void>(() => undefined)
+  /**
+   * False: that step takes too long. Whoever leaves the note (or the app) then has to say that not everything is saved.
+   * A step that is written and only waits for its sheet to stand still is no reason to say so: `hurryMs` before the limit it
+   * is told to wait no longer.
+   */
+  const insertStepDone = useCallback(async (limitMs = 6_000, hurryMs = 1_500) => {
+    const begun = performance.now()
+    const hurryAfter = Math.max(500, limitMs - hurryMs)
     for (let step = insertStepRef.current(); step; step = insertStepRef.current()) {
-      const left = end - performance.now()
-      if (left <= 0) return false
-      await Promise.race([step, new Promise((resolve) => { window.setTimeout(resolve, left) })])
+      const waited = performance.now() - begun
+      if (waited >= limitMs) return false
+      if (waited >= hurryAfter) hurryInsertStepRef.current()
+      await Promise.race([step, new Promise((resolve) => { window.setTimeout(resolve, (waited < hurryAfter ? hurryAfter : limitMs) - waited) })])
     }
     return true
   }, [])
@@ -3588,7 +3595,7 @@ export default function App({ startupBootstrap }: AppProps) {
     quietNoteRef.current = null
     if (!own && !/\.story$/iu.test(path)) window.dispatchEvent(new Event(CLOSE_WRITING_EVENT))
     if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path, own))
-    return insertStepDone().then((done) => {
+    return insertStepDone(6_000, 4_500).then((done) => {
       if (done) return trackActivity('open', openNoteUntracked(path, own))
       toast('Handschrift konnte nicht gespeichert werden.', 'error')
       return false
@@ -4739,7 +4746,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!tabsRef.current.some((tab) => tab.path === path)) closedTabsRef.current = reopenable
   }
   const closeTab = useCallback(async (path: string) => {
-    if (await insertStepDone()) return closeTabNow(path)
+    if (await insertStepDone(6_000, 4_500)) return closeTabNow(path)
     toast('Handschrift konnte nicht gespeichert werden.', 'error')
   }, [closeTabNow, insertStepDone, toast])
 
@@ -7623,7 +7630,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** `change`: one of several that are moved in one go. */
   /** `moved`: takes the entry instead of a message of its own (several in one go, or the way back). */
-  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current(), told?: { moved?: (item: MovedItem) => void; failed?: (reason: string) => void }): Promise<string | undefined> => {
+  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current(), told?: { restoreName?: string; moved?: (item: MovedItem) => void; failed?: (reason: string) => void }): Promise<string | undefined> => {
     const { session } = change
     const failed = told?.failed ?? ((reason: string) => toast(reason, 'error'))
     const active = activePathRef.current
@@ -7647,7 +7654,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const done = await whileNoteMoves(path, async () => {
           const ready = await change.before(syncPath, inside)
           if (!ready) return null
-          return { to: await window.fanotes.moveEntry(path, destFolder, ready.vaultId), ready }
+          return { to: await window.fanotes.moveEntry(path, destFolder, ready.vaultId, told?.restoreName), ready }
         }, (result) => result?.to || undefined)
         if (!done) { left(true); return }
         const { ready } = done
@@ -7779,8 +7786,7 @@ export default function App({ startupBootstrap }: AppProps) {
         ? uiFormat('{p1} Einträge nach „{p2}“ verschoben.', 'Moved {p1} items to “{p2}”.', { p1: items.length, p2: target })
         : uiFormat('{p1} Einträge in die oberste Ebene verschoben.', 'Moved {p1} items to the top level.', { p1: items.length })
       : folder ? `„${label}“ nach „${target}“ verschoben.` : `„${label}“ in die oberste Ebene verschoben.`
-    // One that got another name, because its own was taken there, would not come back under its old one.
-    const offered = items.every((item) => fileName(item.from) === fileName(item.to))
+    const offered = isDesktopShell || items.every((item) => fileName(item.from) === fileName(item.to))
     const session = vaultSessionGenerationRef.current
     const undoId = ++trashUndoCounter.current
     let used = false
@@ -7822,11 +7828,13 @@ export default function App({ startupBootstrap }: AppProps) {
       if (folder === at) { back += 1; continue }
       if (folder && !treeHasPath(treeRef.current, folder)) { left.push({ name, at, why: treeHasPath(treeRef.current, now) ? 'folder' : 'gone', folder }); continue }
       let reason = ''
-      const next = await moveEntry(now, folder, change, { moved: () => undefined, failed: (text) => { reason = sanitizeToastMessage(text) } })
+      // Undo only the automatic name change. Keep a name the user chose afterwards.
+      const restoreName = fileName(now) === fileName(item.to) && fileName(item.from) !== fileName(item.to) ? fileName(item.from) : undefined
+      const next = await moveEntry(now, folder, change, { restoreName, moved: () => undefined, failed: (text) => { reason = sanitizeToastMessage(text) } })
       if (!change.here()) return
       if (!next) { left.push({ name, at, why: treeHasPath(await refreshTree().catch(() => treeRef.current), now) ? 'failed' : 'gone', reason }); continue }
       back += 1
-      if (fileName(next) !== fileName(now)) renamed.push({ name, now: stripExtension(fileName(next)) })
+      if (!restoreName && fileName(next) !== fileName(now)) renamed.push({ name, now: stripExtension(fileName(next)) })
     }
     if (renamed.length) toast(renamedBackMessage(renamed), 'info')
     if (left.length) toast(notBackMessage(left, back > 0), 'error')
@@ -10968,7 +10976,7 @@ export default function App({ startupBootstrap }: AppProps) {
     paperRef: unifiedPaperRef, editorRef, boardRef: drawingBoardRef,
     ensureNoteFormat: () => ensureNoteFormatRef.current('pdf'),
     save: () => saveCurrentWork(),
-    stepDone: insertStepDone,
+    stepDone: () => insertStepDone(),
     hold: holdOpenNoteRef.current = async () => {
       // A gesture under way is let finish: that save would cut it off. With nothing to save it does not touch a pen stroke,
       // which then belongs to the time after the step.
@@ -11023,6 +11031,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const noteInsertRef = useRef(noteInsert)
   noteInsertRef.current = noteInsert
   insertStepRef.current = noteInsert.step
+  hurryInsertStepRef.current = noteInsert.hurry
 
   /** Opens the OneNote page picker; the dialog asks for the file, converts it and imports the chosen pages. */
   const importOneNote = useCallback(async (): Promise<null> => {

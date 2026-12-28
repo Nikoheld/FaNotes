@@ -3265,9 +3265,11 @@ internal fun SplitPane(
     val title = path?.let { ch.fasrv.fanotes.vault.titleOf(it) }.orEmpty()
     val editable by model.splitEditable.collectAsStateWithLifecycle()
     val unloaded = model.splitUnloaded.collectAsStateWithLifecycle().value?.takeIf { it.path == path }
-    var typing by remember(path, editable) { mutableStateOf(false) }
-    val splitHistory = remember(path) { ch.fasrv.fanotes.desk.EditorHistory() }
-    var splitEditor by remember(path) { mutableStateOf<SplitEditorView?>(null) }
+    // Not by its path: the note stays the same when it is renamed or moved while somebody writes in it.
+    val turn = model.splitTurn
+    var typing by remember(turn, editable) { mutableStateOf(false) }
+    val splitHistory = remember(turn) { ch.fasrv.fanotes.desk.EditorHistory() }
+    var splitEditor by remember(turn) { mutableStateOf<SplitEditorView?>(null) }
     val splitImages by model.splitPaperImages.collectAsStateWithLifecycle()
     val splitBackdrop by model.splitBackdrop.collectAsStateWithLifecycle()
     val inkToken by model.splitCanvasToken.collectAsStateWithLifecycle()
@@ -3391,8 +3393,8 @@ internal fun SplitPane(
                         null,
                     )
                 }
-                if (view.tag != path) {
-                    view.tag = path
+                if (view.tag != model.splitTurn) {
+                    view.tag = model.splitTurn
                     val entry = path?.let { model.recallPaperCamera(it) }
                     // Another note starts at its own place, not where the last one was moved to. The start is no place to remember.
                     val remember = view.onCamera

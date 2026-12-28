@@ -7327,7 +7327,7 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.moveEntry, (_event, relativePath, destFolder, vaultId) => goneFiles.during(relativePath, async () => {
+  handle(IPC.moveEntry, (_event, relativePath, destFolder, vaultId, restoreName) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7370,16 +7370,19 @@ function registerIpcHandlers() {
       const occupied = await siblingNames(destContent.mapped ? destContent.roots : destDir)
       const noteExtension = info.isFile() ? path.extname(currentName).toLocaleLowerCase('en-US') : ''
       const guardCompanions = info.isFile() && isNoteExtension(noteExtension)
-      let uniqueName = ''
-      if (archived) uniqueName = freeFanoteName(currentName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied, { folder: destRelative, kind: archived.kind, legacyExtension: archived.legacyExtension })
-      for (let number = 1; !archived && number <= 10000; number += 1) {
-        const candidate = numberedName(currentName, number)
-        if (occupied.has(lowerName(candidate))) continue
-        if (guardCompanions && entryNameBlocked(currentName, candidate, occupied, null)) continue
-        uniqueName = candidate
-        break
+      let desiredName = currentName
+      if (restoreName !== undefined) {
+        if (safeEntryName(restoreName, '') !== restoreName || (info.isFile() && path.extname(restoreName) !== path.extname(oldRelativePath))) {
+          throw new Error('Dieser Name ist nicht erlaubt.')
+        }
+        desiredName = archived ? `${fanoteStemFromName(restoreName)}${fanoteLayout.FANOTE_EXTENSION}` : restoreName
       }
-      if (!uniqueName) throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
+      const uniqueName = archived
+        ? freeFanoteName(desiredName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied, { folder: destRelative, kind: archived.kind, legacyExtension: archived.legacyExtension })
+        : firstFreeName(desiredName, occupied, (candidate) => guardCompanions && entryNameBlocked(currentName, candidate, occupied, null))
+      if (restoreName !== undefined && uniqueName !== desiredName) {
+        throw new Error(info.isDirectory() ? 'Einen Ordner mit diesem Namen gibt es schon.' : 'Eine Notiz mit diesem Namen gibt es schon.')
+      }
 
       const destination = path.join(destDir, uniqueName)
       if (!physicalAllowed(root, destination)) throw new Error('Das Verschiebeziel liegt außerhalb des Vaults.')
