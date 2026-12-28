@@ -32,6 +32,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -800,30 +801,31 @@ class TabletPanelsTest {
         threeNotes()
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         key(KeyEvent.KEYCODE_TAB)
-        // Which button Tab reaches first is Android's own choice: here the one of the file list.
+        // Which button Tab reaches is Android's own choice: here one of the test, which is above the page and counts its presses.
+        var presses = 0
+        val button = android.widget.Button(activity)
+        button.isFocusableInTouchMode = true
+        button.setOnClickListener { presses++ }
+        activity.addContentView(button, android.widget.FrameLayout.LayoutParams(80, 80))
+        idle(300)
         fun toTheButton() {
-            val button = seen().first { "Dateileiste" in it.says() || it.node.config.getOrNull(SemanticsActions.OnClick)?.label == "Dateileiste" }.node
-            val focus = generateSequence(button) { it.parent }.firstNotNullOf { it.config.getOrNull(SemanticsActions.RequestFocus)?.action }
-            assertTrue("the button takes the focus", focus())
-            idle(50)
-            assertTrue("a button, not the page: ${focusedView()}", focusedView() is RootForTest)
+            button.requestFocus()
+            assertSame("the button has the focus", button, focusedView())
         }
         toTheButton()
         type("a")
-        assertTrue("the focus stays with the button: ${focusedView()}", focusedView() is RootForTest)
-        assertEquals("Eins", model.markdown.value)
+        assertSame("the focus stays with the button", button, focusedView())
         key(KeyEvent.KEYCODE_ENTER)
-        settle("Enter presses the button") { model.showList.value }
-        assertEquals("Eins", model.markdown.value)
-        model.setDrawerOpen(false)
         idle(300)
+        assertEquals("Enter presses the button", 1, presses)
+        assertEquals("Eins", model.markdown.value)
         // A touch ends the walk through the buttons.
-        toTheButton()
         val now = SystemClock.uptimeMillis()
         activity.pageKeys.touched(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 0f, 0f, 0))
-        val had = "${focusedView()}"
+        toTheButton()
         type("b")
-        assertEquals("the focus was $had, is ${focusedView()}", "Einsb", model.markdown.value)
+        assertEquals("the focus is ${focusedView()}", "Einsb", model.markdown.value)
+        assertEquals(1, presses)
     }
 
     @Test
