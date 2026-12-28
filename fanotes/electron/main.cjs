@@ -4360,14 +4360,31 @@ async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, d
     if (!physicalAllowed(root, companionDest)) continue
     try {
       await relocatePath(companion.target, companionDest)
+      inkVersions.moved(companion.target, companionDest)
       moved.push({ from: companion.target, to: companionDest, path: oldCompanion })
     } catch (error) {
       if (error?.code === 'ENOENT') continue
-      for (const item of moved.reverse()) await relocatePath(item.to, item.from).catch(() => undefined)
+      for (const item of moved.reverse()) await relocatePath(item.to, item.from).then(() => inkVersions.moved(item.to, item.from), () => undefined)
       throw error
     }
   }
   for (const item of moved) goneFiles.note(item.path)
+}
+
+/**
+ * After the app renamed or moved a note or a folder: the open boards keep their page, and it is still a version of the same
+ * handwriting. An archive's lies in its working copy, which has a place of its own for every path.
+ */
+async function inkFollows(root, from, to, isDirectory) {
+  inkVersions.moved(from, to)
+  try {
+    if (!inkVersions.knowsIn(fanoteVault().workRoot(root))) return
+    const inside = isDirectory ? (await fsp.readdir(to, { recursive: true })).map((name) => `${path.sep}${name}`) : ['']
+    for (const name of inside) if (fanoteLayout.isFanotePath(`${to}${name}`)) inkVersions.moved(fanoteVault().workingCopy(root, `${from}${name}`), fanoteVault().workingCopy(root, `${to}${name}`))
+  } catch (error) {
+    // Not known as the same file, its page is only compared stroke by stroke with the next save.
+    console.warn('FaNotes: the open handwriting could not follow its note:', error?.message ?? error)
+  }
 }
 
 /** Runs `relocateNoteCompanions`; when a sibling stays behind, the note goes back to where it was and the user is told. */
@@ -4377,7 +4394,7 @@ async function relocateNoteWithCompanions(root, oldRelativePath, nextRelativePat
   } catch (error) {
     console.warn('FaNotes: Notizbegleiter konnte nicht mit verschoben werden:', error?.message ?? error)
     let undone = true
-    await relocatePath(destination, source).catch(() => { undone = false })
+    await relocatePath(destination, source).then(() => inkFollows(root, destination, source, false), () => { undone = false })
     throw new Error(undone
       ? 'Die Tinte oder der Text dieser Notiz ist gerade von einem anderen Programm gesperrt. Die Notiz bleibt, wo sie war; bitte gleich noch einmal versuchen.'
       : 'Die Tinte oder der Text dieser Notiz ist gerade gesperrt und blieb unter dem alten Namen liegen. Bitte die Notiz zurückbenennen und erneut versuchen.')
@@ -7175,6 +7192,7 @@ function registerIpcHandlers() {
       if (exceedsWindowsPathBudget(destination)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
       await relocatePath(target, destination)
       mutationBarrier.invalidateQueuedWrites()
+      await inkFollows(root, target, destination, info.isDirectory())
       const oldRelativePath = archived ? archived.logical : logicalIdentity(root, target)
       const nextRelativePath = archived
         ? fanoteLayout.logicalPathFor(logicalIdentity(root, destination), archived.kind, archived.legacyExtension)
@@ -7355,6 +7373,7 @@ function registerIpcHandlers() {
       if (!physicalAllowed(root, destination)) throw new Error('Das Verschiebeziel liegt außerhalb des Vaults.')
       await relocatePath(target, destination)
       mutationBarrier.invalidateQueuedWrites()
+      await inkFollows(root, target, destination, info.isDirectory())
       const nextRelativePath = archived
         ? fanoteLayout.logicalPathFor(logicalIdentity(root, destination), archived.kind, archived.legacyExtension)
         : logicalIdentity(root, destination)

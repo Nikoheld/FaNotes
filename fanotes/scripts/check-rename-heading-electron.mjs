@@ -97,7 +97,7 @@ try {
     }
     await until(() => fs.existsSync(`${profile.dialogs}.held-gone`), `${from} is ${to} and the app does not know yet`, 10_000, 5)
     // In one step, the cursor at the end of the note: after a moment the app would find the file at its new place by itself.
-    // The editor of the old place is marked, the window replaces it when it draws the new one.
+    // The editor is marked: it is the note's own and stays when the window draws the new place.
     const known = await page.evaluate((ms) => {
       window.__editor = document.querySelector('.cm-content')
       window.__editor.focus()
@@ -114,7 +114,7 @@ try {
     await page.keyboard.insertText(WORDS)
     const typed = await page.evaluate((words) => window.__editor.isConnected && window.__editor.textContent.includes(words), WORDS)
     ok(`${from} ${how}: the words were typed after the app took over the new place and before the window showed it`, typed && moved && !known.includes(`${to}.md`), JSON.stringify({ typed, moved, known }))
-    await until(() => page.evaluate(() => performance.now() > window.__drawAt && !window.__editor.isConnected), 'the window shows the new place', 15_000)
+    await until(() => page.evaluate((place) => performance.now() > window.__drawAt && document.querySelector('.note-tab.active')?.title === place, `${to}.md`), 'the window shows the new place', 15_000)
     await until(() => read(`${to}.md`).includes(WORDS), 'the words in the file', 6000).catch(() => undefined)
     await sleep(1500)
     ok(`${from} ${how}: the words are in the file at the new place, once, with the text before them`, read(`${to}.md`).trimEnd() === `# Mein Titel\n\nAnfang.${WORDS}`, JSON.stringify(read(`${to}.md`)))
