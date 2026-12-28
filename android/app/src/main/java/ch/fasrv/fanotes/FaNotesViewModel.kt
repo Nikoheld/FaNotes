@@ -2398,9 +2398,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** Up to which edit ([editRevision]) the work of a left note is in its recovery copy: an autosave of it that fails later says nothing. */
     private var takenOver = -1
 
-    /** The same for the split, by [splitSaveGeneration]; saved work counts too. */
-    private var splitTakenOver = -1
-
     private fun workKept(title: String) = ch.fasrv.fanotes.desk.chromeFormat(WORK_KEPT_NOTICE, title) { ch.fasrv.fanotes.desk.ChromeText.ui(it) }
 
     /** The note that was given up to its recovery copy, until another one is shown. */
@@ -2462,7 +2459,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (generation != splitSaveGeneration) continue
                 splitUnsaved.value = false
-                splitTakenOver = generation
                 message.value = workKept(note.title)
                 return true
             }
@@ -3035,7 +3031,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (++rounds > SAVE_ROUNDS) throw IllegalStateException(SAVE_FAILED_NOTICE)
             val generation = splitSaveGeneration
             writeSplit(note, splitMarkdown.value, splitSession.document)
-            splitTakenOver = generation
             // Work done during the write is in the next round.
             if (generation == splitSaveGeneration) {
                 splitUnsaved.value = false
@@ -7625,7 +7620,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     message.value = workKept(leaving.title)
                     written = false
                 }
-                splitTakenOver = generationBefore
                 if (generation != splitGeneration) return@launch
                 // Work done during the write is in the next round.
                 if (splitSaveGeneration == generationBefore) {
@@ -7760,8 +7754,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    // As in the main view ([takenOver]).
-                    if (generation <= splitTakenOver) return@launch
                     // A full disk or a folder that went away: say so once and retry, instead of ending the app (A-12).
                     if (!noticed) {
                         noticed = true

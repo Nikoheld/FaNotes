@@ -204,7 +204,7 @@ class LeaveUnsavedNoteTest {
         settle("all of it is in the copy") { model.openPath("Eins.md"); recovered() == 2 }
     }
 
-    /** The same in the split: left for another note while its autosave waits. */
+    /** The split needs no such rule: its saves take turns, so the one on leaving always speaks last. It has to stay so. */
     @Test fun aLateAutosaveOfTheSplitSaysNothing() {
         unsaved(Pdf.TOUCHED_UNREAD, split = true)
         File(folder, "Neu2.md").writeText("# Neu2\n")
