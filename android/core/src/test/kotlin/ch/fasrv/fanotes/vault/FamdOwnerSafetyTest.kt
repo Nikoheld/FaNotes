@@ -130,6 +130,43 @@ class FamdOwnerSafetyTest {
         }
     }
 
+    /**
+     * The sync hears of the change before anything is looked at. What it still replaced until then is what gets copied
+     * and moved, not the file of a look before.
+     */
+    @Test
+    fun theCopyIsOfTheBytesThatLeave() {
+        val newer = famd("<!-- fanotes-ink:newer -->\n")
+        for ((name, operation) in operations.filterKeys { it.endsWith("the note") }) {
+            val root = shared()
+            val disk = DirectoryVault(root)
+            disk.mkdir("Ziel")
+            val store = NoteStore(disk, changes = object : NoteChanges {
+                override fun going(paths: List<String>) { disk.write("X.famd", newer) }
+                override fun gone(paths: List<String>) = Unit
+                override fun stayed(paths: List<String>) = Unit
+            })
+            operation(store)
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(newer).joinToString("") { "%02x".format(it) }.take(8)
+            assertTrue("X (Konflikt $hash).famd" in disk.holds(newer), "$name: ${disk.files()}")
+            assertTrue(disk.holds(unclear).isEmpty(), "$name copied what was there before: ${disk.files()}")
+        }
+    }
+
+    /** An old note keeps its drawing inside the `.md`: a copy of it has it, with and without a `.famd` of the PDF beside. */
+    @Test
+    fun aCopyOfAnOldNoteKeepsTheDrawingInItsText() {
+        val embedded = famd("# Made-up text\n")
+        val pdfsFile = famd("<!-- fanotes-ink:pdf -->\n", layout = true)
+        for (files in listOf(emptyMap(), mapOf("X.famd" to pdfsFile))) {
+            val disk = DirectoryVault(vault(mapOf("X.md" to embedded, "X.pdf" to FanoteTestVault.pdfBytes) + files))
+            val store = NoteStore(disk)
+            val copy = store.duplicateNote("X.md", now)
+            assertEquals(1, store.readNote(copy).document.strokes.size, "beside ${files.keys}: ${disk.files()}")
+            if (files.isNotEmpty()) assertTrue(disk.read("X.famd")!!.contentEquals(pdfsFile))
+        }
+    }
+
     @Test
     fun withoutItsCopyThereIsNoChange() {
         for ((name, operation) in operations) {

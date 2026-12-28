@@ -112,6 +112,9 @@ private val FRAGMENTS = Regex(
 private val EXACT = mapOf(
     ch.fasrv.fanotes.vault.INK_PENDING_MESSAGE to R.string.note_ink_pending_saved,
     ch.fasrv.fanotes.vault.FANOTE_DAMAGED_COPY_MESSAGE to R.string.fanote_damaged_not_copied,
+    ch.fasrv.fanotes.vault.FAMD_UNREADABLE_MESSAGE to R.string.note_files_unreadable,
+    ch.fasrv.fanotes.vault.FAMD_COPY_MESSAGE to R.string.note_ink_copy_failed,
+    ch.fasrv.fanotes.vault.FAMD_DAMAGED_SHARE_MESSAGE to R.string.note_ink_damaged_not_shared,
     "Entschuldigung läuft ab" to R.string.phrase_excuse_expires,
     "Verspätung" to R.string.commute_alert_delay,
     "Fällt aus" to R.string.commute_alert_cancelled,

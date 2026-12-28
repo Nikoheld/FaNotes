@@ -27,6 +27,7 @@ import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.sync.ManagedKind
 import ch.fasrv.fanotes.sync.managedKindOfPath
+import ch.fasrv.fanotes.sync.strokeForm
 import ch.fasrv.fanotes.sync.uniteManagedLists
 import java.io.File
 import java.io.FileInputStream
@@ -1185,7 +1186,27 @@ class FanoteMigration(
         if (found == item.legacy[famd]) return null
         val written = item.state == MigrationItemState.WRITTEN || item.state == MigrationItemState.VERIFIED
         if (olderList && written && item.target !in writtenHere) return famd
-        return famd.takeIf { isGone(item.main) || !isStillItsFamd(migrationId, item, famd) }
+        return famd.takeIf { isGone(item.main) || !isStillItsFamd(migrationId, item, famd) && !carriedOnByTheNote(migrationId, item, famd) }
+    }
+
+    /**
+     * The file a PDF was planned with, saved on by a text note that claims it now: it still holds what was drawn. That is
+     * no new file but the old one turning out to be the note's (11.3, a claim beats the layout), so the PDF's archive is
+     * written again without it. A file with none of the PDF's drawing is another one, and the PDF keeps what it had.
+     */
+    private fun carriedOnByTheNote(migrationId: String, item: MigrationItem, famd: String): Boolean {
+        if (!item.main.endsWith(".pdf", true)) return false
+        val planned = item.legacy[famd]?.let { backupOf(migrationId, famd, it) } ?: return false
+        val before = drawnIn(planned)
+        return drawnIn(famd).any { it in before }
+    }
+
+    /** The strokes and text boxes of a `.famd`, each in a form that two saves of it share. */
+    private fun drawnIn(famd: String): Set<String> {
+        val payload = textOf(famd)?.let { runCatching { parseFamd(it).payload }.getOrNull() } ?: return emptySet()
+        val strokes = payload.obj("ink")?.array("strokes")?.items.orEmpty().map(::strokeForm)
+        val boxes = payload.array("textFields")?.items.orEmpty().mapNotNull { (it as? JsonValue.Obj)?.string("id") }
+        return (strokes + boxes).toHashSet()
     }
 
     private fun textsBeside(famd: String): List<String> =

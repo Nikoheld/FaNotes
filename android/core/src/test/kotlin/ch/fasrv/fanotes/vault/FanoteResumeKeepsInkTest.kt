@@ -50,10 +50,11 @@ class FanoteResumeKeepsInkTest {
         override fun delete(path: String) = done(inner.delete(path))
     }
 
-    private fun famd(text: String, stroke: String, box: String? = null): ByteArray {
+    /** [layout]: drawn on the PDF, as the record of its page layout says (11.3); without it the file beside both is unclear. */
+    private fun famd(text: String, stroke: String, box: String? = null, layout: Boolean = false): ByteArray {
         val payload = emptyFamdPayload(now)
         payload.fields["ink"] = parseJson(
-            """{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now",
+            """{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now"${if (layout) ""","pdfLayout":{"column":760,"top":20,"gap":14,"border":1}""" else ""},
               "strokes":[{"id":"$stroke","tool":"pen","color":"#111111","size":3,"createdAt":"$now","points":[{"x":0.2,"y":0.2,"t":0,"p":0.5}]}]}""",
         )
         if (box != null) payload.fields["textFields"] = parseJson("""[{"id":"$box","page":1,"x":0.5,"y":0.5,"width":0.3,"fontSize":16,"text":"box"}]""")
@@ -75,11 +76,11 @@ class FanoteResumeKeepsInkTest {
     }
 
     private fun files(setup: Setup): Map<String, ByteArray> = when (setup) {
-        Setup.TYPED_AND_PDF -> mapOf("X.md" to typed.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to famd("", "sPdf", "bPdf"))
+        Setup.TYPED_AND_PDF -> mapOf("X.md" to typed.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to famd("", "sPdf", "bPdf", layout = true))
         Setup.DRAWN_AND_PDF -> mapOf("X.md" to drawn.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to famd(drawn, "sNote", "bNote"))
         Setup.DRAWN_ALONE -> mapOf("X.md" to drawn.encodeToByteArray(), "X.famd" to famd(drawn, "sNote", "bNote"))
         Setup.TYPED_ALONE -> mapOf("X.md" to typed.encodeToByteArray())
-        Setup.PDF_ALONE -> mapOf("X.pdf" to pdf, "X.famd" to famd("", "sPdf", "bPdf"))
+        Setup.PDF_ALONE -> mapOf("X.pdf" to pdf, "X.famd" to famd("", "sPdf", "bPdf", layout = true))
     }
 
     /** What is written after the kill and before the conversion goes on. */

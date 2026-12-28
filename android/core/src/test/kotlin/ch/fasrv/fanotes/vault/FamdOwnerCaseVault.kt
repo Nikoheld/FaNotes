@@ -32,7 +32,13 @@ internal fun caseFamdText(data: JsonValue.Obj, famd: JsonValue.Obj): String {
     if ("textFields" in holds) payload.fields["textFields"] = JsonValue.Arr(mutableListOf(templates.obj("textField")!!.deepCopy()))
     payload.fields["pageStats"] = templates.obj("pageStats")!!.deepCopy()
     (famd.fields["pdfFrame"] as? JsonValue.Num)?.let { payload.fields["pdfFrame"] = jsonNumber(it.value) }
-    return serializeFamd(famd.string("text")!!, payload)
+    val text = serializeFamd(famd.string("text")!!, payload)
+    return when {
+        // Cut off, as after a write that did not finish: the header names more than is there.
+        famd.bool("damaged") == true -> text.dropLast(20)
+        famd.bool("newer") == true -> text.replace("\"schema\":\"fanotes-famd-v1\"", "\"schema\":\"fanotes-famd-v3\"").also { check(it != text) }
+        else -> text
+    }
 }
 
 /**

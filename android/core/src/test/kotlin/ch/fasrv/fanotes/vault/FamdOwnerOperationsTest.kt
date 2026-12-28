@@ -57,7 +57,9 @@ class FamdOwnerOperationsTest {
         if (failed != null) return@use wrong("failed")
         val copies = after.keys - before.keys
         val conflict = copies.filter { "(Konflikt " in it }
-        val expectCopy = wanted.startsWith("copy-then-") && marks
+        // A copy is kept only where a PDF of the name could want the file.
+        val pdfThere = entry.string("pdf") != null || case.awaited.any { it.endsWith(".pdf", true) }
+        val expectCopy = wanted.startsWith("copy-then-") && marks && pdfThere
         if (expectCopy) {
             val hash = java.security.MessageDigest.getInstance("SHA-256").digest(original!!.toByteArray()).joinToString("") { "%02x".format(it) }.take(8)
             val name = "${famd.substringBeforeLast('.')} (Konflikt $hash).famd"
@@ -69,6 +71,12 @@ class FamdOwnerOperationsTest {
             "share" -> if ((ENTRY_NOTE_FAMD in shared) != along) return@use wrong("shared the wrong files: $shared")
             "duplicate" -> {
                 if (famd != null && after[famd] != original) return@use wrong("the original's file changed")
+                // Nobody can write a damaged file anew: the copy has both files as they are.
+                if (entry.obj("famd")?.bool("damaged") == true && along) {
+                    val madeFamd = copy!!.substringBeforeLast('.') + ".famd"
+                    if (after[madeFamd] != original || after[copy!!] != before[path]) return@use wrong("the copy is not byte for byte")
+                    return@use null
+                }
                 val made = NoteStore(case.io).readNote(copy!!)
                 val strokes = made.document.strokes.size
                 val wantedStrokes = if (along && "ink" in holds.map { (it as JsonValue.Str).value }) 1 else 0
@@ -124,6 +132,10 @@ class FamdOwnerOperationsTest {
                     // Spelled apart, a storage that tells capitals apart shows the note no ink, so its copy has none either.
                     if (operation == "duplicate" && side == "note" && famdSpelledApart(entry, path)) continue
                     var wanted = table.string(operation)!!
+                    // A newer format is not damaged: as before, no app that does not know it writes it anew.
+                    if (operation == "duplicate" && side == "note" && entry.obj("famd")?.bool("newer") == true) wanted = "refused"
+                    // An unclear or damaged file is not the typed note's.
+                    if (path.endsWith(".fanote") && outcome in setOf("unclear", "damaged")) wanted = "alone"
                     // The folder gives no list: then nothing can be moved at all.
                     if (entry.array("unreadable")?.items.orEmpty().any { (it as JsonValue.Str).value == "." } && operation in listOf("rename", "move", "delete", "trash")) {
                         wanted = "refused"
@@ -152,6 +164,9 @@ class FamdOwnerOperationsTest {
 
     @Test
     fun whereItIsUnclear() = sweep { it == "unclear" || it == "pending-claimed" }
+
+    @Test
+    fun whereTheFileIsDamaged() = sweep { it == "damaged" }
 
     @Test
     fun whereAFileCannotBeRead() = sweep { it == "unreadable" }

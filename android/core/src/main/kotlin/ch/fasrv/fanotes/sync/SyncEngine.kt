@@ -740,7 +740,7 @@ class SyncEngine(
         vaultId = current.vaultId()
         val active = session
         if (active != null) {
-            engineState = parseState(current.readState(vaultId!!), active.accountId).also(::adoptTooLarge).also(::adoptLargeWaiting)
+            engineState = parseState(current.readState(vaultId!!), active.accountId).also(::adoptTooLarge).also(::adoptLargeWaiting).also(::recallWaiting)
             publish(state.value.copy(vaultId = vaultId, lastSyncAt = engineState?.lastSyncAt, trackedFiles = engineState?.files?.size ?: 0, conflicts = engineState?.conflicts?.toList() ?: emptyList(), foreignVault = engineState?.foreignVault))
             schedule(0)
         } else {
@@ -4078,9 +4078,23 @@ class SyncEngine(
 
     /**
      * The vault paths that are on their way here, from any thread. A note whose files may be among them is not renamed, shared
-     * or converted as if it knew them all (FANOTE_FORMAT.md 11.3 step 1). After a restart they are known from the first pull on.
+     * or converted as if it knew them all (FANOTE_FORMAT.md 11.3 step 1). After a restart they are known from the stored
+     * entries at once, before the first pull ([recallWaiting]).
      */
     fun awaitedPaths(): Collection<String> = waitingPaths.values.toList()
+
+    /**
+     * The paths of the entries a stored state still waits for, read from their encrypted names: nothing new in the state,
+     * so an older build reads it, and one that wrote it in between loses nothing of this.
+     */
+    private fun recallWaiting(table: EngineState) {
+        val syncKeys = keys ?: return
+        for (entry in table.skipped + table.largeWaiting.values) {
+            val meta = entry.meta.takeUnless { entry.deleted } ?: continue
+            val path = runCatching { decryptMeta(syncKeys, entry.id, meta).path }.getOrNull() ?: continue
+            if (acceptsPath(path)) waitingPaths[entry.id] = path
+        }
+    }
 
     /** By file id. Rebuilt by the pulls after a restart (the entries stay on [EngineState.largeWaiting] until they are in place). */
     private val backgroundQueue = LinkedHashMap<String, BackgroundDownload>()
@@ -4169,12 +4183,15 @@ class SyncEngine(
                 when (outcome) {
                     "done", "dropped" -> {
                         backgroundQueue.remove(next.id)
+                        forgetAwaited(table, next)
                         sweepDownloads()
                     }
                     "declined" -> {
                         // The local copy changed as well: the cycle's in-memory path settles it (merge or keep both).
                         declinedBackground[next.id] = next.revision
                         backgroundQueue.remove(next.id)
+                        // A vanished file that is here again waits for nothing; a new entry is the cycle's to settle.
+                        if (next.restore) forgetAwaited(table, next)
                         retries.remove(next.id)
                         sweepDownloads()
                     }
@@ -4191,6 +4208,11 @@ class SyncEngine(
             if (backgroundJob === kotlin.coroutines.coroutineContext[Job]) backgroundJob = null
             publish(state.value.copy(backgroundDownloads = backgroundQueue.size))
         }
+    }
+
+    /** A download that left the lane is not on its way any more, unless a list still holds the entry. */
+    private fun forgetAwaited(table: EngineState, item: BackgroundDownload) {
+        if (item.id !in table.largeWaiting && table.skipped.none { it.id == item.id }) waitingPaths.remove(item.id)
     }
 
     /** The entry is still the one to bring here: not superseded by a newer pull, not settled another way. */
@@ -4576,7 +4598,7 @@ class SyncEngine(
         vaultSecretBase64 = secrets.vaultSecret
         session = SyncSession(secrets.accountId, secrets.deviceId, secrets.token, secrets.expiresAt, secrets.email)
         vaultId = vaultId ?: current.vaultId()
-        engineState = parseState(current.readState(vaultId!!), secrets.accountId).also(::adoptTooLarge).also(::adoptLargeWaiting)
+        engineState = parseState(current.readState(vaultId!!), secrets.accountId).also(::adoptTooLarge).also(::adoptLargeWaiting).also(::recallWaiting)
         publish(
             state.value.copy(
                 status = SyncStatus.IDLE,
