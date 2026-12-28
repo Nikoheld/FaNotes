@@ -1,7 +1,8 @@
 // The real desktop app (Electron under Xvfb, temp profile, made-up notes): a pen layer that closes gives back the memory of its
 // two canvases at once. The garbage collector sees only the small elements: left to it, notes opened one after the other and an
 // insertion taken back and brought again filled one window with up to 4 GB, and on a small computer the window crashed.
-// The ink of a note opened again is there all the same (it is taken from a copy made at closing).
+// The ink of a note opened again is there all the same (it is taken from a copy made at closing), also when that copy, or the
+// save of a stroke drawn right before, is still under way as the note closes: then nothing is missing in the file either.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -15,6 +16,8 @@ const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skip) { console.log(`closed ink canvases: skipped (${skip})`); process.exit(77) }
 
+process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim()
+process.env.FANOTES_TEST_INK_WRITES = '1'
 const { emptyFamdPayload, parseFamd, serializeFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
 const { ok, failed, count } = createReporter()
 const AT = '2026-12-01T10:00:00.000Z'
@@ -67,9 +70,57 @@ try {
   const switched = await closed()
   ok('notes opened in turn: no closed pen layer keeps its pixels', switched.layers >= 14 && switched.kept === 0, `${switched.kept} of ${switched.layers} canvases keep ${switched.mb} MB`)
 
+  // The copy of the page and the save take their time, and the note is closed and opened again meanwhile.
+  /** The longest time the open note stood there without its ink, in ms. */
+  const watchBlank = () => page.evaluate(() => {
+    window.__blank = { longest: 0, frames: 0, on: true }
+    const small = Object.assign(new OffscreenCanvas(90, 130)).getContext('2d', { willReadFrequently: true })
+    let since = 0
+    const look = () => {
+      if (!window.__blank.on) return
+      const canvas = document.querySelector('.unified-paper .lw-tablet-canvas-committed')
+      let ink = Boolean(document.querySelector('.tab-snapshot'))
+      if (!ink && canvas?.width && canvas.height) { small.clearRect(0, 0, 90, 130); small.drawImage(canvas, 0, 0, 90, 130); ink = small.getImageData(0, 0, 90, 130).data.some((value, at) => at % 4 === 3 && value > 20) }
+      const now = performance.now()
+      if (ink) since = 0
+      else { since ||= now; window.__blank.longest = Math.max(window.__blank.longest, Math.round(now - since)); window.__blank.frames += 1 }
+      requestAnimationFrame(look)
+    }
+    requestAnimationFrame(look)
+  })
+  const blank = () => page.evaluate(() => { window.__blank.on = false; return window.__blank })
+  await isPainted('Mathe')
+  await page.evaluate(() => { const make = window.createImageBitmap.bind(window); window.__copies = 0; window.createImageBitmap = async (source, ...rest) => { const made = make(source, ...rest); if (source instanceof HTMLCanvasElement) { window.__copies += 1; await new Promise((done) => { setTimeout(done, 1500) }) } return made } })
+  await watchBlank(); await openFile(page, 'Physik'); await sleep(300)
+  const whileCopied = await isPainted('Mathe')
+  ok('closed and opened again while its picture is still being copied: all of its ink', Math.abs(whileCopied - first.Mathe) < first.Mathe * 0.01 && await page.evaluate(() => window.__copies) > 0, `${first.Mathe} -> ${whileCopied}; ${await page.evaluate(() => window.__copies)} copies; without ink ${JSON.stringify(await blank())}`)
+  await sleep(1500); await isPainted('Physik'); await sleep(1500)
+  const fromCopy = await isPainted('Mathe')
+  ok('and from that copy afterwards', Math.abs(fromCopy - first.Mathe) < first.Mathe * 0.01, `${first.Mathe} -> ${fromCopy}`)
+
+  const slow = path.join(profile.configHome, 'ink-writes.json')
+  if (!await page.locator('.unified-note-view.is-inking').count()) await page.locator('button[aria-label="Stift"]').first().click()
+  await until(() => page.locator('.unified-note-view.is-inking').count(), 'pen mode')
+  fs.writeFileSync(slow, JSON.stringify({ delay: 1500 }))
+  const view = await page.locator('.unified-note-view').first().boundingBox()
+  const [x, y] = [view.x + view.width / 2 - 100, view.y + 150]
+  await page.mouse.move(x, y); await page.mouse.down(); for (let step = 1; step <= 10; step += 1) await page.mouse.move(x + step * 12, y + step); await page.mouse.up()
+  await openFile(page, 'Physik'); await sleep(200)
+  const strokesIn = (name) => parseFamd(fs.readFileSync(file(name), 'utf8')).payload.ink.strokes.length
+  const before = strokesIn('Mathe')
+  await openFile(page, 'Mathe')
+  await until(() => strokesIn('Mathe') === 401, 'the stroke is in the file', 20_000).catch(() => {})
+  fs.rmSync(slow, { force: true })
+  await sleep(2500)
+  const whileSaved = await inked()
+  ok('closed and opened again while a stroke is still being saved: it is in the file and on the page', before === 400 && strokesIn('Mathe') === 401 && whileSaved > first.Mathe + 100, `strokes ${before} -> ${strokesIn('Mathe')}; ink ${first.Mathe} -> ${whileSaved}`)
+  await isPainted('Physik')
+  const late = await closed()
+  ok('no closed pen layer keeps its pixels after that either', late.kept === 0, `${late.kept} of ${late.layers} canvases keep ${late.mb} MB`)
+
   const inserted = () => parseFamd(fs.readFileSync(file('Physik'), 'utf8')).payload.ink.strokes.filter(({ color }) => color === PUT).length
   const comes = async (want, what) => { await until(() => { try { return inserted() === want } catch { return false } }, what, 40_000, 60); await sleep(1500) }
-  await page.locator('button[aria-label="Stift"]').first().click()
+  if (!await page.locator('.unified-note-view.is-inking').count()) await page.locator('button[aria-label="Stift"]').first().click()
   await until(() => page.locator('.unified-note-view.is-inking').count(), 'pen mode')
   await page.locator('.menu-trigger[aria-label="Weitere Notizaktionen"]').first().click()
   await page.locator('.editor-more-menu button', { hasText: 'Notiz einfügen' }).click({ timeout: 10_000 })
@@ -78,7 +129,7 @@ try {
   await comes(1, 'the note is inserted')
   for (const [key, want] of [['Control+z', 0], ['Control+Shift+Z', 1], ['Control+z', 0]]) { await page.keyboard.press(key); await comes(want, key) }
   const stepped = await closed()
-  ok('an insertion, undone, redone and undone: no closed pen layer keeps its pixels', stepped.layers > switched.layers && stepped.kept === 0, `${stepped.kept} of ${stepped.layers} canvases keep ${stepped.mb} MB`)
+  ok('an insertion, undone, redone and undone: no closed pen layer keeps its pixels', stepped.layers > late.layers && stepped.kept === 0, `${stepped.kept} of ${stepped.layers} canvases keep ${stepped.mb} MB`)
   await until(async () => Math.abs(await inked() - first.Physik) < first.Physik * 0.01, 'the ink of before', 10_000).catch(() => {})
   ok('and the ink of the note is on the page as before', Math.abs(await inked() - first.Physik) < first.Physik * 0.01, `${first.Physik} -> ${await inked()}`)
   await quit(app, page)
