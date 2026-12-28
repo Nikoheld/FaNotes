@@ -128,6 +128,47 @@ class RedoAfterPalmTest {
         }
     }
 
+    /** Redo pressed after the hand came down, before it took a stroke: it goes through, and the rubbing after it is an erase of that page. */
+    @Test fun aRedoBeforeTheFirstStrokeIsTakenGoesThrough() {
+        for (steps in 1..3) for (cancel in listOf(true, false)) {
+            val name = "$steps, cancel $cancel"
+            val (session, pages) = undone()
+            session.beginErase(); assertFalse(session.rub(0.05, 0.95))
+            repeat(steps) { assertTrue(session.redo(), name) }
+            session.sameStrokes(pages[steps]); assertFalse(session.redoSetAside)
+            val page = session.document; val stamp = session.undoStamp; val depth = session.undoDepth
+            assertTrue(session.rub(0.4, session.document.strokes.last().y(0)), name)
+            // The steps still waiting were for the page the hand came down on.
+            assertFalse(session.canRedo, name); assertFalse(session.redoSetAside, name)
+            val rubbed = session.document.strokes
+            if (cancel) assertTrue(session.cancelErase(now()), name) else { session.endErase(); session.sameStrokes(rubbed); assertTrue(session.undo()) }
+            session.sameStrokes(pages[steps]); assertEquals(sectionsOf(page), sectionsOf(session.document), name)
+            assertEquals(stamp to depth, session.undoStamp to session.undoDepth, name)
+            assertEquals(!cancel, session.canRedo, name)
+            for (at in steps - 1 downTo 0) { assertTrue(session.undo(), name); session.sameStrokes(pages[at]) }
+        }
+        // Lifted or taken away without a stroke: nothing of the hand is left, and the other steps still wait.
+        for (cancel in listOf(true, false)) {
+            val (session, pages) = undone()
+            session.beginErase(); assertTrue(session.redo())
+            if (cancel) assertFalse(session.cancelErase(now())) else session.endErase()
+            for (at in 2..3) { assertTrue(session.redo()); session.sameStrokes(pages[at]) }
+        }
+    }
+
+    /** The way of the hand over the page before is no way over the page the redo brought: nothing between is rubbed out. */
+    @Test fun theWayBeforeARedoRubsNothingOutAfterIt() {
+        val steps = listOf<Pair<String, (InkSession) -> Unit>>("stroke" to { it.write(0.8) }, "section" to { it.pageStep(insertSection(it.document, 0.1)) })
+        for ((name, step) in steps) {
+            val session = InkSession(newInkDocument("Page", "dots", now())); session.write(0.4)
+            step(session); val page = session.document.strokes; session.undo()
+            session.beginErase(); assertFalse(session.rub(0.05, page[0].y(0)))
+            assertTrue(session.redo())
+            assertFalse(session.rub(0.95, page[0].y(0)), name); session.sameStrokes(page)
+            assertFalse(session.cancelErase(now()), name); session.sameStrokes(page)
+        }
+    }
+
     @Test fun twoErasesTheFirstAPalmTheSecondMeant() {
         val (session, pages) = undone()
         session.beginErase(); assertTrue(session.rub(0.3, session.y(0))); session.cancelErase(now())

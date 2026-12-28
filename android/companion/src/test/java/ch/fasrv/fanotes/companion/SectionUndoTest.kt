@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -343,6 +344,65 @@ class SectionUndoTest {
             }
             assertFalse(editor.canRedo)
             assertEquals(pages.last(), reopen(editor, name).page())
+        }
+    }
+
+    /**
+     * A save while the palm rubs writes the rubbed page. With the palm taken back the session counts as before it: that may not
+     * make the note count as saved, nor the older save, whether it had ended or was still being written then.
+     */
+    @Test fun aSaveWhileAPalmRubsIsNotTakenForThePageAfterIt() {
+        for (running in listOf(false, true)) for (tap in listOf(true, false)) {
+            val name = "PalmSave$running$tap"
+            val editor = open(name, two(), listOf(box("low", 0.8, "Low")))
+            fun onDisk() = runBlocking { model.graph.store.readNote("$name.md") }.document.strokes.map { it.points.size }
+            fun shown() = editor.doc().strokes.map { it.points.size }
+            editor.toggleSection("a")
+            val folded = editor.page()
+            editor.undo()
+            assertTrue(runBlocking { editor.save() })
+            assertFalse(editor.dirty)
+            val page = editor.page(); val counts = editor.session!!.let { it.undoStamp to it.changeCount }
+            val hand = Rubbing(editor)
+            hand.rub()
+            assertTrue(editor.dirty)
+            val rubbed = shown()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+            val entered = CountDownLatch(1); val go = CountDownLatch(1)
+            var done = false
+            if (running) {
+                editor.beforeSave = { entered.countDown(); go.await(30, TimeUnit.SECONDS) }
+                scope.launch { editor.save(); done = true }
+                val end = System.currentTimeMillis() + 20_000
+                while (entered.count > 0 && System.currentTimeMillis() < end) { idle(); Thread.sleep(5) }
+                assertEquals(0L, entered.count)
+                editor.beforeSave = {}
+            } else {
+                assertTrue(runBlocking { editor.save() })
+                assertFalse(editor.dirty)
+                assertEquals(rubbed, onDisk())
+            }
+            if (tap) editor.redo() else hand.send(MotionEvent.ACTION_CANCEL)
+            val wanted = if (tap) folded else page
+            assertEquals(wanted, editor.page())
+            if (!tap) assertEquals(counts, editor.session!!.let { it.undoStamp to it.changeCount })
+            if (running) {
+                go.countDown()
+                val end = System.currentTimeMillis() + 20_000
+                while (!done && System.currentTimeMillis() < end) { idle(); Thread.sleep(5) }
+                assertTrue(done)
+                assertEquals("the save that was running", rubbed, onDisk())
+            }
+            assertTrue("$name: the page is not on the disk yet", editor.dirty)
+            assertTrue(runBlocking { editor.save() })
+            assertFalse(editor.dirty)
+            assertEquals(shown(), onDisk())
+            assertEquals(wanted, editor.page())
+            // The other way round: a redo after that save is an edit too.
+            if (!tap) { editor.redo(); assertEquals(folded, editor.page()); assertTrue(editor.dirty) }
+            hand.send(MotionEvent.ACTION_UP)
+            scope.cancel()
+            assertEquals(folded, reopen(editor, name).page())
         }
     }
 
