@@ -10,10 +10,10 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 // How long after the click the pen goes down depends on the machine: try a few delays until one lands in the restore.
 if (!process.env.FANOTES_INK_LEAVE_DELAY) {
@@ -45,7 +45,7 @@ if (missing) {
   process.exit(77)
 }
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-ink-leave-'))
+const temporary = tempFolder('fanotes-ink-leave-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -210,7 +210,7 @@ for (const burner of burners) { try { burner.kill() } catch { /* gone */ } }
 try { await browser?.close() } catch { /* closed */ }
 try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
 await sleep(500)
-fs.rmSync(temporary, { recursive: true, force: true })
+removeFolder(temporary)
 if (failure) {
   console.error(failure instanceof Error ? failure.stack : failure)
   process.exit(1)

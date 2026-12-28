@@ -70,6 +70,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, openFile as clickFile, quit, root, sleep, still, stop, until } from './lib/desktop-flow.mjs'
 import { convertFixtureVault } from './lib/fanote-fixture.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim()
 process.env.FANOTES_TEST_INK_WRITES = '1'
@@ -146,7 +147,7 @@ const run = async (format, size) => {
    */
   const workOf = (note) => {
     const base = path.join(profile.userData, 'fanote-work')
-    const records = fs.existsSync(base) ? fs.readdirSync(base, { recursive: true }).map(String).filter((entry) => path.basename(entry) === 'session.json') : []
+    const records = fs.existsSync(base) ? vaultFiles(base, { hidden: true }).filter((entry) => path.basename(entry) === 'session.json') : []
     for (const entry of records) {
       const record = JSON.parse(fs.readFileSync(path.join(base, entry), 'utf8'))
       if (path.basename(record.archivePath) === `${note}.fanote`) return { dirty: record.dirty, ink: parseFamd(fs.readFileSync(path.join(base, path.dirname(entry), 'entries', 'note.famd'), 'utf8')).payload?.ink?.strokes ?? [] }

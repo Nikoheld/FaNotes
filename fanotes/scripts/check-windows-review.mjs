@@ -1,11 +1,11 @@
 // Windows-only bugs, checked on any OS: busy-file retry, names NTFS cannot hold, NTFS case rules, byte order marks.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -60,9 +60,9 @@ assert.equal(stripBom('# Titel'), '# Titel')
 
 // The sync host never writes a name Windows would turn into a stream or a device.
 {
-  const root = mkdtempSync(join(tmpdir(), 'fanotes-win-review-'))
+  const root = tempFolder('fanotes-win-review-')
   try {
-    const user = mkdtempSync(join(tmpdir(), 'fanotes-win-review-user-'))
+    const user = tempFolder('fanotes-win-review-user-')
     const make = (platform) => createSyncHost({ vaultRoot: async () => root, userDataDirectory: user, safeStorage: { isEncryptionAvailable: () => false }, platform })
     const bytes = new Uint8Array([104, 105])
     const windows = make('win32')
@@ -72,9 +72,9 @@ assert.equal(stripBom('# Titel'), '# Titel')
     await windows.write('Mathe/Zeit 12-30.md', bytes, 0)
     assert.equal(readFileSync(join(root, 'Mathe', 'Zeit 12-30.md'), 'utf8'), 'hi')
     await make('linux').write('Mathe/a:b.md', bytes, 0)
-    rmSync(user, { recursive: true, force: true })
+    removeFolder(user)
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    removeFolder(root)
   }
 }
 

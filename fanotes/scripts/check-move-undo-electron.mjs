@@ -13,6 +13,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, quit, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
   : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run'
@@ -31,7 +32,7 @@ const put = (name, data) => { fs.mkdirSync(path.dirname(inVault(name)), { recurs
 const TEXT = (name) => `# ${name}\n\n${name} beginnt so.\n`
 const OTHER = '# Eine andere Notiz\n\nSie bleibt, wie sie ist.\n'
 /** Every file with this word in its name, anywhere in the vault. */
-const files = (word) => fs.readdirSync(profile.vault, { recursive: true }).filter((name) => name.includes(word) && !name.startsWith('.') && fs.statSync(inVault(name)).isFile()).sort().join(', ')
+const files = (word) => vaultFiles(profile.vault).filter((name) => name.includes(word)).join(', ')
 const strokesIn = (name) => (there(name) ? parseFamd(read(name)).payload?.ink?.strokes?.length ?? 0 : -1)
 const famd = (id) => serializeFamd('', { ...emptyFamdPayload('2026-12-01T08:00:00.000Z'), ink: { schemaVersion: 1, title: id, paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: '2026-12-01T08:00:00.000Z', updatedAt: '2026-12-01T08:00:00.000Z', strokes: [{ id, color: '#1d3557', baseWidth: 3, pressureEnabled: true, brush: 'fineliner', purpose: 'handwriting', points: [0, 1, 2, 3].map((n) => ({ x: 0.2 + n * 0.02, y: 0.7, t: n * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) }] } }, 'v2')
 

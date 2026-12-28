@@ -11,11 +11,11 @@
 // build, PDF_INK_RELOAD_VERBOSE=1 for detail.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { createServer as createNetServer } from 'node:net'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const verbose = process.env.PDF_INK_RELOAD_VERBOSE === '1'
@@ -56,7 +56,7 @@ const buildPdf = (count) => {
 
 const { build, preview } = await import('vite')
 const ownDist = !process.env.PDF_INK_RELOAD_DIST
-const dist = process.env.PDF_INK_RELOAD_DIST || mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'fanotes-pdf-ink-reload-web-'))
+const dist = process.env.PDF_INK_RELOAD_DIST || tempFolder('fanotes-pdf-ink-reload-web-')
 if (!existsSync(join(dist, 'index.html'))) {
   await build({ root, logLevel: 'error', build: { outDir: dist, emptyOutDir: true, reportCompressedSize: false } })
 }
@@ -68,8 +68,8 @@ const server = await preview({
 })
 const appUrl = `http://127.0.0.1:${server.httpServer.address().port}/?web`
 
-const profile = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'fanotes-pdf-ink-reload-'))
-const fixtures = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'fanotes-pdf-ink-reload-files-'))
+const profile = tempFolder('fanotes-pdf-ink-reload-')
+const fixtures = tempFolder('fanotes-pdf-ink-reload-files-')
 const chrome = spawn(chromium, [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run',
   '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
@@ -450,7 +450,7 @@ try {
   await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5000))])
   await server.close()
   for (const dir of [profile, fixtures, ...(ownDist ? [dist] : [])]) {
-    try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) } catch { /* temp dir */ }
+    removeFolder(dir)
   }
 }
 

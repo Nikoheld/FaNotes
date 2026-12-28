@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const has = (tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !has('openssl') ? 'no openssl' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -76,7 +77,7 @@ const files = async ({ page }) => page.evaluate(async () => {
   }
   return JSON.stringify([await list('Hausaufgaben.md', 'tasks'), await list('Kalender.md', 'events')])
 })
-const copies = ({ profile }) => fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((name) => /\(Konflikt/u.test(name))
+const copies = ({ profile }) => vaultFiles(profile.vault, { hidden: true, folders: true }).filter((name) => /\(Konflikt/u.test(name))
 const holds = async (name, check, timeout = 45_000) => {
   step = name
   let last = ''

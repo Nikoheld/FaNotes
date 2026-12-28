@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { sleep, until } from './lib/desktop-flow.mjs'
 import { uiFlow } from './lib/ui-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 // A daily event that began last week, so every day in view is a later one of the series.
 const lastWeek = new Date(Date.now() - 8 * 86_400_000)
@@ -93,7 +94,7 @@ await uiFlow('ui dialogs electron', {
     await page.keyboard.press('Control+o'); await page.locator('.command-palette input').waitFor()
     await page.keyboard.type('Gamma'); await sleep(400); await page.keyboard.press('Enter')
     await until(async () => await page.locator('.wm-root').count() === 0 && /Gamma/u.test(await editorText()), 'the note instead of the story')
-    const scenes = fs.readdirSync(story, { recursive: true }).filter((name) => String(name).startsWith('scenes/')).map((name) => fs.readFileSync(path.join(story, String(name)), 'utf8')).join('')
+    const scenes = vaultFiles(story).filter((name) => name.startsWith('scenes/')).map((name) => fs.readFileSync(path.join(story, name), 'utf8')).join('')
     ok('a note opened there shows itself, the story is saved', scenes.includes('Es war einmal.'))
   })
 

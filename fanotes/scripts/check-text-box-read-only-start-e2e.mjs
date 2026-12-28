@@ -9,13 +9,15 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, quit, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
 import { registerAccount, shareToRead } from './lib/user-share-steps.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const { ok, failed } = createReporter()
 const shots = process.env.FANOTES_SHOT_DIR || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'box-start-e2e-'))
+const base = tempFolder('box-start-e2e-')
 // A local model that always answers the same.
 const model = http.createServer((request, response) => {
   request.resume()
@@ -40,12 +42,8 @@ const apps = []
 const pages = []
 const shoot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, name) }).catch(() => undefined) }
 /** The texts of all boxes on the friend's device, copies included. */
-const texts = () => {
-  const out = []
-  const walk = (directory) => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else if (entry.name.endsWith('.famd')) out.push(...(parseFamd(fs.readFileSync(full, 'utf8')).payload?.textFields ?? []).map((item) => item.text)) } }
-  walk(friend.vault)
-  return out
-}
+const texts = () => vaultFiles(friend.vault).filter((name) => name.endsWith('.famd'))
+  .flatMap((name) => (parseFamd(fs.readFileSync(path.join(friend.vault, name), 'utf8')).payload?.textFields ?? []).map((item) => item.text))
 const start = async (profile, front) => {
   const app = launch(profile, front.args)
   apps.push(app)
@@ -167,6 +165,6 @@ try {
   model.close()
   owner.dispose()
   friend.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 process.exit(failed() ? 1 : 0)

@@ -11,6 +11,7 @@ import path from 'node:path'
 import { createProfile, createReporter, sleep, startSite, startSyncFront, still, until } from './lib/desktop-flow.mjs'
 import { Device, acceptShare, openShared, shareWith } from './lib/share-device.mjs'
 import { registerAccount } from './lib/user-share-steps.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const { emptyFamdPayload, parseFamd, serializeFamd, stripFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
 const { ok: report, failed } = createReporter()
@@ -28,7 +29,7 @@ const stroke = (index) => ({ color: '#111827', baseWidth: 3.5, pressureEnabled: 
  * connection, until the app no longer tries to join; 'cold': the owner's app was started without one. */
 const run = async (format, part) => {
   const ok = (name, pass, detail) => report(`${format}, ${part}: ${name}`, pass, detail)
-  const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'version-restore-live-'))
+  const base = tempFolder('version-restore-live-')
   const site = await startSite(base)
   const profiles = [createProfile('vrl-owner-', { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote', shapeSnapSensitivity: 0 }), createProfile('vrl-friend-', { diagnosticsNoticeSeen: true, shapeSnapSensitivity: 0 })]
   fs.mkdirSync(path.join(profiles[0].vault, 'Fach'), { recursive: true })
@@ -216,7 +217,7 @@ const run = async (format, part) => {
     await owner.kill().catch(() => undefined); await friend.kill().catch(() => undefined)
     await site.stop()
     for (const profile of profiles) profile.dispose()
-    fs.rmSync(base, { recursive: true, force: true })
+    removeFolder(base)
   }
 }
 

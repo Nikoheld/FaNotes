@@ -11,6 +11,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { connect, createProfile, createReporter, describeApp, dismissNotices, launch, makePdf, NO_REAL_SYNC_HOST, openFile, root, routeSyncTo, sleep, startSite, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const { parseFamd, serializeFamd } = require('../electron/famd.cjs')
@@ -764,9 +765,7 @@ section('live', async () => {
       return b.page.locator('.shared-with-me__request').count()
     }, 'bob sees the share', 60_000, 200)
     await b.page.locator('.shared-with-me__request button', { hasText: 'Annehmen' }).first().click()
-    const find = (directory) => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory() && !entry.name.startsWith('.')) { const hit = find(full); if (hit) return hit } else if (entry.name === 'Gemeinsam.md') return full } return null }
-    const file = await until(() => find(bob.vault), 'accepted note on disk', 60_000)
-    const relative = path.relative(bob.vault, file).split(path.sep).join('/')
+    const relative = await until(() => vaultFiles(bob.vault).find((name) => path.basename(name) === 'Gemeinsam.md'), 'accepted note on disk', 60_000)
     await b.page.locator('.shared-with-me__item').first().click()
     const row = b.page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: 'Gemeinsam' }).first()
     for (const folder of relative.split('/').slice(0, -1)) {
