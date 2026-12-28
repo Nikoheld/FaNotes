@@ -3,13 +3,13 @@
 // Real sync server (fanotes-site/sync-api.mjs, temp data, 127.0.0.1), real vault folders and sync host, made-up notes. The
 // file moves of main.cjs are done here in the same order; check-old-name-electron.mjs does them in the app.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { listenLocal } from './lib/local-http.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 // Minutes of waiting become milliseconds where a step needs the engine's own timers.
@@ -22,7 +22,7 @@ globalThis.window = Object.assign(Object.create(null), {
   fanotes: { platform: 'test' },
   location: { origin: 'http://127.0.0.1' },
 })
-const base = mkdtempSync(join(tmpdir(), 'fanotes-sync-dropped-'))
+const base = tempFolder('fanotes-sync-dropped-')
 process.env.FANOTES_SYNC_DIR = join(base, 'server')
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
 process.env.FANOTES_FANOTE_MIGRATION = '1'
@@ -859,7 +859,7 @@ try {
   await vite.close()
   httpServer.closeAllConnections?.()
   httpServer.close()
-  rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 print(`${passed} checks passed${failed.length ? `, ${failed.length} failed:\n - ${failed.join('\n - ')}` : ''}`)
 process.exit(failed.length ? 1 : 0)

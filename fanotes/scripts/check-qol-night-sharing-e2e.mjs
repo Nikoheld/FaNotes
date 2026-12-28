@@ -9,11 +9,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, launch, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const { ok, failed } = createReporter()
 const shots = process.env.FANOTES_QOL_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'qol-sharing-'))
+const base = tempFolder('qol-sharing-')
 const OWNER_ID = 'cd'.repeat(16)
 const site = await startSite(base)
 fs.mkdirSync(path.join(site.data, 'profiles', 'names'), { recursive: true })
@@ -134,7 +135,7 @@ try {
   await runGate()
 } finally {
   await site.stop()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 if (failed()) process.exit(1)
 console.log('qol-night sharing e2e passed')

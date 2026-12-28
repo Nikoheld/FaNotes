@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import ts from 'typescript'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = new URL('..', import.meta.url)
 const board = readFileSync(new URL('../src/components/PdfNoteView.tsx', import.meta.url), 'utf8')
@@ -26,7 +26,7 @@ window.bindPdfTextSelection = bindPdfTextSelection
 window.releasePdfTextSelection = releasePdfTextSelection
 `
 
-const dir = mkdtempSync(join(tmpdir(), 'fanotes-pdf-select-'))
+const dir = tempFolder('fanotes-pdf-select-')
 const htmlPath = join(dir, 'fixture.html')
 const profile = join(dir, 'profile')
 const html = `<!doctype html>
@@ -173,5 +173,5 @@ try {
   const ended = chrome.exitCode !== null || new Promise((resolve) => chrome.once('exit', resolve))
   chrome.kill('SIGTERM')
   await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 10_000).unref())])
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  removeFolder(dir)
 }

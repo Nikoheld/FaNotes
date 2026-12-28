@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
   : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run'
@@ -121,7 +122,7 @@ try {
     ok(`${from} ${how}: and in the note on the screen`, (await page.locator('.cm-content').first().innerText()).includes(WORDS))
     ok(`${from} ${how}: nothing is at the old place`, !fs.existsSync(inVault(`${from}.md`)))
   }
-  const names = fs.readdirSync(profile.vault, { recursive: true }).filter((name) => name.endsWith('.md') && !name.startsWith('.')).sort()
+  const names = vaultFiles(profile.vault).filter((name) => name.endsWith('.md'))
   ok('only the renamed and moved notes are there', names.join() === [...CASES, ...TYPED].map(({ to }) => `${to}.md`).sort().join(), names.join(', '))
 } catch (error) {
   ok('the check ran to its end', false, error instanceof Error ? error.stack : String(error))

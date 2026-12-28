@@ -32,6 +32,7 @@ import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
 import { showSidebar } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -60,7 +61,7 @@ const scale = Number(process.env.FANOTES_INK_OPEN_DPR || 1)
 // a page restored over frames again (900 ms and more on the large notes) fails.
 const budgetScale = Number(process.env.FANOTES_INK_OPEN_BUDGET_SCALE || 1)
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-ink-open-'))
+const temporary = tempFolder('fanotes-ink-open-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -441,7 +442,7 @@ try {
 try { await browser?.close() } catch {}
 try { process.kill(-child.pid, 'SIGTERM') } catch {}
 await sleep(500)
-fs.rmSync(temporary, { recursive: true, force: true })
+removeFolder(temporary)
 if (results.length) {
   const totalBad = results.reduce((sum, result) => sum + result.bad, 0)
   const totalFrames = results.reduce((sum, result) => sum + result.frames, 0)

@@ -7,9 +7,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -17,7 +17,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 // ---- D-6 reset keeps the sync folder and folder links -----------------------------------------------------
 {
   const reset = require(path.join(root, 'electron', 'app-data-reset.cjs'))
-  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-reset-'))
+  const temporary = tempFolder('fanotes-reset-')
   try {
     const userData = path.join(temporary, 'FaNotes')
     fs.mkdirSync(path.join(userData, 'sync'), { recursive: true })
@@ -43,7 +43,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
     assert.match(main, /resetAppDataKeeping\(userDataPath\)/u)
     assert.doesNotMatch(main, /fs\.rmSync\(userDataPath, \{ recursive: true/u, 'the reset must not delete the profile folder wholesale')
   } finally {
-    fs.rmSync(temporary, { recursive: true, force: true })
+    removeFolder(temporary)
   }
   console.log('PASS reset keeps sync and folder links (D-6)')
 }
