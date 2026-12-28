@@ -1054,6 +1054,7 @@ fun FaNotesScreen(
             keys.shown = { shownPath to split }
             keys.opening = model::anotherNoteOpens
             keys.asked = { model.notesAsked }
+            keys.typedFor = model::typedFor
             keys.opened = { model.shownPage }
             keys.nothingOver = {
                 val open = currentEscapeLayer().copy(selection = false, selectedLink = false, sheet = false, pen = false, focus = false)
@@ -4013,6 +4014,8 @@ private fun PageSurface(
             val noteFields = freshest(noteFields, model.noteTextFields.value)
             val links = freshest(links, model.noteLinks.value)
             val boxes = freshest(boxes, model.worksheetBoxes.value)
+            // Afterwards, when the page has the text too.
+            if (page.shows !== shown) page.post { (page.context.findActivity() as? MainActivity)?.pageKeys?.typeHeld() }
             page.shows = shown
             page.attachSession(model.session)
             page.ink.onChanged = { model.noteChanged() }
