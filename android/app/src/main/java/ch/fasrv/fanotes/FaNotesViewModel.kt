@@ -2141,7 +2141,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val saved = saveMutex.withLock {
                     splitSaveMutex.withLock {
                         withContext(Dispatchers.IO) {
-                            home.store.save(left.note, left.document, left.text, textFieldBase = left.fields, guardDisk = true)
+                            home.store.save(left.note, pdfLayouts.saved(home.io, left.note, left.document), left.text, textFieldBase = left.fields, guardDisk = true)
                                 .also { if (home.id != graph.vaultId) home.pack() }
                         }
                     }
@@ -2282,7 +2282,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         else ch.fasrv.fanotes.sync.clearedSyncPaths(note.path).forEach(graph.engine::markEdited)
                         // guardDisk: a note whose files changed since this editor read them (sync, another app, the
                         // desktop over a shared folder, a delete) is never written over; the edit goes to a conflict copy.
-                        val written = graph.store.save(note, document, text, textFieldBase = base, guardDisk = true)
+                        val written = graph.store.save(note, pdfLayouts.saved(graph.vault, note, document), text, textFieldBase = base, guardDisk = true)
                         written to historyOf(written)
                     } finally { ticket.end() } } } finally { ticket.end() }
                     val saveMs = android.os.SystemClock.elapsedRealtime() - saveBegan
@@ -3062,7 +3062,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     val saveBegan = android.os.SystemClock.elapsedRealtime()
                     val saved = withContext(Dispatchers.IO) {
-                        graph.store.save(current.copy(markdown = text), document, text, textFieldBase = base, guardDisk = true)
+                        graph.store.save(current.copy(markdown = text), pdfLayouts.saved(graph.vault, current, document), text, textFieldBase = base, guardDisk = true)
                     }
                     splitAutosaveLimit.wrote(android.os.SystemClock.elapsedRealtime() - saveBegan)
                     // The split may have been closed or switched to another note while the file was written.
@@ -5138,7 +5138,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * carrying the record of the move), and an unmarked note of a PDF with turned pages records its frame on the next
      * save, decided as the desktop decides it. Runs on the main thread, against the editor's current ink.
      */
-    private fun settlePdfInk(
+    internal fun settlePdfInk(
         note: OpenNote,
         prepared: ch.fasrv.fanotes.ink.PdfNoteInkSetup,
         rendered: List<ch.fasrv.fanotes.ink.PdfRenderedPage>,
@@ -5154,6 +5154,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             ch.fasrv.fanotes.ink.preparePdfNoteInk(session.document, note.payload, rendered, sideExists, isoNow())
         }
         if (setup.document !== session.document) session.replace(setup.document)
+        pdfLayouts.opened(note.path, setup)
         val marker = setup.markerToRecord
         val current = open.value
         if (marker != null && current != null && current.payload.double("pdfFrame") == null) {
@@ -5164,6 +5165,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (setup.moved) canvasToken.value += 1
         return setup
     }
+
+    private val pdfLayouts = PdfLayoutRecord()
 
     private fun pdfSideCompanionPath(path: String) = ".fanotes/pdf-side/${path.trim('/')}.famd"
 
@@ -7533,6 +7536,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     setup = ch.fasrv.fanotes.ink.preparePdfNoteInk(splitSession.document, note.payload, rendered, sideExists, isoNow())
                 }
                 if (setup != null && setup.document !== splitSession.document) replaceSplitInk(setup.document)
+                if (setup != null) pdfLayouts.opened(path, setup)
                 splitBackdrop.value = placePdfSlices(emptyList(), setup?.pages.orEmpty(), store)
                 shown = true
             } catch (error: Exception) {
