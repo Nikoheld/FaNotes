@@ -1,0 +1,237 @@
+// A typed note `Mix.md`, a PDF `Mix.pdf` and handwriting `Mix.famd` that belongs to the PDF: the conversion to .fanote (and
+// the importer) is killed at every file operation, somebody goes on writing, and the next start finishes it. The PDF keeps
+// its handwriting, the note gets its own, and the backup has every version. Also with the note left for later (busy), with
+// a second kill, with the journal and the hard-linked backup of an older version, and after "convert back".
+// Synthetic data in temp directories only. Run: node scripts/check-fanote-resume.mjs
+// Child mode (internal): node scripts/check-fanote-resume.mjs --child <engine> <vault> <busy> <faultJson>
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { after, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { armFault, fakePdf, famdFor, ink, sha, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
+
+const require = createRequire(import.meta.url)
+const { createConverter } = require('../electron/fanote-convert.cjs')
+const { createImporter } = require('../electron/fanote-import.cjs')
+const { parseFamd } = require('../electron/famd.cjs')
+const store = require('../electron/fanote-store.cjs')
+
+const CHILD_FILE = fileURLToPath(import.meta.url)
+const base = { appVersion: 'test', deviceName: 'Testgerät', now: () => T0 + 86_400_000 }
+const converter = (extra = {}) => createConverter({ ...base, ...extra })
+const importOnce = (root, extra = {}) => createImporter({ ...base, settleMs: 0, quietMs: 0, ...extra }).run(root, { exclude: [] })
+/** One start of the app: the conversion, and the importer that takes over what is loose after it. */
+const start = async (engine, root, extra) => {
+  if (engine === 'conversion') await converter(extra).convertVault(root)
+  return importOnce(root, extra)
+}
+
+if (process.argv[2] === '--child') {
+  const [, , , engine, root, busy, fault] = process.argv
+  armFault(JSON.parse(fault))
+  await start(engine, root, { isBusy: async (file) => file === busy })
+  process.exit(0)
+}
+
+const scratch = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanote-resume-'))
+after(() => rmSync(scratch, { recursive: true, force: true }))
+let count = 0
+const folder = () => path.join(scratch, `v${count += 1}`)
+
+const TEXT = '# Mix\n\nMein Text\n'
+const LATER = `${TEXT}Noch eine Zeile\n`
+const [ON_PDF, IN_NOTE, BY_SYNC] = ['s41', 's42', 's43']
+const drawn = (text, n) => famdFor(text, { ink: ink(n) })
+const FILES = { 'Mix.md': utf8(TEXT), 'Mix.pdf': fakePdf(900, 5), 'Mix.famd': drawn('', 41) }
+const has = (root, file) => fsp.access(path.join(root, file)).then(() => true, () => false)
+const read = (root, file) => fsp.readFile(path.join(root, file))
+
+const kill = (engine, root, fault, busy = '') => new Promise((resolve) => {
+  spawn(process.execPath, [CHILD_FILE, '--child', engine, root, busy, JSON.stringify(fault)], { stdio: 'ignore' }).on('exit', (_code, signal) => resolve(signal === 'SIGKILL'))
+})
+
+/** What happens between the kill and the next start. Returns null when the vault does not allow it at that point. */
+const free = async (root) => await has(root, 'Mix.md') && !await has(root, 'Mix.famd')
+const BETWEEN = {
+  nothing: async () => ({}),
+  'a stroke in the note': async (root) => { if (!await free(root)) return null; await write(root, 'Mix.famd', drawn(TEXT, 42)); return { note: IN_NOTE } },
+  'a stroke and text in the note': async (root) => {
+    if (!await free(root)) return null
+    await write(root, 'Mix.md', utf8(LATER))
+    await write(root, 'Mix.famd', drawn(LATER, 42))
+    return { note: IN_NOTE, text: LATER }
+  },
+  'a stroke, then text that is not in its file yet': async (root) => {
+    if (!await free(root)) return null
+    await write(root, 'Mix.famd', drawn(TEXT, 42))
+    await write(root, 'Mix.md', utf8(LATER))
+    return { note: IN_NOTE, text: LATER }
+  },
+  'text only': async (root) => { if (!await has(root, 'Mix.md')) return null; await write(root, 'Mix.md', utf8(LATER)); return { text: LATER } },
+  // An app that takes the file for the note's own. The PDF gets back what was written over when its archive has it, in the
+  // conversion also from the backup; a backup that was made keeps it in any case.
+  'a stroke of the note over the handwriting of the PDF': async (root, engine) => {
+    if (!await has(root, 'Mix.md') || !await has(root, 'Mix.famd')) return null
+    const { backup, pdf } = await look(root)
+    await write(root, 'Mix.famd', drawn(TEXT, 42))
+    return { note: IN_NOTE, withPdf: pdf.includes(ON_PDF) || (engine === 'conversion' && backup.includes(ON_PDF)), backedUp: backup.includes(ON_PDF) }
+  },
+  'another Mix.famd by the sync': async (root) => { if (await has(root, 'Mix.famd')) return null; await write(root, 'Mix.famd', drawn('', 43)); return { seen: BY_SYNC } },
+}
+
+const strokes = (famd) => parseFamd(famd).payload.ink.strokes.map((stroke) => stroke.id)
+/** Where every stroke is: in the PDFs, in the typed notes, anywhere in the vault, in the backups. */
+const look = async (root) => {
+  const found = { pdf: [], markdown: [], famd: [], loose: [], backup: [], texts: [] }
+  for (const file of await walkFiles(root)) {
+    const hidden = file.startsWith('.fanotes/')
+    if (file.endsWith('.fanote') && !hidden) {
+      const { archive } = await store.readFanoteFile(path.join(root, file))
+      if (archive.has('note.famd')) found[archive.kind].push(...strokes(await archive.readText('note.famd')))
+      if (archive.has('note.md')) found.texts.push(await archive.readText('note.md'))
+    } else if (file.endsWith('.famd')) found[hidden ? 'backup' : 'loose'].push(...strokes((await read(root, file)).toString('utf8')))
+    else if (file.endsWith('.md') && !hidden) found.texts.push((await read(root, file)).toString('utf8'))
+  }
+  return found
+}
+
+/** What is wrong with the vault after the next starts, [] when nothing is. */
+const problems = async (root, { note, seen, withPdf = true, backedUp = true, text = TEXT }) => {
+  const found = await look(root)
+  const wrong = []
+  if (withPdf && !found.pdf.includes(ON_PDF)) wrong.push('the handwriting of the PDF is not with the PDF')
+  if (found.markdown.includes(ON_PDF) || found.famd.includes(ON_PDF)) wrong.push('the handwriting of the PDF is in another note')
+  if (found.pdf.includes(IN_NOTE)) wrong.push('the handwriting of the note is with the PDF')
+  if (note && !found.markdown.includes(note)) wrong.push('the handwriting of the note is not with the note')
+  if (seen && ![...found.pdf, ...found.markdown, ...found.famd, ...found.loose].includes(seen)) wrong.push('the handwriting the sync brought is nowhere')
+  if (!found.texts.includes(text)) wrong.push('the text of the note is gone')
+  if (backedUp && !found.backup.includes(ON_PDF)) wrong.push('the backup does not have the handwriting of the PDF')
+  if (note && !found.backup.includes(note)) wrong.push('the backup does not have the handwriting of the note')
+  return wrong
+}
+
+const FUNCTIONS = ['open', 'link', 'rename', 'unlink', 'writeFile', 'copyFile', 'rmdir']
+const LANES = 3
+const together = async (list, work) => {
+  const left = [...list]
+  await Promise.all(Array.from({ length: LANES }, async () => { while (left.length) await work(left.shift()) }))
+}
+/** Every state a kill can leave: `use(root, label)` gets a vault of its own for each. Returns how many there were. */
+const everyKill = async (engine, busy, use, prepare = async (root) => { for (const [file, data] of Object.entries(FILES)) await write(root, file, data, 3) }) => {
+  let kills = 0
+  await together(FUNCTIONS.flatMap((fn) => ['before', 'after'].map((when) => ({ fn, when }))), async ({ fn, when }) => {
+    for (let n = 1; ; n += 1) {
+      const root = folder()
+      await prepare(root)
+      if (!await kill(engine, root, { fn, when, n }, busy)) return
+      kills += 1
+      await use(root, `${when} ${fn} ${n}`)
+      await fsp.rm(root, { recursive: true, force: true })
+    }
+  })
+  return kills
+}
+const copyOf = async (root) => { const copy = folder(); await fsp.cp(root, copy, { recursive: true, preserveTimestamps: true }); return copy }
+
+for (const [engine, busy] of [['conversion', ''], ['conversion', 'Mix.md'], ['importer', ''], ['importer', 'Mix.md']]) {
+  test(`${engine}${busy ? ', the note is left for later' : ''}: killed at every file operation, then somebody goes on`, async () => {
+    const wrong = []
+    const acted = {}
+    const kills = await everyKill(engine, busy, async (killed, label) => {
+      for (const [name, act] of Object.entries(BETWEEN)) {
+        const root = await copyOf(killed)
+        const expected = await act(root, engine)
+        if (expected) {
+          acted[name] = (acted[name] ?? 0) + 1
+          // Somebody who writes in the note has it open: it waits at the next start as well.
+          if (busy) await start(engine, root, { isBusy: async (file) => file === busy })
+          for (let starts = 0; starts < 2; starts += 1) await start(engine, root)
+          for (const problem of await problems(root, expected)) wrong.push(`${label}, ${name}: ${problem}`)
+        }
+        await fsp.rm(root, { recursive: true, force: true })
+      }
+    })
+    assert.deepEqual(wrong, [])
+    assert.ok(kills > 40, `${kills} kills`)
+    // The importer takes the text first: without its PDF's handwriting it is only seen when it waits.
+    for (const name of Object.keys(BETWEEN)) if (engine === 'conversion' || busy) assert.ok(acted[name] > 5, `${name}: ${acted[name]}`)
+  })
+}
+
+/** A vault killed right after `Mix.famd` was removed, and `Mix.md` is still there with a stroke of its own. */
+const killedAndDrawn = async () => {
+  for (let n = 1; n < 40; n += 1) {
+    const root = folder()
+    for (const [file, data] of Object.entries(FILES)) await write(root, file, data, 3)
+    assert.ok(await kill('conversion', root, { fn: 'unlink', when: 'after', n }), 'the state was reached')
+    if (!await has(root, 'Mix.pdf') && await free(root)) { await BETWEEN['a stroke in the note'](root); return root }
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+  throw new Error('never reached')
+}
+
+test('conversion: the next start is killed as well, at every file operation', async () => {
+  const drawnVault = await killedAndDrawn()
+  const wrong = []
+  const kills = await everyKill('conversion', '', async (root, label) => {
+    for (let starts = 0; starts < 2; starts += 1) await start('conversion', root)
+    for (const problem of await problems(root, { note: IN_NOTE })) wrong.push(`${label}: ${problem}`)
+  }, (root) => fsp.cp(drawnVault, root, { recursive: true, preserveTimestamps: true }))
+  assert.deepEqual(wrong, [])
+  assert.ok(kills > 20, `${kills} kills`)
+})
+
+test('conversion: "convert back" afterwards gives both notes their handwriting', async () => {
+  const root = await killedAndDrawn()
+  await start('conversion', root)
+  const result = await converter().revertVault(root)
+  assert.deepEqual(result.failed, [])
+  const files = (await walkFiles(root)).filter((file) => !file.startsWith('.fanotes/'))
+  assert.deepEqual(files.filter((file) => file.endsWith('.fanote')), [])
+  const famds = files.filter((file) => file.endsWith('.famd'))
+  assert.deepEqual((await Promise.all(famds.map(async (file) => strokes((await read(root, file)).toString('utf8'))))).flat().sort(), [ON_PDF, IN_NOTE])
+  // The handwriting lies beside the note it was made in.
+  for (const file of famds) {
+    const own = strokes((await read(root, file)).toString('utf8'))[0] === ON_PDF ? '.pdf' : '.md'
+    assert.ok(files.includes(file.replace(/\.famd$/u, own)), `${file} beside its ${own}`)
+  }
+})
+
+test('a program that writes into the old file in place does not change the backup', async () => {
+  for (const engine of ['conversion', 'importer']) {
+    let checked = 0
+    await everyKill(engine, '', async (root) => {
+      for (const file of (await walkFiles(root)).filter((name) => name.startsWith('.fanotes/legacy-backup/') && name.endsWith('/Mix.famd') && !name.includes('/.leaving/'))) {
+        if (!await has(root, 'Mix.famd')) continue
+        await fsp.writeFile(path.join(root, 'Mix.famd'), drawn(TEXT, 42))
+        assert.equal(sha(await read(root, file)), sha(FILES['Mix.famd']), `${engine}: ${file}`)
+        checked += 1
+      }
+    })
+    assert.ok(checked > 3, `${engine}: ${checked}`)
+  }
+})
+
+test('conversion: resumed from an older version, whose backup was a hard link that the next writer changed too', async () => {
+  const wrong = []
+  let written = 0
+  await everyKill('conversion', '', async (root, label) => {
+    const backup = (await walkFiles(root)).find((name) => name.startsWith('.fanotes/legacy-backup/') && name.endsWith('/Mix.famd'))
+    if (!backup || !await has(root, 'Mix.famd') || !await has(root, 'Mix.md')) return
+    // Before the archive is there, the writer has overwritten the only copy: nobody can bring that back.
+    if (!(await look(root)).pdf.includes(ON_PDF)) return
+    written += 1
+    await fsp.rm(path.join(root, backup))
+    await fsp.link(path.join(root, 'Mix.famd'), path.join(root, backup))
+    await fsp.writeFile(path.join(root, 'Mix.famd'), drawn(TEXT, 42))
+    for (let starts = 0; starts < 2; starts += 1) await start('conversion', root)
+    for (const problem of await problems(root, { note: IN_NOTE })) if (!problem.startsWith('the backup')) wrong.push(`${label}: ${problem}`)
+  })
+  assert.deepEqual(wrong, [])
+  assert.ok(written > 3, `${written} states`)
+})

@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, electronBinary, launch, root, stop, until } from './lib/desktop-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const has = (tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -24,7 +25,7 @@ const calendarNote = (events) => `# Kalender\n\n<!-- fanotes-calendar-v1\n${JSON
 const inVault = (name) => path.join(profile.vault, name)
 const names = () => fs.readdirSync(profile.vault).filter((name) => !name.startsWith('.')).sort()
 /** Every file below the backup folder, and beside the notes, that has exactly these bytes. */
-const holders = (text) => fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((name) => { try { return fs.readFileSync(inVault(name), 'utf8') === text } catch { return false } })
+const holders = (text) => vaultFiles(profile.vault, { hidden: true }).filter((name) => { try { return fs.readFileSync(inVault(name), 'utf8') === text } catch { return false } })
 
 /** An archive without its preview: every other entry byte for byte, and the manifest with all its dates. */
 const contentOf = async (bytes) => {

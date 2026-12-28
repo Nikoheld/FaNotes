@@ -314,7 +314,7 @@ export default function NotePopoutWindow() {
                   inputDisabled={held}
                   recordFrame={false}
                   quotes={marks}
-                  onEditMarks={(edit) => void ask({ type: 'mark-pdf', edit })}
+                  onEditMarks={(edit) => { void ask({ type: 'mark-pdf', edit }) }}
                   textFields={layers?.fields}
                   onOpenUrl={openLink}
                   onCopyPageLink={copyPageLink}

@@ -9,16 +9,16 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { connect, createProfile, createReporter, describeApp, launch, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const recovery = require(path.join(root, 'electron', 'vault-recovery.cjs'))
 
 // ---- node part ----------------------------------------------------------------------------------------------
 {
-  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-vault-recovery-'))
+  const temporary = tempFolder('fanotes-vault-recovery-')
   try {
     const userData = path.join(temporary, 'userData')
     const home = path.join(temporary, 'home')
@@ -57,7 +57,7 @@ const recovery = require(path.join(root, 'electron', 'vault-recovery.cjs'))
     candidates = await recovery.recoveryCandidates({ userData, searchPlaces: [home] })
     assert.equal(candidates.some((entry) => entry.certain), false)
   } finally {
-    fs.rmSync(temporary, { recursive: true, force: true })
+    removeFolder(temporary)
   }
   console.log('PASS vault-recovery node part')
 }

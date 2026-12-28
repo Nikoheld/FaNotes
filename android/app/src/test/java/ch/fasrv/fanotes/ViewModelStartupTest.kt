@@ -1030,6 +1030,7 @@ class ViewModelStartupTest {
     fun theFolderStaysOpenWhileAnEditIsOnlyOnTheScreen() {
         val model = calendarOpen()
         val other = folderB()
+        val otherBefore = java.io.File(other, "Kalender.md").readText()
         val gated = gate()
         gated.failWrites = { it.startsWith("Kalender") }
         val storage = java.io.File(app.filesDir, "list-edits")
@@ -1044,7 +1045,47 @@ class ViewModelStartupTest {
         gated.failWrites = { false }
         model.changeFolder(other)
         model.changedTo(other)
-        assertEquals("2026-12-10T14:00", storedEvents().single().start)
+        // A try of the refused change may still have been on its way when the storage was free again and the folder was not: then
+        // the edit is in the app's storage, and goes into its folder when that is open again. Nowhere else, and never in neither.
+        if (storedEvents().single().start != "2026-12-10T14:00") {
+            assertTrue("in the file or in the app's storage", "2026-12-10T14:00" in keptEdits().single().readText())
+        }
+        assertEquals("the other folder has its own calendar", otherBefore, java.io.File(other, "Kalender.md").readText())
+        model.usePrivateVault()
+        settle("saved in its folder") { storedEvents().single().start == "2026-12-10T14:00" && keptEdits().isEmpty() }
+        assertEquals(otherBefore, java.io.File(other, "Kalender.md").readText())
+    }
+
+    /** The app's storage takes the edit only after the change of folder was refused: it waits there, also over a new start. */
+    @Test
+    fun anEditKeptAfterTheRefusedChangeWaitsForItsFolder() {
+        val model = calendarOpen()
+        val other = folderB()
+        val otherBefore = java.io.File(other, "Kalender.md").readText()
+        gate().failWrites = { it.startsWith("Kalender") }
+        val storage = java.io.File(app.filesDir, "list-edits")
+        storage.deleteRecursively()
+        storage.writeText("no folder can be made here")
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("told") { model.message.value?.contains("nur auf dem Bildschirm") == true }
+        model.changeFolder(other)
+        settle("refused") { model.message.value?.startsWith("Der Vault wurde nicht gewechselt") == true }
+        storage.delete()
+        settle("the next try keeps it in the app's storage") { advance(1_000); keptEdits().size == 1 }
+        model.changeFolder(other)
+        model.changedTo(other)
+        assertEquals("2026-12-10T09:00", storedEvents().single().start)
+        assertTrue("2026-12-10T14:00" in keptEdits().single().readText())
+        idle()
+        model.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        idle()
+        val next = started()
+        repeat(3) { advance(10_000); Thread.sleep(30) }
+        assertEquals("it waits for its folder", 1, keptEdits().size)
+        assertEquals(otherBefore, java.io.File(other, "Kalender.md").readText())
+        next.usePrivateVault()
+        settle("saved in its folder") { storedEvents().single().start == "2026-12-10T14:00" && keptEdits().isEmpty() }
+        assertEquals(otherBefore, java.io.File(other, "Kalender.md").readText())
     }
 
     /** The folder does not answer: the change gives up with a notice, and the save goes on when the folder answers again. */

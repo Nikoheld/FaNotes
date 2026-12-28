@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.resolve(appRoot, '..')
@@ -135,7 +135,7 @@ const files = fs.readdirSync(path.join(datasetRoot, split))
 assert.equal(files.length, sampleLimit, `Nur ${files.length} MathWriting-Beispiele in ${split} verfügbar.`)
 const entries = files.map((filename) => parseInkml(path.join(datasetRoot, split, filename)))
 
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-mathwriting-audit-'))
+const temporary = tempFolder('fanotes-mathwriting-audit-')
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
 const dataPath = path.join(temporary, 'entries.json')
@@ -314,5 +314,5 @@ try {
   console.log(JSON.stringify(summary, null, 2))
 } finally {
   terminateChromiumTree('SIGKILL')
-  fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  removeFolder(temporary)
 }

@@ -5,6 +5,7 @@
 //   4. renamed, moved again or replaced meanwhile: another note is never touched
 //   5. one of several cannot go back: the others do, and the notice names it
 //   7. Ctrl+Z in the text never takes back a move; in the list only the last one, and nothing twice
+//   8. a name taken at the destination: undo also restores the name, or refuses if it is taken again
 // (6, two devices with sync: check-move-undo-sync-electron.mjs.) Needs `vite build`, xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -12,13 +13,16 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, quit, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
   : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run'
     : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skip) { console.log(`move undo: skipped (${skip})`); process.exit(77) }
-const { emptyFamdPayload, parseFamd, serializeFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
+const require = createRequire(import.meta.url)
+const history = require('../electron/note-history.cjs')
+const { emptyFamdPayload, parseFamd, serializeFamd } = require('../electron/famd.cjs')
 const { ok, failed, count } = createReporter()
 const profile = createProfile('move-undo-')
 const inVault = (name) => path.join(profile.vault, name)
@@ -28,12 +32,30 @@ const put = (name, data) => { fs.mkdirSync(path.dirname(inVault(name)), { recurs
 const TEXT = (name) => `# ${name}\n\n${name} beginnt so.\n`
 const OTHER = '# Eine andere Notiz\n\nSie bleibt, wie sie ist.\n'
 /** Every file with this word in its name, anywhere in the vault. */
-const files = (word) => fs.readdirSync(profile.vault, { recursive: true }).filter((name) => name.includes(word) && !name.startsWith('.') && fs.statSync(inVault(name)).isFile()).sort().join(', ')
+const files = (word) => vaultFiles(profile.vault).filter((name) => name.includes(word)).join(', ')
 const strokesIn = (name) => (there(name) ? parseFamd(read(name)).payload?.ink?.strokes?.length ?? 0 : -1)
 const famd = (id) => serializeFamd('', { ...emptyFamdPayload('2026-12-01T08:00:00.000Z'), ink: { schemaVersion: 1, title: id, paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: '2026-12-01T08:00:00.000Z', updatedAt: '2026-12-01T08:00:00.000Z', strokes: [{ id, color: '#1d3557', baseWidth: 3, pressureEnabled: true, brush: 'fineliner', purpose: 'handwriting', points: [0, 1, 2, 3].map((n) => ({ x: 0.2 + n * 0.02, y: 0.7, t: n * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) }] } }, 'v2')
 
 for (const name of ['Eins', 'Anders', 'Post', 'Vier', 'Fuenf', 'Tausch', 'Sechs', 'Sieben', 'Reihe A', 'Reihe B', 'Reihe C', 'Text', 'Liste A', 'Liste B', 'Fach/Zwei', 'Alt/Drei', 'Draussen/Acht', 'Garten/Rose', 'Ziel/Punkt']) put(`${name}.md`, TEXT(path.basename(name)))
 for (const name of ['Blatt', 'Skizze']) { put(`${name}.pdf`, await plainPdf()); put(`${name}.famd`, famd(name)) }
+
+const store = require('../electron/fanote-store.cjs')
+const archive = async (text) => (await store.core.writeFanote({
+  kind: 'markdown', title: 'Archiv', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z',
+  generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' },
+  entries: { 'note.md': new TextEncoder().encode(text), 'preview.pdf': store.placeholderPreviewPdf() },
+  preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+})).bytes
+put('Archiv.fanote', await archive(TEXT('Archiv')))
+put('Ziel/Archiv.fanote', await archive(OTHER))
+for (const name of ['Feder', 'Belegt', 'Band', 'Mappe/Inhalt']) {
+  put(`${name}.md`, TEXT(name))
+  put(`Ziel/${name}.md`, OTHER)
+}
+put('Feder.famd', famd('own'))
+put('Ziel/Feder.famd', famd('other'))
+await history.recordNoteHistorySnapshot(profile.vault, 'Feder.md', 'Erste Fassung')
+const hasVersion = async (name) => (await history.listNoteHistory(profile.vault, name)).length > 0
 
 const sign = (word) => `${profile.dialogs}.${word}`
 const hold = (word, how = '1') => fs.writeFileSync(sign(`hold-${word}`), how)
@@ -71,14 +93,14 @@ try {
     await page.locator('.file-tree__rename-input').press('Enter')
   }
   /** Moves an entry with the dialog and waits for the notice with the way back. */
-  const move = async (name, folder) => {
+  const move = async (name, folder, finalName = path.basename(name)) => {
     await menu(name, 'Verschieben nach')
     const field = page.locator('.move-to-dialog__search input, input.move-to-dialog__search').first()
     await field.fill(folder)
     await page.locator('.move-to-dialog__list [role=option]', { hasText: folder }).first().waitFor()
     await field.press('Enter')
-    await until(() => there(`${folder}/${path.basename(name)}`), `${name} in ${folder}`)
-    await undoOf(`„${path.basename(name).replace(/\.\w+$/u, '')}“ nach „${folder}“`).first().waitFor()
+    await until(() => there(`${folder}/${finalName}`), `${name} in ${folder}`)
+    await undoOf(`„${finalName.replace(/\.\w+$/u, '')}“ nach „${folder}“`).first().waitFor()
   }
   const undoOf = (word) => page.locator('.toast', { hasText: word }).locator('button', { hasText: 'Rückgängig' })
   const undoWithButton = (word = 'verschoben') => undoOf(word).last().click()
@@ -297,6 +319,51 @@ try {
     await page.keyboard.press('Control+z')
     await sleep(900)
     ok('7. the button of the first one still works, a double click counts once', files('Liste') === 'Liste A.md, Liste B.md' && (await notices()).filter((text) => text.includes('Nicht zurück')).length === 0, `${files('Liste')}; ${(await notices()).join(' | ')}`)
+  })
+  await step('8. drag a note and take it back from the list', async () => {
+    await entry('Band.md').dragTo(entry('Ziel'))
+    await undoOf('Band 2').waitFor()
+    await entry('Ziel').focus()
+    await page.keyboard.press('Control+z')
+    ok('8. Ctrl+Z restores the original filename', await soon(() => read('Band.md') === TEXT('Band')) && read('Ziel/Band.md') === OTHER && !there('Ziel/Band 2.md'), files('Band'))
+  })
+  await step('8. drag a folder onto a folder with a namesake', async () => {
+    await entry('Mappe').dragTo(entry('Ziel'))
+    await until(() => there('Ziel/Mappe 2/Inhalt.md'), 'folder moved with a new name')
+    await undoWithButton('Mappe 2')
+    ok('8. both folders have their original contents', await soon(() => read('Mappe/Inhalt.md') === TEXT('Mappe/Inhalt')) && read('Ziel/Mappe/Inhalt.md') === OTHER && !there('Ziel/Mappe 2'), files('Mappe'))
+  })
+  await step('8. move an archive from the menu', async () => {
+    // Both archives can change on startup. Compare the bytes just before the move.
+    const bytes = (name) => fs.readFileSync(inVault(name))
+    const ownArchive = bytes('Archiv.fanote')
+    const otherArchive = bytes('Ziel/Archiv.fanote')
+    await move('Archiv.md', 'Ziel', 'Archiv 2.fanote')
+    ok('8. the destination archive is untouched after the move', bytes('Ziel/Archiv.fanote').equals(otherArchive))
+    await undoWithButton('Archiv 2')
+    await until(() => there('Archiv.fanote'), 'archive restored')
+    ok('8. the moved archive is back byte for byte', bytes('Archiv.fanote').equals(ownArchive) && !there('Ziel/Archiv 2.fanote'), files('Archiv'))
+    ok('8. the other archive is untouched', bytes('Ziel/Archiv.fanote').equals(otherArchive))
+  })
+  await step('8. the old name is taken again', async () => {
+    await move('Belegt.md', 'Ziel', 'Belegt 2.md')
+    put('Belegt.md', 'Neu')
+    await undoWithButton('Belegt 2')
+    ok('8. refusal leaves all three notes in place', await says('„Belegt 2“ bleibt in „Ziel“') && read('Belegt.md') === 'Neu' && read('Ziel/Belegt.md') === OTHER && read('Ziel/Belegt 2.md') === TEXT('Belegt') && !there('Belegt 2.md'), files('Belegt'))
+  })
+  await step('8. an open note with ink', async () => {
+    await entry('Feder.md').click()
+    await tabIs('Feder.md')
+    const ink = read('Feder.famd')
+    const otherInk = read('Ziel/Feder.famd')
+    await move('Feder.md', 'Ziel', 'Feder 2.md')
+    await tabIs('Ziel/Feder 2.md')
+    ok('8. history follows the renamed note', await hasVersion('Ziel/Feder 2.md') && !await hasVersion('Feder.md'))
+    await undoWithButton('Feder 2')
+    await tabIs('Feder.md')
+    ok('8. the open note and its ink are back under the old name', read('Feder.md') === TEXT('Feder') && read('Feder.famd') === ink && !there('Ziel/Feder 2.md') && !there('Ziel/Feder 2.famd'), files('Feder'))
+    ok('8. history returns with the note', await hasVersion('Feder.md') && !await hasVersion('Ziel/Feder 2.md'))
+    ok('8. the other note and its ink are untouched', read('Ziel/Feder.md') === OTHER && read('Ziel/Feder.famd') === otherInk)
   })
   await quit(app, page)
 } catch (error) {

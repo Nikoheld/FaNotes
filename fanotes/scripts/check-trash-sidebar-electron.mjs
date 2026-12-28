@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -114,7 +115,7 @@ try {
     ok(`${name} (.fanote): row leaves the tree`, await done(page, name))
     ok(`${name} (.fanote): the recent row is marked as deleted`, (await recent(page, name)) === 'deleted', await recent(page, name))
     await crossSidebar(page)
-    ok(`${name} (.fanote): no archive left in the vault, nothing in the sidebar`, !fs.readdirSync(profile.vault, { recursive: true }).some((file) => String(file).includes(name) && String(file).endsWith('.fanote')) && !(await sidebarHas(page, name)))
+    ok(`${name} (.fanote): no archive left in the vault, nothing in the sidebar`, !vaultFiles(profile.vault, { hidden: true }).some((file) => file.includes(name) && file.endsWith('.fanote')) && !(await sidebarHas(page, name)))
     await undo(page)
     ok(`${name} (.fanote): undo brings the row back`, await back(page, name))
     await page.locator('.file-tree__row', { hasText: name }).first().click()

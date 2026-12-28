@@ -99,6 +99,7 @@ const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
+const { replaceRead } = require('./replace-read.cjs')
 const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
 const { refreshLinuxLauncherIcon, refreshWindowsLauncherIcons } = require('./launcher-icons.cjs')
@@ -187,6 +188,7 @@ const {
   stemGroupTaken,
 } = require('./note-companions.cjs')
 const goneFiles = require('./gone-files.cjs')
+const { createFamdOwners } = require('./famd-owner.cjs')
 const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -620,6 +622,7 @@ const IPC = Object.freeze({
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
   filesGoneWith: 'fanotes:files-gone-with',
+  famdOwner: 'fanotes:famd-owner',
   entryMissing: 'fanotes:entry-missing',
   restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
@@ -634,6 +637,7 @@ const IPC = Object.freeze({
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
   resolvePdfFrame: 'fanotes:resolve-pdf-frame',
   readNotePageStats: 'fanotes:read-note-page-stats',
+  notePdfFile: 'fanotes:note-pdf-file',
   readAccountStats: 'fanotes:read-account-stats',
   writeAccountStats: 'fanotes:write-account-stats',
   readNotePaperStyle: 'fanotes:read-note-paper-style',
@@ -1731,11 +1735,16 @@ async function atomicWriteFile(targetPath, data, options = {}) {
     handle = null
     // A save that expects the file as it was read (null: none): nothing may have replaced it since (a working copy reloaded
     // with another device's version waits for this write's lock, but may have run just before it).
-    if (options.unchangedSince !== undefined) {
-      const now = await fsp.lstat(targetPath).catch(() => null)
+    const look = async () => {
+      const now = await fsp.lstat(targetPath).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
       if (options.unchangedSince ? !await unchangedFile(now, options.unchangedSince, () => fsp.readFile(targetPath)) : now) throw staleNoteError(targetPath)
+      return now
     }
+    // A working copy is FaNotes' own, no other program writes there. In a vault one can, right after that look.
+    const alone = options.unchangedSince !== undefined && Boolean(fanoteVaultInstance?.isWorkPath(targetPath))
+    if (alone) await look()
     if (options.exclusive) await publishNewFile(temporaryPath, targetPath)
+    else if (options.unchangedSince !== undefined && !alone) await replaceRead(temporaryPath, targetPath, look)
     else await renameWithRetry(temporaryPath, targetPath)
 
     // Windows cannot open a directory with fs.open (EISDIR/EPERM), so the attempt
@@ -2886,6 +2895,34 @@ const foreignInk = createForeignInk({
   looseMayWait: () => fanoteFormatEnabled(),
   decide: (root, famd) => fanoteImporter ? fanoteImporter.foreignCompanion(root, famd) : false,
 })
+const looseFile = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then((found) => found.target)
+/** Whose `X.famd` is when a PDF and a text note have one name (famd-owner.cjs). Asks the disk, never a working copy. Only shares ask. */
+const famdOwners = createFamdOwners({
+  namesIn: async (dir) => {
+    const root = await assertCurrentVaultRoot()
+    const places = folderLocations.exactPaths(folderLocationMap(root), dir) || [(await resolveVaultPathPhysical(dir, { allowRoot: true, expected: 'directory' })).target]
+    return (await Promise.all(places.map((place) => fsp.readdir(place, { withFileTypes: true })))).flat().filter((entry) => entry.isFile()).map((entry) => entry.name)
+  },
+  statOf: async (relative) => {
+    try {
+      const info = await fsp.lstat(await looseFile(relative))
+      return { mtimeMs: info.mtimeMs, size: info.size, ino: info.ino }
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null
+      throw error
+    }
+  },
+  readText: async (relative) => (await readRegularFileNoFollow(await looseFile(relative), MAX_FAMD_BYTES)).toString('utf8'),
+  readBytes: async (relative) => readRegularFileNoFollow(await looseFile(relative), MAX_FAMD_BYTES),
+  archiveText: async (relative) => {
+    const file = await looseFile(relative)
+    const summary = await fanoteStore.peekFanote(file)
+    if (summary.error) throw new Error(`Cannot read the archive: ${summary.error}`)
+    if (summary.kind !== 'markdown') return null
+    return Buffer.from(await (await fanoteStore.readFanoteFile(file)).archive.read(fanoteLayout.ENTRY.noteMd)).toString('utf8')
+  },
+  writeNew: async () => { throw new Error('Nothing is written here.') },
+})
 
 /**
  * One notice after the repair of archives 2026.12.1-beta.5 put into the vault folder hidden behind a linked folder:
@@ -4000,12 +4037,12 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
   if (!isNoteExtension(extension)) return
   const famdRelativePath = companionNotePath(markdownRelativePath, '.famd')
-  if (!options.held) return holdingNote(famdRelativePath, () => writeFamdCompanion(markdownRelativePath, markdown, ink, { ...options, held: true }))
+  if (!options.held) return holdingNotes(extension === '.famd' ? writtenWith(markdownRelativePath) : [famdRelativePath], () => writeFamdCompanion(markdownRelativePath, markdown, ink, { ...options, held: true }))
   const { target } = await noteInkFile(markdownRelativePath)
   const inkJson = ink !== undefined && typeof options.inkJson === 'string' ? options.inkJson : undefined
   if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown, options.unedited === true)) return
   if (!target) await writableNoteInkFile(markdownRelativePath)
-  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, grownMarks: options.grownMarks })
+  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, grownMarks: options.grownMarks, alike: options.alike })
   if (options.heldQueueTarget === target) return write()
   return queueFileWrite(target, write)
 }
@@ -4025,6 +4062,50 @@ async function mutateFamdCompanion(notePath, mutate) {
  * looked up inside: it may be an entry of that archive by then.
  */
 const holdingNote = (relativePath, save) => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, save)
+
+/** The same for several files at once (`lockOrder`: the notes first, their `.famd` last). */
+const holdingNotes = (relativePaths, save) => queueLogicalFileWrites(currentVaultPath, currentVaultGeneration, relativePaths, save)
+
+/** What a save of this file writes: a `.famd` opened by itself keeps the text file beside it alike (`keepProseAlike`). */
+const writtenWith = (relativePath) => (path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' ? [...companionPaths(relativePath), relativePath] : [relativePath])
+
+/**
+ * The text files beside a `.famd` that is saved by itself, `[{ target, since, text }]`: only those that say what the `.famd` said
+ * before this save. Another text was written there by another program or for a note of its own; it is nobody's copy, and
+ * both stay. The caller holds the locks of all of them (`writtenWith`).
+ */
+async function proseAlike(famdPath) {
+  const saysOf = (source) => toLf(stripFamdPayload(stripBom(source))).trimEnd()
+  let said
+  const alike = []
+  for (const prose of companionPaths(famdPath)) {
+    const target = await resolveVaultPath(prose, { allowMissing: true, expected: 'file' }).then(({ target: file }) => file, (error) => {
+      // An archive nobody can write into has no text to keep alike.
+      if (error?.code === 'fanote-unreadable' || error?.code === 'fanote-read-only') return null
+      throw error
+    })
+    const since = target === null ? null : await fsp.lstat(target).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
+    if (!since?.isFile() || await foreignInk.isForeign(prose)) continue
+    const text = (await readRegularFileNoFollow(target, noteByteLimit(prose))).toString('utf8')
+    // Read only when there is a text file at all: a PDF's handwriting can be large.
+    said ??= await readOptionalNoteFile(famdPath).then((before) => (before === null ? null : saysOf(before)))
+    if (saysOf(text) === said) alike.push({ target, since, text })
+  }
+  return alike
+}
+
+/** After the save of the `.famd`: its new text (`body`) goes into those files, unless another program wrote one meanwhile. */
+async function keepProseAlike(alike, body, statisticsOnly) {
+  const prose = body.endsWith('\n') ? body : `${body}\n`
+  for (const { target, since, text } of alike) {
+    const next = composeMarkdownSave(text, prose)
+    if (next === text) continue
+    await atomicWrite(target, next, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly, unchangedSince: since }).catch((error) => {
+      if (error?.code !== 'NOTE_STALE') throw error
+      console.warn('FaNotes: the text file beside a handwriting file was changed by another program; it stays as it is.')
+    })
+  }
+}
 
 /** The `.famd` as it is before it is read for a rewrite (`rewriteAsRead`), or null when there is none yet. */
 const famdFileState = async (target, withBytes = false) => {
@@ -4132,7 +4213,7 @@ async function mutateFamdCompanionNow(notePath, mutate) {
  * at every attempt. Returns, for an ink save, `inkVersion` (the version the window's page is now) and whether `arrivedInk` of
  * another device was put into the file beside it.
  */
-async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined, grownMarks = undefined } = {}) {
+async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined, grownMarks = undefined, alike = null } = {}) {
   invalidateFamdCompanion(famdRelativePath)
   const paper = unedited ? null : currentSettings.paperStyle
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
@@ -4141,18 +4222,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
   // and, for PDF ink, would store the snapshot under a note that is not open.
   const historyPath = extension === '.md' || extension === '.markdown' ? markdownRelativePath : famdRelativePath
   // Opened by itself, a `.famd` keeps the text file beside it alike; not that of a note it does not belong to.
-  const proseOfInk = []
-  if (extension === '.famd') {
-    for (const prose of companionPaths(markdownRelativePath)) {
-      const proseTarget = await resolveVaultPath(prose, { allowMissing: true, expected: 'file' }).then(({ target: file }) => file, (error) => {
-        // An archive nobody can write into has no text to keep alike.
-        if (error?.code === 'fanote-unreadable' || error?.code === 'fanote-read-only') return null
-        throw error
-      })
-      const there = proseTarget !== null && await fsp.lstat(proseTarget).then((info) => info.isFile() && !info.isSymbolicLink()).catch(() => false)
-      if (there && !await foreignInk.isForeign(prose)) proseOfInk.push(proseTarget)
-    }
-  }
+  const proseOfInk = alike ?? (extension === '.famd' ? await proseAlike(markdownRelativePath) : [])
   await snapshotNoteHistory(historyPath)
   const { body, saved } = ink === undefined ? await rewriteAsRead((withBytes) => famdFileState(target, withBytes), async (since) => {
     // `versions`: the note's text is in this very file and was checked in it. It is checked again in the text read here.
@@ -4211,12 +4281,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     })
   }
   await foreignInk.wrote(markdownRelativePath)
-  if (extension === '.famd') {
-    const prose = body.endsWith('\n') ? body : `${body}\n`
-    for (const proseTarget of proseOfInk) {
-      await atomicWrite(proseTarget, prose, { encoding: 'utf8', mode: 0o600, keepAttributes: true, statisticsOnly })
-    }
-  }
+  await keepProseAlike(proseOfInk, body, statisticsOnly)
   return saved
 }
 
@@ -6662,10 +6727,10 @@ function registerIpcHandlers() {
     const requestedVaultGeneration = currentVaultGeneration
     if (!requestedVaultPath) throw new Error('Der Vault ist noch nicht initialisiert.')
 
-    return queueLogicalFileWrite(
+    return queueLogicalFileWrites(
       requestedVaultPath,
       requestedVaultGeneration,
-      normalizedRelativePath,
+      writtenWith(normalizedRelativePath),
       async () => {
         await ensureBootstrap()
         assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
@@ -6732,11 +6797,15 @@ function registerIpcHandlers() {
             }
           }
           const isFamdFile = path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd'
+          // The text files that say the same as this `.famd` does now, before its new text is in it.
+          const alike = isFamdFile && existing ? await proseAlike(normalizedRelativePath) : []
           let written
           let unchanged = false
           let sameText = false
-          const rewrite = async (since) => {
+          const rewrite = async (since, attempt = 1) => {
             sameText = false
+            // Another program wrote the note since it was read, and this save knows nothing of that: its text goes to the history first.
+            if (attempt > 1 && !isFamdFile) await snapshotNoteHistory(normalizedRelativePath, { force: true, strict: true })
             if (isFamdFile) {
               const markdownBody = stripFamdPayload(content)
               // A large note is rewritten in the famd worker. This thread also
@@ -6778,7 +6847,7 @@ function registerIpcHandlers() {
           }
           // A guarded save (`expect`) goes back to the window when the file was replaced since; any other one that rewrites the
           // text of a `.famd` starts again, so it never puts back the handwriting it read before.
-          if (expect || !isFamdFile) await rewrite(expect ? existing : null)
+          if (expect) await rewrite(existing)
           else await rewriteAsRead((withBytes) => famdFileState(target, withBytes), rewrite)
           // A failed companion write has to fail the save. The markdown is
           // already on disk; the renderer stays dirty and writes it again.
@@ -6790,6 +6859,7 @@ function registerIpcHandlers() {
           writeCompanion = (heldQueueTarget) => writeFamdCompanion(normalizedRelativePath, content, companionInk, {
             held: true,
             heldQueueTarget,
+            alike,
             statisticsOnly: unchanged,
             // Also when a tab is closed or the app quits: those saves carry the statistics of a note nobody typed in.
             unedited: sameText && companionInk === undefined,
@@ -7130,6 +7200,13 @@ function registerIpcHandlers() {
   }
 
   handle(IPC.filesGoneWith, (_event, relativePath) => (typeof relativePath === 'string' ? goneFiles.take(relativePath) : null))
+  handle(IPC.famdOwner, async (_event, relativePath) => {
+    if (typeof relativePath !== 'string' || !isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return null
+    await ensureBootstrap()
+    const asked = await famdOwners.ask(normalizeRelativePath(relativePath).split(path.sep).join('/'))
+    // A typed archive has handwriting of its own.
+    return asked && !asked.archive ? { outcome: asked.answer.outcome, withFamd: asked.row.share.endsWith('with-famd') } : null
+  })
   handle(IPC.renameEntry, (_event, relativePath, nextName, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
@@ -7315,7 +7392,7 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.moveEntry, (_event, relativePath, destFolder, vaultId) => goneFiles.during(relativePath, async () => {
+  handle(IPC.moveEntry, (_event, relativePath, destFolder, vaultId, restoreName) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7358,16 +7435,19 @@ function registerIpcHandlers() {
       const occupied = await siblingNames(destContent.mapped ? destContent.roots : destDir)
       const noteExtension = info.isFile() ? path.extname(currentName).toLocaleLowerCase('en-US') : ''
       const guardCompanions = info.isFile() && isNoteExtension(noteExtension)
-      let uniqueName = ''
-      if (archived) uniqueName = freeFanoteName(currentName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied, { folder: destRelative, kind: archived.kind, legacyExtension: archived.legacyExtension })
-      for (let number = 1; !archived && number <= 10000; number += 1) {
-        const candidate = numberedName(currentName, number)
-        if (occupied.has(lowerName(candidate))) continue
-        if (guardCompanions && entryNameBlocked(currentName, candidate, occupied, null)) continue
-        uniqueName = candidate
-        break
+      let desiredName = currentName
+      if (restoreName !== undefined) {
+        if (safeEntryName(restoreName, '') !== restoreName || (info.isFile() && path.extname(restoreName) !== path.extname(oldRelativePath))) {
+          throw new Error('Dieser Name ist nicht erlaubt.')
+        }
+        desiredName = archived ? `${fanoteStemFromName(restoreName)}${fanoteLayout.FANOTE_EXTENSION}` : restoreName
       }
-      if (!uniqueName) throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
+      const uniqueName = archived
+        ? freeFanoteName(desiredName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied, { folder: destRelative, kind: archived.kind, legacyExtension: archived.legacyExtension })
+        : firstFreeName(desiredName, occupied, (candidate) => guardCompanions && entryNameBlocked(currentName, candidate, occupied, null))
+      if (restoreName !== undefined && uniqueName !== desiredName) {
+        throw new Error(info.isDirectory() ? 'Einen Ordner mit diesem Namen gibt es schon.' : 'Eine Notiz mit diesem Namen gibt es schon.')
+      }
 
       const destination = path.join(destDir, uniqueName)
       if (!physicalAllowed(root, destination)) throw new Error('Das Verschiebeziel liegt außerhalb des Vaults.')
@@ -7754,7 +7834,7 @@ function registerIpcHandlers() {
         const notePath = normalizeRelativePath(payload.noteRelativePath).split(path.sep).join('/')
         assertNotePath(notePath)
         const famdRelativePath = companionNotePath(notePath, '.famd')
-        await holdingNote(famdRelativePath, async () => {
+        await holdingNotes(notePath === famdRelativePath ? writtenWith(notePath) : [famdRelativePath], async () => {
           const { target: famdTarget } = await writableNoteInkFile(notePath)
           // Read the note text inside the companion queue, at every attempt. A snapshot
           // taken before is already stale once a text save or the sync lands first,
@@ -7762,7 +7842,11 @@ function registerIpcHandlers() {
           // text in the very file that is rewritten: that one simply stays.
           const markdownPath = noteMarkdownSourcePath(notePath)
           const ownText = markdownPath === famdRelativePath
-          inkSaved = await queueFileWrite(famdTarget, () => writeFamdCompanion(notePath, ownText ? null : async () => stripFamdPayload((await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''), drawingDocument, {
+          inkSaved = await queueFileWrite(famdTarget, () => writeFamdCompanion(notePath, ownText ? null : async () => {
+            const prose = await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))
+            // The text file is gone: the text in the companion is the last copy of it, and stays.
+            return prose === null ? null : stripFamdPayload(prose)
+          }, drawingDocument, {
             held: true,
             heldQueueTarget: famdTarget,
             ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
@@ -8009,6 +8093,15 @@ function registerIpcHandlers() {
       while (pageStatsByCompanion.size > 20000) pageStatsByCompanion.delete(pageStatsByCompanion.keys().next().value)
     }
     return pageStats
+  })
+
+  // Which file a PDF note has now: the same words after a rename, others once a file was put in its place or rewritten.
+  handle(IPC.notePdfFile, async (_event, relativePath) => {
+    await ensureBootstrap()
+    if (typeof relativePath !== 'string' || path.extname(relativePath).toLocaleLowerCase('en-US') !== '.pdf') throw new Error('Ungültiger Dateipfad.')
+    const { target } = await resolveVaultPath(relativePath, { expected: 'file' })
+    const info = await fsp.lstat(target)
+    return `${info.ino}:${info.size}:${info.mtimeMs}`
   })
 
   handle(IPC.readNotePaperStyle, async (_event, relativePath) => {
@@ -9923,6 +10016,7 @@ function registerIpcHandlers() {
     // reloads (or waits to merge in) its open working copy at once.
     ...fanoteSyncHooks(),
     holdWrite: testSyncWriteHold(),
+    replaceFile: replaceRead,
     vaultRoot: () => assertCurrentVaultRoot(),
     userDataDirectory: app.getPath('userData'),
     safeStorage,

@@ -6,12 +6,12 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { endWithCheck } from './end-with-check.mjs'
 import { connectApp } from './connect-app.mjs'
 import noLiveHost from './no-live-host.cjs'
+import { removeFolder, tempFolder } from './temp-folder.cjs'
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const electronBinary = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -63,7 +63,7 @@ export const makePdf = (boxes = ['[0 0 595 842]', '[0 0 842 595]'], label = 'Sei
 
 /** A temp HOME/config/vault. `extraSettings` are merged into the app settings. */
 export const createProfile = (prefix, extraSettings = {}) => {
-  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), prefix))
+  const temporary = tempFolder(prefix)
   const profile = {
     temporary,
     home: path.join(temporary, 'home'),
@@ -83,7 +83,7 @@ export const createProfile = (prefix, extraSettings = {}) => {
     onboarding: { version: 1, completed: true },
   }, null, 2)}\n`, { mode: 0o600 })
   profile.answerDialogs = (answers) => fs.writeFileSync(profile.dialogs, JSON.stringify(answers))
-  profile.dispose = () => fs.rmSync(temporary, { recursive: true, force: true })
+  profile.dispose = () => removeFolder(temporary)
   return profile
 }
 
@@ -253,7 +253,7 @@ const freePort = (start) => new Promise((resolve) => {
 export const startSite = async (profileBase, preferredPort = Number(process.env.FANOTES_FLOW_SITE_PORT) || 18_996) => {
   const port = await freePort(preferredPort)
   const { spawn: spawnChild } = await import('node:child_process')
-  const data = fs.mkdtempSync(path.join(profileBase, 'site-'))
+  const data = tempFolder('site-', profileBase)
   const dirs = Object.fromEntries(['sync', 'mcp', 'shares', 'backups', 'analytics', 'profiles'].map((name) => [name, path.join(data, name)]))
   Object.values(dirs).forEach((directory) => fs.mkdirSync(directory, { recursive: true }))
   const enrollment = path.join(data, 'enrollment-token')
@@ -285,7 +285,7 @@ export const startSite = async (profileBase, preferredPort = Number(process.env.
     origin,
     data,
     output: () => output,
-    stop: async () => { child.kill('SIGTERM'); await sleep(300); fs.rmSync(data, { recursive: true, force: true }) },
+    stop: async () => { child.kill('SIGTERM'); await sleep(300); removeFolder(data) },
   }
 }
 

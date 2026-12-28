@@ -1114,11 +1114,13 @@ export type FaNotesApi = {
   renameEntry: (relativePath: string, nextName: string, vaultId?: string) => Promise<string>
   /** Copies a folder with everything in it (notes, sidecars, images) next to it as "<name> Kopie"; desktop only. */
   duplicateFolder?: (relativePath: string) => Promise<{ relativePath: string }>
-  moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string) => Promise<string>
+  moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string, restoreName?: string) => Promise<string>
   /** Resolves to an undo token (desktop) when the entry can be restored shortly afterwards. */
   trashEntry: (relativePath: string, vaultId?: string) => Promise<string | null | void>
   /** Desktop only: the other files that the last rename, move or trash of this path really took along; null when there was none. */
   filesGoneWith?: (relativePath: string) => Promise<string[] | null>
+  /** A note or PDF whose name the other kind has too: null when it has its handwriting for itself (docs/FANOTE_FORMAT.md 11.6). */
+  famdOwner?: (relativePath: string) => Promise<FamdOwnerInfo | null>
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
   restoreTrashed?: (token: string) => Promise<string[]>
   /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */
@@ -1140,6 +1142,8 @@ export type FaNotesApi = {
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
   writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
+  /** Which file a PDF note has now; other words once that file was replaced or rewritten. */
+  notePdfFile?: (relativePath: string) => Promise<string>
   /** Account statistics files of the vault (`.fanotes/stats/<device>.json`), desktop only. */
   readAccountStats?: () => Promise<Array<{ device: string; text: string; unreadable?: boolean }>>
   writeAccountStats?: (device: string, text: string) => Promise<boolean>
@@ -1565,6 +1569,16 @@ export type FanoteConvertHostApi = {
   backups: () => Promise<FanoteBackupInfo[] | FanoteConvertError>
   deleteBackup: (id: string) => Promise<{ deleted: string } | FanoteConvertError>
   exportLegacy: (archivePath: string) => Promise<{ canceled: true } | { directory: string; written: string[]; skipped: string[] } | FanoteConvertError>
+}
+
+/** What a note or PDF may do with the `.famd` of its name. */
+export type FamdOwnerInfo = {
+  outcome: 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'pending-claimed' | 'damaged' | 'unreadable'
+  /** Why nothing can be written there, null when it can. Not asked for yet (only shares ask). */
+  says?: 'maybe-hidden' | 'name-taken' | 'pdf-has-name' | 'note-has-name' | 'pdf-not-here' | 'damaged' | 'unreadable' | null
+  /** The handwriting goes along with this note or PDF. */
+  withFamd: boolean
+  pdfPath?: string | null
 }
 
 /** An old-format note that stays as it is, and why. */

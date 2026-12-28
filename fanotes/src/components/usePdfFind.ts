@@ -129,6 +129,9 @@ export function usePdfFind(options: Options) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options.pdf])
 
+  /** Next / previous match for the bar and F3; from there on a new word is looked for around that match. */
+  const stepRef = useRef<(direction: 1 | -1) => void>(() => {})
+
   const clearMarks = useCallback(() => {
     const registry = highlightRegistry()
     registry?.delete(HIGHLIGHT_ALL)
@@ -428,7 +431,15 @@ export function usePdfFind(options: Options) {
     for (const change of pdfReplaceAllInFields(pattern, fields, queryRef.current)) onReplaceField(change.id, change.text)
   }, [])
 
-  /** Opens the bar (or focuses it); `search` prefills it, `page` makes the first selected match the first one from there on. */
+  stepRef.current = (direction) => {
+    select(indexRef.current + direction, true)
+    if (selectedRef.current) anchorPageRef.current = selectedRef.current.page
+  }
+
+  /**
+   * Opens the bar (or focuses it); `search` prefills it. The first selected match is the first one from `page` on, or from the
+   * page being read: looking a word up on page 40 does not throw the reader back to page 1.
+   */
   const openBar = useCallback((search?: string, page?: number, replace = false) => {
     const { viewRef } = optionsRef.current
     if (barRef.current) {
@@ -436,7 +447,7 @@ export function usePdfFind(options: Options) {
       if (search !== undefined) {
         queryRef.current = { ...queryRef.current, search }
         barRef.current.setQuery(queryRef.current)
-        anchorPageRef.current = page ?? 1
+        anchorPageRef.current = page ?? optionsRef.current.currentPage
         selectedRef.current = null
         void scan()
       }
@@ -449,7 +460,7 @@ export function usePdfFind(options: Options) {
     const selection = window.getSelection()?.toString().trim() ?? ''
     const initial = search ?? (selection && selection.length < 80 && !/\n/u.test(selection) ? selection : queryRef.current.search)
     queryRef.current = { ...queryRef.current, search: initial }
-    anchorPageRef.current = page ?? 1
+    anchorPageRef.current = page ?? optionsRef.current.currentPage
     selectedRef.current = null
     openRef.current = true
     barRef.current = createPdfFindBar({
@@ -461,7 +472,8 @@ export function usePdfFind(options: Options) {
         const matchChanged = before.search !== next.search || before.caseSensitive !== next.caseSensitive
           || before.wholeWord !== next.wholeWord || before.regexp !== next.regexp
         if (!matchChanged) return
-        anchorPageRef.current = 1
+        // While a word is being typed the search keeps starting where it began; only who scrolled on starts from there.
+        if (selectedRef.current && selectedRef.current.page !== optionsRef.current.currentPage) anchorPageRef.current = optionsRef.current.currentPage
         selectedRef.current = null
         if (regexTimerRef.current !== null) window.clearTimeout(regexTimerRef.current)
         regexTimerRef.current = null
@@ -469,7 +481,7 @@ export function usePdfFind(options: Options) {
         if (next.regexp) regexTimerRef.current = window.setTimeout(() => { regexTimerRef.current = null; void scan() }, 160)
         else void scan()
       },
-      onStep: (direction) => select(indexRef.current + direction, true),
+      onStep: (direction) => stepRef.current(direction),
       onClose: () => close(true),
       onReplace: replaceCurrent,
       onReplaceAll: replaceAll,
@@ -487,7 +499,13 @@ export function usePdfFind(options: Options) {
       if (barRef.current && queryRef.current.search) void scan()
     })
     if (queryRef.current.search) void scan()
-  }, [close, replaceAll, replaceCurrent, scan, select])
+  }, [close, replaceAll, replaceCurrent, scan])
+
+  /** F3 on the page: the next match, or the bar with the word looked for last when it is closed. */
+  const step = useCallback((direction: 1 | -1) => {
+    if (barRef.current) stepRef.current(direction)
+    else openBar()
+  }, [openBar])
 
   /** Called when a page's text layer was (re)built or removed. */
   const registerTextLayer = useCallback((page: number, host: HTMLElement | null) => {
@@ -520,7 +538,7 @@ export function usePdfFind(options: Options) {
     if (openRef.current) close(false)
   }, [options.path, close])
 
-  return { open, openBar, close, registerTextLayer }
+  return { open, openBar, close, step, registerTextLayer }
 }
 
 /** Matches inside one page's text layer as DOM ranges (the layer's runs joined the way the page text was). */
