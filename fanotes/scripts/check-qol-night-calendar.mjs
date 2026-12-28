@@ -45,6 +45,29 @@ try {
   assert.deepEqual([moved.start, moved.end], ['2026-09-20', '2026-09-22'], 'a three day event stays three days')
   assert.equal(q.withStartChange(timed, 'garbage'), timed, 'bad input changes nothing')
 
+  // the next match of a search, outside the shown days
+  const entry = (id, title, date, extra = {}) => ({ id, calendarId: 'c', title, start: `${date}T10:00`, end: `${date}T11:00`, allDay: false, location: '', notes: '', notePath: '', recurrence: 'none', recurrenceUntil: null, exceptionDates: [], ...extra })
+  const book = { version: 1, calendars: [{ id: 'c', name: 'C', color: '#112233', visible: true }], events: [entry('1', 'Zahnarzt', '2026-11-02'), entry('2', 'Zahnarzt', '2026-10-05'), entry('3', 'Zahnarzt', '2026-06-01'), entry('4', 'Probe', '2026-01-07', { recurrence: 'weekly' })] }
+  const shown = { start: new Date(2026, 8, 14), end: new Date(2026, 8, 21) }
+  const matchOn = (query, forward, from = shown, document = book) => { const hit = model.nextSearchMatch(document, query, from, forward); return hit && model.dateKey(hit.start) }
+  assert.equal(matchOn('zahnarzt', true), '2026-10-05', 'the nearest one, not the first in the list')
+  assert.equal(matchOn('zahnarzt', false), '2026-06-01')
+  assert.equal(matchOn('probe', true), '2026-09-23', 'a series: its next day')
+  assert.equal(matchOn('probe', false), '2026-09-09')
+  assert.equal(matchOn('zahnarzt', true, { start: new Date(2026, 11, 7), end: new Date(2026, 11, 14) }), '2026-11-02', 'none ahead: the nearest one before')
+  assert.equal(matchOn('gibtesnicht', true), null)
+  assert.equal(matchOn('  ', true), null)
+  const only = (extra, date) => ({ ...book, events: [entry('x', 'Weit', date, extra)] })
+  assert.equal(matchOn('weit', true, shown, only({}, '2031-05-04')), '2031-05-04', 'years away')
+  assert.equal(matchOn('weit', true, shown, only({ recurrence: 'yearly', recurrenceUntil: '2020-12-31' }, '2012-02-29')), '2020-02-29', 'a series that ended long ago: its last day')
+  assert.equal(matchOn('weit', true, shown, only({ recurrence: 'weekly', recurrenceDays: [1, 4], exceptionDates: ['2026-09-21', '2026-09-24'] }, '2026-01-05')), '2026-09-28', 'skipped days are no match')
+  assert.equal(matchOn('weit', false, shown, only({ allDay: true, start: '2026-09-10', end: '2026-09-13' }, '2026-09-10')), '2026-09-10')
+  // Asked with every letter: 2000 ended series took seconds when every day in between was built.
+  const full = { ...book, events: Array.from({ length: 2000 }, (_, i) => entry(`m${i}`, 'Weit', `2023-0${1 + i % 9}-1${i % 10}`, { recurrence: ['daily', 'weekly', 'monthly', 'yearly'][i % 4], recurrenceUntil: '2026-06-01' })) }
+  const took = Math.min(...[1, 2, 3].map(() => { const from = performance.now(); matchOn('weit', true, shown, full); return performance.now() - from }))
+  assert.ok(took < 250, `a letter in the search with 2000 events: ${Math.round(took)} ms`)
+  assert.equal(matchOn('zahnarzt', true, shown, { ...book, calendars: [{ ...book.calendars[0], visible: false }] }), null, 'hidden calendars stay hidden')
+
   // scroll target
   const week = Array.from({ length: 7 }, (_, i) => new Date(2026, 8, 14 + i))
   assert.equal(q.initialScrollTop(week, new Date(2026, 8, 16, 10, 30)), 9.5 * 48, 'today in view: an hour above now')
@@ -64,6 +87,10 @@ try {
 
   // quick due dates (Wed 2026-09-16)
   const wed = new Date(2026, 8, 16, 18, 0)
+  const starts = (shown, now) => model.wallKey(q.newEventStart(shown, now))
+  assert.equal(starts(new Date(2026, 8, 16), new Date(2026, 8, 16, 10, 8)), '2026-09-16T10:15', 'today: now')
+  assert.equal(starts(new Date(2026, 8, 24), new Date(2026, 8, 16, 10, 8)), '2026-09-24T10:15', 'another day: that day')
+  assert.equal(starts(new Date(2026, 8, 24), new Date(2026, 8, 16, 23, 56)), '2026-09-24T23:45', 'never slips to the day after the shown one')
   assert.equal(q.quickDueDate('today', wed), '2026-09-16')
   assert.equal(q.quickDueDate('tomorrow', wed), '2026-09-17')
   assert.equal(q.quickDueDate('nextWeek', wed), '2026-09-21', 'next Monday')

@@ -1,5 +1,5 @@
 // Night QoL round "calendar & tasks": small pure helpers behind the calendar and homework views.
-import { addDays, addWallMinutes, dateKey, parseDateKey, parseWall, wallKey, wallMinutesBetween, type CalendarEvent, type CalendarViewId } from './calendarModel'
+import { addDays, addWallMinutes, dateKey, parseDateKey, parseWall, snapMinutes, wallKey, wallMinutesBetween, type CalendarEvent, type CalendarViewId } from './calendarModel'
 
 const HISTORY_LIMIT = 30
 
@@ -43,6 +43,15 @@ export const initialScrollTop = (days: readonly Date[], now: Date, hourPx = HOUR
   if (!days.some((day) => dateKey(day) === today)) return 7 * hourPx
   const minutes = now.getHours() * 60 + now.getMinutes()
   return Math.max(0, ((minutes - 60) / 60) * hourPx)
+}
+
+/** Where a new event starts: on the day that is shown, at the time it is now. */
+export const newEventStart = (shown: Date, now = new Date()): Date => {
+  const start = snapMinutes(now)
+  if (dateKey(shown) === dateKey(now)) return start
+  const next = new Date(shown.getFullYear(), shown.getMonth(), shown.getDate(), start.getHours(), start.getMinutes())
+  // Rounded up to midnight: still the evening of that day.
+  return dateKey(start) === dateKey(now) ? next : new Date(shown.getFullYear(), shown.getMonth(), shown.getDate(), 23, 45)
 }
 
 const VIEW_KEY = 'fanotes.calendar.view'

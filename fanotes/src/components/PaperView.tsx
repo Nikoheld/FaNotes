@@ -93,6 +93,7 @@ import {
 import { findPaperTextAnchorProvider } from '../lib/paperTextAnchor'
 import { paperNoteTextOf } from '../lib/noteTextStay'
 import { pdfOpenCameraFromScroller } from '../lib/pdfOpenCamera'
+import { pdfScrollTopWithoutGap } from '../lib/pdfCamera'
 import {
   captureGhostTextAroundLock,
   ghostTextDiagnosticFields,
@@ -121,6 +122,8 @@ export type PaperViewApi = PaperViewSnapshot & {
    * open — memory written while the note is loading does not count.
    */
   recalled: boolean
+  /** Where this pane remembers its camera; the second pane and a window of its own each have their own place. */
+  memoryKey: string
 }
 
 /**
@@ -405,6 +408,7 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
         pageWidth: Math.round((pageRect.width / zoom) * 100) / 100,
         pageHeight: Math.round((pageRect.height / zoom) * 100) / 100,
         viewWidth: Math.round(scroller.clientWidth),
+        ...(scroller.querySelector(PDF_PAGE_COLUMN_SELECTOR) ? { topY: (scrollerRect.top - pageRect.top) / zoom } : {}),
         ...(anchor ? { anchor } : {}),
         ...(fit ? { fit } : {}),
       }
@@ -490,6 +494,17 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
       if (pdfColumn) {
         const left = centredScrollLeftForPage(scroller, scrollerRect.left, pdfColumn.getBoundingClientRect())
         if (Math.abs(left - scroller.scrollLeft) >= 0.5) scrollTo({ scrollLeft: left, scrollTop: scroller.scrollTop })
+        // In a pane of another width the line at the top stays, as when a pane is made wider or narrower; the same middle would
+        // be further down in a wide pane, and with empty room above the first page in a narrow one.
+        if (remembered.viewWidth && Math.abs(remembered.viewWidth - scroller.clientWidth) > 1) {
+          const paper = page.getBoundingClientRect()
+          const scale = zoom * (remembered.pageWidth ? paper.width / zoom / remembered.pageWidth : 1)
+          const held = remembered.topY === undefined ? scroller.scrollTop : scroller.scrollTop + paper.top + remembered.topY * scale - scrollerRect.top
+          if (Math.abs(held - scroller.scrollTop) >= 0.5) scrollTo({ scrollLeft: scroller.scrollLeft, scrollTop: Math.max(0, held) })
+          const first = pdfColumn.querySelector<HTMLElement>('[data-pdf-page="1"]')
+          const top = first ? pdfScrollTopWithoutGap(scroller, scrollerRect.top, first.getBoundingClientRect()) : scroller.scrollTop
+          if (Math.abs(top - scroller.scrollTop) >= 0.5) scrollTo({ scrollLeft: scroller.scrollLeft, scrollTop: top })
+        }
       }
       return true
     }
@@ -946,13 +961,13 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
       // Zoom before the saved spot fits: keep that spot and only store the
       // new zoom. Stopping the restore here would leave the short page on screen.
       if (base && !rememberedSpotReachable()) {
-        latestEntry = { ...cameraBody(base), zoom: view.zoom, rotation: view.rotation }
+        latestEntry = { ...cameraBody(base), topY: undefined, zoom: view.zoom, rotation: view.rotation }
         ownCamera()
         scheduleSave()
         return
       }
       latestEntry = base
-        ? { ...cameraBody(base), zoom: view.zoom, rotation: view.rotation }
+        ? { ...cameraBody(base), topY: undefined, zoom: view.zoom, rotation: view.rotation }
         : { zoom: view.zoom, rotation: view.rotation, centreX: 0, centreY: 0 }
       claimUserCamera()
       // The write happens before stay-put restores the anchor. Measure after
@@ -1263,7 +1278,8 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
     setView,
     liveZoom,
     recalled,
-  }), [liveZoom, recalled, resetView, rotateBy, setView, view, zoomBy, zoomTo])
+    memoryKey: paperViewMemoryKey(viewKey),
+  }), [liveZoom, recalled, resetView, rotateBy, setView, view, viewKey, zoomBy, zoomTo])
 
   const controller = useMemo<PaperViewController>(() => ({
     zoomBy,

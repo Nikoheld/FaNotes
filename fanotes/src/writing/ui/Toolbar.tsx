@@ -65,7 +65,7 @@ type Props = {
   marks: Marks
   align: Align | undefined
   findOpen: boolean
-  setFind: Dispatch<SetStateAction<{ open: boolean; replace: boolean; query: string; replacement: string; caseSensitive: boolean; wholeWord: boolean; regex: boolean; current: number }>>
+  setFind: Dispatch<SetStateAction<{ open: boolean; replace: boolean; query: string; replacement: string; caseSensitive: boolean; wholeWord: boolean; regex: boolean }>>
   language: StoryLanguage
   view: ViewMode
   setView: (view: ViewMode) => void
