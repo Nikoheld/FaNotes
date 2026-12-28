@@ -169,6 +169,37 @@ class PdfLayoutRecordTest {
         assertEquals(820.0, record.saved(vault, recorded, setup.document).pdfLayoutPin()?.column)
     }
 
+    /** The look for a text note is the save's own: one that came after the PDF was opened counts. */
+    @Test
+    fun aTextNoteThatCameWhileThePdfWasOpenCounts() {
+        vault.write("Skript.pdf", "%PDF-1.4 made up".encodeToByteArray())
+        val note = store.readNote("Skript.pdf")
+        val setup = prepared(note, listOf(a4))
+        val record = PdfLayoutRecord().apply { opened("Skript.pdf", setup) }
+        assertEquals(820.0, record.saved(vault, note, setup.document).pdfLayoutPin()?.column)
+        vault.write("Skript.md", "x\n".encodeToByteArray())
+        assertNull(record.saved(vault, note, setup.document).pdfLayoutPin())
+    }
+
+    /** A PDF's handwriting put into a typed note, also into an empty one: the record of its pages stays behind. */
+    @Test
+    fun handwritingPutIntoATypedNoteLeavesTheRecordBehind() {
+        vault.write("Skript.pdf", "%PDF-1.4 made up".encodeToByteArray())
+        val scan = drawAndSave("Skript.pdf", listOf(a4))
+        assertEquals("there is a record to bring", 820.0, scan.document.pdfLayoutPin()?.column)
+        val source = insertNoteOf("", scan.document, scan.payload)
+        for (text in listOf("", "# Notiz\n\nText\n")) {
+            vault.write("Notiz.md", text.encodeToByteArray())
+            val typed = store.readNote("Notiz.md")
+            val result = ch.fasrv.fanotes.desk.insertNote(insertNoteOf(typed.markdown, typed.document, typed.payload), source, { part -> part.split('\n').size * 27.5 })
+            assertEquals("the strokes came along", scan.document.strokes.size, result.document.strokes.size)
+            store.save(typed, result.document, result.markdown, now)
+            assertEquals(false, "pdfLayout" in famd("Notiz.md"))
+            vault.delete("Notiz.md"); vault.delete("Notiz.famd")
+        }
+    }
+
+
     // The app itself, with a loose PDF in the main view.
 
     private val app get() = ApplicationProvider.getApplicationContext<FaNotesApplication>()
