@@ -255,6 +255,8 @@ class SectionTitleTest {
 
     @Test fun writingAtTheLeftMarginAfterADissolveThenUndoAndRedoMovesNothing() {
         val editor = open("LeftGrow", titled(), ownBoxes())
+        val first = editor.bands()
+        val own = editor.textFields.map { editor.place(it) }
         editor.removeSection("a")
         val boxes = editor.textFields.map { editor.place(it) }
         val bands = editor.bands()
@@ -268,8 +270,8 @@ class SectionTitleTest {
         }
         same()
         editor.undo(); same(); assertEquals(ink, editor.ink())
-        editor.undo(); same(); assertEquals(ink, editor.ink())
-        editor.redo(); same(); assertEquals(written, editor.ink())
+        editor.undo(); assertEquals(first, editor.bands()); assertEquals(own, editor.textFields.map { editor.place(it) }); assertEquals(ink, editor.ink())
+        editor.redo(); same(); assertEquals(ink, editor.ink())
         editor.redo(); same(); assertEquals(written, editor.ink())
         savedAsShown(editor, "LeftGrow")
     }
@@ -287,8 +289,9 @@ class SectionTitleTest {
         }
         editor.draw(0.3)
         assertEquals(below, editor.at("Below"))
-        assertEquals(listOf("b"), editor.ids())
-        assertEquals(listOf("Below", "Zellen"), editor.boxTexts())
+        // The dissolve was undone with its box; the stroke drawn since ended its redo.
+        assertEquals(listOf("a", "b"), editor.ids())
+        assertEquals(listOf("Below"), editor.boxTexts())
         savedAsShown(editor, "BottomGrow")
     }
 
@@ -299,10 +302,10 @@ class SectionTitleTest {
         editor.type("Right", editor.doc().sourceWidth - 100, 1000.0)
         val typed = editor.at("Right")
         val title = editor.at("Zellen")
-        for (step in listOf(editor::undo, editor::undo, editor::undo, editor::redo, editor::redo, editor::redo)) {
+        for ((step, dissolved) in listOf(editor::undo to true, editor::undo to false, editor::undo to false, editor::redo to true, editor::redo to true, editor::redo to true)) {
             step()
             assertEquals(typed, editor.at("Right"))
-            assertEquals(title, editor.at("Zellen"))
+            if (dissolved) assertEquals(title, editor.at("Zellen")) else assertEquals(listOf("Right"), editor.boxTexts())
         }
         savedAsShown(editor, "RightGrow")
     }
@@ -314,9 +317,11 @@ class SectionTitleTest {
         val id = editor.field("Teilung").id
         editor.toggleSection("a")
         assertEquals(emptyList<String>(), editor.boxTexts())
-        repeat(2) { editor.undo() }
-        // Where it stands now is not asserted: undoing a fold moves a box the fold had hidden, any box, as before.
-        assertEquals(listOf("Teilung"), editor.boxTexts())
+        editor.undo()
+        assertEquals(title, editor.at("Teilung"))
+        editor.undo()
+        assertEquals(emptyList<String>(), editor.boxTexts())
+        assertEquals(listOf("a", "b"), editor.ids())
         repeat(2) { editor.redo() }
         assertEquals(setOf(id), hiddenSectionTextBoxIds(editor.doc()))
         editor.toggleSection("a")
@@ -346,25 +351,22 @@ class SectionTitleTest {
     /** U and R in turns, so every depth is reached from both sides. */
     private val walk = "URURUURRUUURRRURUUUURRRRUURUURRR"
 
+    /** Everything on the paper. A header of the full width stays on the edges of a sheet that grows. */
+    private fun NoteEditorController.all() = Triple(
+        ink(), textFields.filter { it.text != "Late" }.map { place(it) }.sortedBy { it[0] as String },
+        doc().let { doc -> sectionsOf(doc).map { listOf(it.id, it.title, if (it.left == 0.0) "edge" else px(it.left * doc.sourceWidth - doc.originX), if (it.width == 1.0) "edge" else px(it.width * doc.sourceWidth - doc.originX), px(it.top * doc.sourceHeight - doc.originY), it.collapsed) } },
+    )
+
     private fun runs(kind: Kind) {
         for (other in Other.entries) {
             val where = "$kind, $other"
             val name = "Walk$kind$other"
             val doc = when (kind) { Kind.OPEN -> titled(); Kind.MERGE -> withSubsection(); Kind.FOLDED -> folded() }
-            // Undoing a fold moves the boxes the fold had hidden (any box, not of this change): these sit above it.
-            val editor = open(name, doc, if (other == Other.FOLD) listOf(box("up", 0.005, "Up"), box("low", 0.02, "Low")) else ownBoxes())
+            val editor = open(name, doc, ownBoxes())
             val survivor = when (kind) { Kind.OPEN -> "b"; Kind.MERGE -> "a"; Kind.FOLDED -> "d" }
-            val titles = bandTitles(sectionsOf(editor.doc())).toMutableList()
-            val known = HashMap<String, String>()
-            val inks = mutableListOf(editor.ink())
-            val own = mutableListOf(editor.own("Up", "Low"))
-            fun record() {
-                inks += editor.ink()
-                own += editor.own("Up", "Low")
-                editor.textFields.forEach { known[it.id] = it.text }
-            }
+            val states = mutableListOf(editor.all())
             when (kind) { Kind.OPEN -> editor.removeSection("a"); Kind.MERGE -> editor.merge("a", "b", "c"); Kind.FOLDED -> editor.removeSection("c") }
-            record()
+            states += editor.all()
             when (other) {
                 Other.NOTHING -> {}
                 Other.STROKE -> editor.draw(0.35)
@@ -376,38 +378,27 @@ class SectionTitleTest {
                 Other.BOTTOM -> editor.pastBottom()
                 Other.TOP -> editor.pastTop()
                 Other.BOX -> editor.type("Late", 300.0, 1600.0)
-                Other.TITLE -> {
-                    titles[titles.indexOf(sectionsOf(editor.doc()).first { it.id == survivor }.title)] = "Neu"
-                    editor.setSectionTitle(survivor, "Neu")
-                }
+                Other.TITLE -> editor.setSectionTitle(survivor, "Neu")
                 Other.EDGES -> editor.setSectionEdges(survivor, 0.2, 0.7)
             }
-            record()
-            // A folded band's step is main's own: after a growth main puts boxes of the page it brings back elsewhere.
-            val grown = other in listOf(Other.RIGHT, Other.LEFT, Other.BOTTOM, Other.TOP)
-            fun check(page: NoteEditorController, at: String) {
-                page.textFields.forEach { known[it.id] = it.text }
-                val there = bandTitles(sectionsOf(page.doc())) + page.textFields.map { it.text } +
-                    hiddenSectionTextBoxIds(page.doc()).mapNotNull { known[it] }
-                for (title in titles) {
-                    val count = there.count { it == title }
-                    if (kind == Kind.FOLDED) assertTrue("$at: $title is gone: $there", count >= 1) else assertEquals("$at: $title in $there", 1, count)
-                }
-                assertTrue("$at: the ink is none of the states it had", page.ink() in inks)
-                if (kind != Kind.FOLDED || !grown) {
-                    val now = page.own("Up", "Low")
-                    assertTrue("$at: own boxes $now not in $own", now in own)
-                }
+            // A box somebody types is no step of the page.
+            if (other != Other.NOTHING && other != Other.BOX) { assertFalse(where, editor.all() == states.last()); states += editor.all() }
+            val late = if (other == Other.BOX) editor.at("Late") else null
+            var at = states.size - 1
+            fun check(page: NoteEditorController, step: String) {
+                assertEquals("$where, $step", states[at], page.all())
+                if (late != null) assertEquals("$where, $step", late, page.at("Late"))
             }
-            check(editor, where)
+            check(editor, "")
             walk.forEachIndexed { index, step ->
-                if (step == 'U') editor.undo() else editor.redo()
-                check(editor, "$where, ${walk.take(index + 1)}")
+                if (step == 'U') { editor.undo(); at = maxOf(0, at - 1) } else { editor.redo(); at = minOf(states.size - 1, at + 1) }
+                check(editor, walk.take(index + 1))
+                assertEquals("$where, ${walk.take(index + 1)}", (at > 0) to (at < states.size - 1), editor.canUndo to editor.canRedo)
             }
-            // Saved and opened again, at both ends of the history.
-            val redone = reopen(editor, name)
-            check(redone, "$where, reopened")
-            assertTrue(runBlocking { redone.close() })
+            // Saved and opened again.
+            val again = reopen(editor, name)
+            check(again, "reopened")
+            assertTrue(runBlocking { again.close() })
         }
     }
 
@@ -417,27 +408,35 @@ class SectionTitleTest {
 
     // ---- what ends the pending step, and old redo steps ----------------------------------------------------------
 
-    @Test fun anyOtherChangeEndsTheStepOfAnOpenSectionAndTheTitleStaysAsText() {
-        val changes = listOf<Pair<String, NoteEditorController.() -> Unit>>(
-            "moved" to { moveTextField(field("Zellen").id, ch.fasrv.fanotes.desk.NoteLinkPoint(1, 0.5, 0.3)) },
-            "recoloured" to { restyleTextField(field("Zellen").id, setColor = true, color = "#1d4ed8") },
-            "resized" to { resizeTextField(field("Zellen").id, 0.5) },
-            "typed" to { setTextFieldText(field("Zellen").id, "Zellen und Gewebe") },
-            "deleted" to { deleteTextField(field("Up").id) },
-            "a title" to { setSectionTitle("b", "Teilung 2") },
-            "edges" to { setSectionEdges("b", 0.2, 0.7) },
+    /** Whatever else happens after a dissolve: its undo brings the band back, and what was done to a box is never lost. */
+    @Test fun aDissolveIsTakenBackAfterAnyOtherChangeAndNothingDoneToABoxIsLost() {
+        val changes = listOf<Triple<String, Boolean, NoteEditorController.() -> Unit>>(
+            Triple("moved", true) { moveTextField(field("Zellen").id, ch.fasrv.fanotes.desk.NoteLinkPoint(1, 0.5, 0.3)) },
+            Triple("recoloured", true) { restyleTextField(field("Zellen").id, setColor = true, color = "#1d4ed8") },
+            Triple("resized", true) { resizeTextField(field("Zellen").id, 0.5) },
+            Triple("typed", true) { setTextFieldText(field("Zellen").id, "Zellen und Gewebe") },
+            Triple("deleted", false) { deleteTextField(field("Up").id) },
+            Triple("a title", false) { setSectionTitle("b", "Teilung 2") },
+            Triple("edges", false) { setSectionEdges("b", 0.2, 0.7) },
         )
-        for ((what, change) in changes) {
+        for ((what, touched, change) in changes) {
             val editor = open("End ${what.replace(' ', '_')}", titled(), ownBoxes())
+            val first = editor.stored()
             editor.removeSection("a")
+            val made = editor.field("Zellen").id
             editor.change()
-            assertFalse(what, editor.canUndo)
             val boxes = editor.textFields.map { editor.place(it) }
             val bands = editor.stored()
-            editor.undo()
-            editor.redo()
+            var steps = 0
+            while (editor.canUndo) { editor.undo(); steps++ }
+            assertEquals(what, if (what == "a title" || what == "edges") 2 else 1, steps)
+            assertEquals(what, first, editor.stored())
+            // A touched box stays, and the title then stands twice.
+            assertEquals(what, boxes.filter { touched || it[0] != "Zellen" }, editor.textFields.map { editor.place(it) })
+            while (editor.canRedo) editor.redo()
             assertEquals(what, boxes, editor.textFields.map { editor.place(it) })
             assertEquals(what, bands, editor.stored())
+            assertTrue(what, editor.textFields.any { it.id == made })
         }
     }
 
@@ -453,17 +452,28 @@ class SectionTitleTest {
         assertEquals(emptyList<String>(), editor.boxTexts())
     }
 
-    @Test fun aStrokeUndoneBeforeADissolveCanStillBeRedone() {
-        val editor = open("OldStroke", titled())
-        editor.draw(0.3)
-        val drawn = editor.ink()
-        editor.undo()
-        editor.removeSection("a")
-        assertTrue(editor.canRedo)
-        editor.redo()
-        assertEquals(drawn, editor.ink())
-        assertEquals(listOf("b"), editor.ids())
-        assertEquals(listOf("Zellen"), editor.boxTexts())
+    @Test fun aDissolveEndsTheRedoLikeEveryOtherChange() {
+        val olds = listOf<Pair<String, NoteEditorController.() -> Unit>>(
+            "stroke" to { stroke(0.3, 6) },
+            "fold" to { toggleSection("b") },
+            "insert" to { placeSection(0.3, false) },
+        )
+        for ((what, old) in olds) {
+            val editor = open("Leftover$what", titled())
+            val ink = editor.ink()
+            val bands = editor.stored()
+            editor.old()
+            editor.undo()
+            editor.removeSection("a")
+            assertFalse(what, editor.canRedo)
+            editor.redo()
+            assertEquals(what, listOf("b"), editor.ids())
+            assertEquals(what, ink, editor.ink())
+            assertEquals(what, listOf("Zellen"), editor.boxTexts())
+            editor.undo()
+            assertEquals(what, bands, editor.stored())
+            assertFalse(what, editor.canUndo)
+        }
     }
 
     // ---- redo is never refused for a band: every stroke comes back ------------------------------------------------
@@ -548,26 +558,6 @@ class SectionTitleTest {
     @Test fun strokesWrittenBeforeADissolveAllComeBackAfterAFold() = strokesBeforeTheDissolve(Then.FOLD)
     @Test fun strokesWrittenBeforeADissolveAllComeBackAfterADraggedEdge() = strokesBeforeTheDissolve(Then.EDGE)
 
-    /** Something is undone, then a title is dissolved, then redo: the old step comes back whole. */
-    @Test fun aRedoFromBeforeADissolveBringsEverythingBack() {
-        val olds = listOf<Pair<String, NoteEditorController.() -> Unit>>(
-            "stroke" to { stroke(0.3, 6) },
-            "fold" to { toggleSection("b") },
-            "insert" to { insert(0.3, "Neu") },
-        )
-        for ((what, old) in olds) {
-            val name = "Leftover$what"
-            val editor = open(name, titled())
-            editor.old()
-            val ink = editor.ink()
-            editor.undo()
-            editor.removeSection("a")
-            assertTrue(what, editor.canRedo)
-            editor.redo()
-            assertAllBack(editor, name, ink, "Zellen")
-        }
-    }
-
     // ---- folded: main's ink step, with the title boxes beside it -------------------------------------------------
 
     @Test fun aFoldedSectionComesBackFoldedAndItsBoxGoesOnlyIfNobodyTouchedIt() {
@@ -576,8 +566,6 @@ class SectionTitleTest {
             "recoloured" to { restyleTextField(field("Alt").id, setColor = true, color = "#1d4ed8") },
             "resized" to { resizeTextField(field("Alt").id, 0.5) },
             "typed" to { setTextFieldText(field("Alt").id, "Alt und neu") },
-            "another box typed" to { type("Late", 300.0, 1600.0) },
-            "a title" to { setSectionTitle("d", "Rest 2") },
         )
         for ((what, change) in changes) {
             val editor = open("Keep ${what.replace(' ', '_')}", folded())
@@ -591,6 +579,13 @@ class SectionTitleTest {
             assertEquals(what, ink, editor.ink())
             assertEquals(what, boxes, editor.boxTexts())
         }
+        // What does not touch the box does not keep it.
+        val other = open("Keep_other", folded())
+        other.removeSection("c")
+        other.type("Late", 300.0, 1600.0)
+        other.undo()
+        assertEquals(listOf("Late"), other.boxTexts())
+        assertEquals(listOf("c", "d"), other.ids())
     }
 
     @Test fun aRedoGivesEveryTitleWithoutItsBoxAnotherOne() {
@@ -605,22 +600,28 @@ class SectionTitleTest {
         editor.undo()
         editor.redo()
         assertEquals(place, editor.at("Alt"))
-        // Typed anew on the band that came back.
+        // Typed anew on the band that came back: that ends the redo, and the next dissolve keeps the new title.
         editor.undo()
         editor.setSectionTitle("c", "Neu")
+        assertFalse(editor.canRedo)
         editor.redo()
+        assertEquals(emptyList<String>(), editor.boxTexts())
+        editor.removeSection("c")
         assertEquals(listOf("Neu"), editor.boxTexts())
     }
 
-    @Test fun titlesTypedAfterAFoldedDissolveStayThroughItsUndoAndRedo() {
+    @Test fun aTitleTypedAfterAFoldedDissolveIsAStepOfItsOwn() {
         val editor = open("Later", folded())
+        fun rest() = sectionsOf(editor.doc()).first { it.id == "d" }.title
         editor.removeSection("c")
         editor.setSectionTitle("d", "Rest 2")
         editor.undo()
-        assertEquals("Rest 2", sectionsOf(editor.doc()).first { it.id == "d" }.title)
-        editor.setSectionTitle("d", "Rest 3")
-        editor.redo()
-        assertEquals("Rest 3", sectionsOf(editor.doc()).single().title)
+        assertEquals("Rest", rest()); assertEquals(listOf("d"), editor.ids())
+        editor.undo()
+        assertEquals("Rest", rest()); assertEquals(listOf("c", "d"), editor.ids())
+        repeat(2) { editor.redo() }
+        assertEquals("Rest 2", rest()); assertEquals(listOf("d"), editor.ids())
+        assertEquals(listOf("Alt"), editor.boxTexts())
     }
 
     @Test fun withAPictureThatMovesThereIsNoUndoAndTheTitleStillStays() {
@@ -676,8 +677,7 @@ class SectionTitleTest {
         editor.stroke(0.4, 6)
         val written = editor.ink()
         repeat(2) { editor.undo() }
-        // The stroke was something that happened, so the box of "Alt" stayed; without it the redo needs a new one.
-        editor.deleteTextField(editor.field("Alt").id)
+        assertFalse("Alt" in editor.boxTexts())
         editor.type("the two hundredth", 300.0, 1600.0)
         val bands = editor.stored()
         editor.redo()

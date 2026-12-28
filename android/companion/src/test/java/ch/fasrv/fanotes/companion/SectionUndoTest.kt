@@ -155,24 +155,25 @@ class SectionUndoTest {
         val stepped = editor.bands()
         assertFalse("the step did nothing", bands == stepped)
         editor.setSectionTitle("a", "Zellkern")
-        editor.undo()
-        assertEquals("undo", bands.map { if (it[0] == "a") listOf("a", "Zellkern") + it.drop(2) else it }, editor.bands())
-        // Typed between undo and redo.
-        editor.setSectionTitle("a", "Zellwand")
-        editor.redo()
-        assertEquals("redo", stepped.map { if (it[0] == "a") listOf("a", "Zellwand") + it.drop(2) else it }, editor.bands())
-        editor.undo()
-        // Writing on takes the redo away.
+        val titled = stepped.map { if (it[0] == "a") listOf("a", "Zellkern") + it.drop(2) else it }
+        assertEquals(titled, editor.bands())
+        // One order: the title is the newer step.
+        editor.undo(); assertEquals("undo the title", stepped, editor.bands())
+        editor.undo(); assertEquals("undo the step", bands, editor.bands())
+        assertFalse(editor.canUndo)
+        editor.redo(); assertEquals("redo the step", stepped, editor.bands())
+        editor.redo(); assertEquals("redo the title", titled, editor.bands())
+        // Writing on takes a redo away, never a title.
         editor.draw()
         assertFalse(editor.canRedo)
-        assertTrue("Zellwand" in reopen(editor, name).words())
+        assertTrue("Zellkern" in reopen(editor, name).words())
     }
     @Test fun aTitleTypedAfterAFoldStays() = titleAfter("TitleFold") { toggleSection("b") }
     @Test fun aTitleTypedAfterAnInsertStays() = titleAfter("TitleInsert") { placeSection(0.8, false) }
     @Test fun aTitleTypedAfterAMoveStays() = titleAfter("TitleMove") { dragSection("b", 0.01, 0.0) }
     @Test fun aTitleTypedAfterAHeightDragStays() = titleAfter("TitleHeight") { resizeSectionBody("a", 0.6) }
 
-    @Test fun aTitleTypedOnASubsectionStaysWhenARedoFoldsItAway() {
+    @Test fun aTitleTypedOnASubsectionStaysWhenItIsFoldedAwayAndBack() {
         val doc = withSections(
             SectionFixtures.base(listOf(SectionFixtures.strokeOf(0.2, 3), SectionFixtures.strokeOf(0.6, 5))),
             listOf(InkSection("b", 0.05, 0.09, title = "Zwei"), InkSection("s", 0.4, 0.43, parentId = "b", title = "Unter")),
@@ -181,7 +182,11 @@ class SectionUndoTest {
         editor.toggleSection("b")
         editor.undo()
         editor.setSectionTitle("s", "Mitose")
-        editor.redo()
+        assertFalse("a new title ends the redo", editor.canRedo)
+        editor.toggleSection("b")
+        repeat(2) { editor.undo() }
+        assertEquals(listOf("Zwei", "Unter"), editor.words())
+        repeat(2) { editor.redo() }
         assertTrue(sectionsOf(editor.doc()).single().collapsed)
         assertEquals(listOf("Zwei", "Mitose"), editor.words())
         val again = reopen(editor, "Nested")
@@ -200,9 +205,11 @@ class SectionUndoTest {
             editor.removeSection("a")
             editor.draw()
             val written = editor.ink()
-            repeat(2) { editor.undo() }
-            assertEquals(listOf("Teilung", "Zellen", "Zellen"), editor.words().sorted())
+            // Its box deleted by hand: the redo gives the title one again, rather than losing it.
             if (delete) editor.deleteTextField(editor.textFields.single().id)
+            repeat(2) { editor.undo() }
+            assertEquals(listOf("Teilung", "Zellen"), editor.words().sorted())
+            assertEquals(emptyList<NoteTextField>(), editor.textFields)
             editor.redo()
             assertEquals("deleted $delete", listOf("Teilung", "Zellen"), editor.words())
             editor.redo()
@@ -397,9 +404,9 @@ class SectionUndoTest {
         editor.removeSection("b")
         val first = editor.boxes()
         editor.draw()
-        repeat(2) { editor.undo() }
         editor.deleteTextField(editor.textFields.single().id)
-        editor.redo()
+        repeat(3) { editor.undo() }
+        repeat(2) { editor.redo() }
         assertEquals(first, editor.boxes())
         assertEquals(first, reopen(editor, "Again").boxes())
     }
@@ -444,5 +451,144 @@ class SectionUndoTest {
         ready(editor)
         assertEquals(3, editor.ink().size)
         assertFalse("Zellkern" in editor.words())
+    }
+
+    // ---- one order for everything ------------------------------------------------------------------------------------------
+
+    private fun NoteEditorController.write(x: Double, dx: Double, y: Double, dy: Double = 0.0) {
+        val ink = session!!
+        ink.beginStroke()
+        for (i in 0..2) ink.addSample(StrokePoint(x + i * dx, y + i * dy, i * 8.0, 0.5, 0.0, 0.0, "pen"))
+        ink.endStroke(StrokeStyle(color = "#202333", baseWidth = 3.0, pressureEnabled = false), isoNow())
+        inkChanged()
+    }
+
+    /** Runs [steps], each one undo step, then all the way back and forth twice; every page is compared, the last one also reopened. */
+    private fun order(name: String, doc: InkDocument, boxes: List<NoteTextField>, vararg steps: NoteEditorController.() -> Unit) {
+        val editor = open(name, doc, boxes)
+        val pages = mutableListOf(editor.page())
+        for (step in steps) { editor.step(); assertFalse("step ${pages.size} did nothing", editor.page() == pages.last()); pages += editor.page() }
+        repeat(2) {
+            for (at in pages.size - 2 downTo 0) { editor.undo(); assertEquals("undo to $at", pages[at], editor.page()) }
+            assertFalse(editor.canUndo)
+            for (at in 1 until pages.size) { editor.redo(); assertEquals("redo to $at", pages[at], editor.page()) }
+            assertFalse(editor.canRedo)
+        }
+        assertEquals("reopened", pages.last(), reopen(editor, name).page())
+    }
+
+    @Test fun boxesKeepPlaceAndWidthWhenThePageGrowsAtAnySide() {
+        val edges = listOf<Pair<String, NoteEditorController.() -> Unit>>(
+            "Right" to { write(0.96, 0.02, 0.3) }, "Left" to { write(0.04, -0.02, 0.3) },
+            "Top" to { write(0.3, 0.02, 0.03, -0.01) }, "Bottom" to { write(0.3, 0.02, 0.97, 0.01) },
+        )
+        // "in" is folded away while the page grows.
+        val boxes = listOf(box("up", 0.02, "Up"), box("in", 0.3, "Drin"), box("low", 0.8, "Low"))
+        for ((side, grow) in edges) order("Grow$side", two(), boxes, { toggleSection("a") }, grow, { toggleSection("a") }, { removeSection("b") })
+    }
+
+    @Test fun aStepThatMovesOnlyTextBoxesIsUndone() {
+        val doc = withSections(SectionFixtures.base(), listOf(InkSection("a", 0.05, 0.09, title = "Zellen", left = 0.1, width = 0.8), InkSection("b", 0.5, 0.54, title = "Teilung", left = 0.1, width = 0.8)))
+        order("OnlyBoxes", doc, listOf(box("in", 0.2, "Drin"), box("low", 0.7, "Low")), { resizeSectionBody("a", 0.6) }, { dragSection("b", 0.01, 0.0) }, { setSectionTitle("a", "Zellkern") })
+    }
+
+    @Test fun aTitlesBoxIsMovedByTheRedoOfLaterStepsToo() =
+        order("Later", two(), listOf(box("low", 0.8, "Low")), { removeSection("b") }, { placeSection(0.3, false) }, { resizeSectionBody("a", 0.35) }, { draw() })
+
+    @Test fun aRetitledBandLeavesOnlyItsNewTitle() {
+        order("Retitled", two(), emptyList(), { toggleSection("b") }, { setSectionTitle("a", "Zellkern") }, { removeSection("a") }, { draw() })
+        assertEquals(listOf("Teilung", "Zellkern"), open("Retitled").words())
+    }
+
+    /** Synced after the fold; another device types in the box the fold had moved; then the fold is undone here. */
+    @Test fun textThatArrivesBetweenAFoldAndItsUndoStaysAndThePlacesAreThoseOfTheUndo() {
+        val editor = open("Arrives", two(), listOf(box("low", 0.8, "Low")))
+        val before = editor.boxes().single()
+        editor.toggleSection("a")
+        assertTrue(runBlocking { editor.save() })
+        val file = java.io.File(fixture.vault, "Arrives.famd")
+        val payload = ch.fasrv.fanotes.famd.parseFamd(file.readText()).payload!!
+        val fields = ch.fasrv.fanotes.desk.parseNoteTextFields(payload.array("textFields")).map { it.copy(text = "Low, getippt", updatedAt = System.currentTimeMillis() + 60_000) }
+        payload.put("textFields", ch.fasrv.fanotes.desk.noteTextFieldsJson(fields))
+        file.writeText(ch.fasrv.fanotes.famd.serializeFamd(java.io.File(fixture.vault, "Arrives.md").readText(), payload))
+        editor.undo()
+        val after = listOf<Any>("Low, getippt") + before.drop(1)
+        val again = reopen(editor, "Arrives")
+        assertEquals(after, again.boxes().single())
+        assertFalse(again.bands().any { it[3] as Boolean })
+    }
+
+    /** Made-up runs: strokes past every edge, section steps, titles, dissolves, a palm that rubs meanwhile, typing in boxes. */
+    @Test fun anyOrderOfStepsIsUndoneAndRedoneExactly() {
+        var rubbed = 0
+        val kinds = HashMap<String, Int>()
+        for (seed in 1..24) {
+            val random = kotlin.random.Random(seed)
+            val name = "Run$seed"
+            val editor = open(name, two(), listOf(box("up", 0.02, "Up"), box("in", 0.3, "Drin"), box("low", 0.8, "Low")))
+            // What is typed in a box is no step: only its place is compared, and the text must be the newest at the end.
+            fun page() = editor.doc().let { doc -> Triple(editor.textFields.map { listOf(it.id, if (it.id == "up") "" else it.text) + BoxPlace.of(it, SheetFrame(doc)).let { p -> listOf(px(p.left), px(p.top), px(p.width)) } }.sortedBy { it[0] as String }, editor.ink(), editor.bands()) }
+            // The file holds no box narrower than 12 % of its sheet: on one that has grown very wide it is that wide, undone or not.
+            fun asWide(page: Triple<List<List<Any>>, *, *>) = page.first.map { it.dropLast(1) + maxOf(it.last() as Long, px(0.12 * editor.doc().sourceWidth)) } to (page.second to page.third)
+            fun same(what: String, then: Triple<List<List<Any>>, *, *>) = assertEquals("seed $seed, $what", asWide(then), asWide(page()))
+            val pages = mutableListOf(page())
+            var typed = "Up"
+            repeat(16) { round ->
+                val bands = sectionsOf(editor.doc())
+                val (kind, act) = when (random.nextInt(12)) {
+                    0 -> "draw" to { editor.write(random.nextDouble(0.1, 0.8), 0.01, random.nextDouble(0.06, 0.9)) }
+                    1 -> "right" to { editor.write(0.96, 0.02, random.nextDouble(0.1, 0.9)) }
+                    2 -> "left" to { editor.write(0.04, -0.02, random.nextDouble(0.1, 0.9)) }
+                    3 -> "top" to { editor.write(0.5, 0.01, 0.03, -0.01) }
+                    4 -> "bottom" to { editor.write(0.5, 0.01, 0.97, 0.01) }
+                    5 -> "insert" to { if (bands.size < 4) editor.placeSection(random.nextDouble(0.02, 0.9), false) }
+                    6, 7 -> "fold" to { bands.randomOrNull(random)?.let { editor.toggleSection(it.id) } }
+                    8 -> "title" to { bands.randomOrNull(random)?.let { editor.setSectionTitle(it.id, "T$round") } }
+                    9 -> "dissolve" to { if (random.nextBoolean()) bands.randomOrNull(random)?.let { editor.removeSection(it.id) } }
+                    10 -> "drag" to { bands.randomOrNull(random)?.let { editor.dragSection(it.id, random.nextDouble(), random.nextDouble()) } }
+                    else -> "height" to { bands.randomOrNull(random)?.let { editor.resizeSectionBody(it.id, random.nextDouble()) } }
+                }
+                val hand = if (kind in listOf("draw", "right", "left", "top", "bottom") || random.nextInt(3) > 0) null else Rubbing(editor).takeIf { it.rubAnything() }
+                if (hand != null) rubbed++
+                val depth = editor.session!!.undoDepth - if (hand != null) 1 else 0
+                act()
+                hand?.send(if (random.nextBoolean()) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP)
+                if (random.nextInt(4) == 0) { typed = "Up $round"; editor.setTextFieldText("up", typed) }
+                val steps = editor.session!!.undoDepth - depth
+                assertTrue("seed $seed, $kind: $steps steps", steps in 0..1)
+                if (steps == 1) { pages += page(); kinds.merge(kind, 1, Int::plus) } else same(kind, pages.last())
+            }
+            repeat(2) {
+                for (at in pages.size - 2 downTo 0) { editor.undo(); same("undo to $at", pages[at]) }
+                assertFalse(editor.canUndo)
+                for (at in 1 until pages.size) { editor.redo(); same("redo to $at", pages[at]) }
+                assertFalse(editor.canRedo)
+            }
+            val last = editor.page()
+            val again = reopen(editor, name)
+            assertEquals("seed $seed, reopened", last, again.page())
+            assertEquals("seed $seed", typed, again.allTexts()["up"])
+            assertTrue(runBlocking { again.close() })
+        }
+        assertTrue("palms: $rubbed", rubbed > 15)
+        assertEquals("$kinds", 11, kinds.size)
+    }
+
+    /** Every box as it is saved, folded ones too. */
+    private fun NoteEditorController.allTexts(): Map<String, String> = ch.fasrv.fanotes.desk.parseNoteTextFields(note!!.payload.array("textFields")).associate { it.id to it.text }
+
+    private fun Rubbing.rubAnything(): Boolean {
+        val doc = editor.doc()
+        val scale = 900 / doc.sourceWidth
+        for (stroke in doc.strokes) {
+            val points = (0 until stroke.pointCount).map { (stroke.x(it) * doc.sourceWidth * scale).toFloat() to (stroke.y(it) * doc.sourceHeight * scale).toFloat() }
+            if (points.any { it.first !in 5f..895f || it.second !in 5f..1795f }) continue
+            val had = editor.doc().strokes
+            send(MotionEvent.ACTION_DOWN, points.first())
+            points.forEach { send(MotionEvent.ACTION_MOVE, it) }
+            if (editor.doc().strokes !== had) return true
+            send(MotionEvent.ACTION_CANCEL)
+        }
+        return false
     }
 }
