@@ -32,6 +32,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -117,6 +118,7 @@ class TabletPanelsTest {
     @After
     fun close() {
         FaNotesViewModel.vaultIo = kotlinx.coroutines.Dispatchers.IO
+        FaNotesViewModel.noteIo = kotlinx.coroutines.Dispatchers.IO
         if (::window.isInitialized) window.pause().stop().destroy()
         idle()
     }
@@ -660,6 +662,195 @@ class TabletPanelsTest {
         type("d")
         assertEquals("Zweid", model.markdown.value)
         settle("both saved") { !model.unsaved.value && file("Eins.md").readText().startsWith("Einsabc") && file("Zwei.md").readText().startsWith("Zweid") }
+    }
+
+    /** Reading a note for the page takes until [go]. */
+    private class SlowDisk : kotlinx.coroutines.CoroutineDispatcher() {
+        private val held = java.util.concurrent.CountDownLatch(1)
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) =
+            kotlinx.coroutines.Dispatchers.IO.dispatch(context) { held.await(20, java.util.concurrent.TimeUnit.SECONDS); block.run() }
+        fun go() = held.countDown()
+    }
+
+    private fun slowDisk() = SlowDisk().also { FaNotesViewModel.noteIo = it }
+
+    /** A tap on a row, and then what Android does when a key ends the touch mode: the first button gets the focus. */
+    private fun tapInTheList(name: String) {
+        treeRow(name).let { tap(it.box.center.x, it.box.center.y, it.window) }
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        if (focusedView() == null) activity.window.decorView.restoreDefaultFocus()
+        idle(50)
+        assertNotNull("Android gave the focus to something", focusedView())
+    }
+
+    private fun threeNotes() {
+        for (name in listOf("Eins", "Zwei", "Drei")) put("$name.md", "$name\n")
+        start("Eins.md")
+        model.showText.value = true
+        idle(200)
+        nowhere()
+    }
+
+    private fun assertOnDisk(vararg texts: Pair<String, String>) {
+        settle("saved") { !model.unsaved.value }
+        rest()
+        for ((name, text) in texts) assertEquals(text, file("$name.md").readText().trim())
+    }
+
+    @Test
+    fun keysTypedWhileANoteOpensGoNowhereAndTheNextOnesIntoIt() {
+        threeNotes()
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Zwei")
+        type("abc")
+        key(KeyEvent.KEYCODE_SPACE)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_DEL)
+        assertTrue("space and enter do not press the menu button", model.showList.value)
+        assertEquals("the note before", "Eins", model.markdown.value)
+        disk.go()
+        settle("Zwei open") { model.open.value?.path == "Zwei.md" && !model.showList.value && page()?.shows === model.shownPage }
+        type("d")
+        key(KeyEvent.KEYCODE_SPACE)
+        type("e")
+        assertEquals("without a tap on the page", "Zweid e", model.markdown.value)
+        assertFalse("the menu button was not pressed", model.showList.value)
+        assertOnDisk("Eins" to "Eins", "Zwei" to "Zweid e", "Drei" to "Drei")
+    }
+
+    @Test
+    fun keysTypedWhileTheTextStillHasTheFocusStayOutOfTheNoteBefore() {
+        threeNotes()
+        type("x")
+        assertTrue(focusedView() is EditText)
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Zwei")
+        type("abc")
+        disk.go()
+        settle("Zwei open") { model.open.value?.path == "Zwei.md" && page()?.shows === model.shownPage }
+        type("d")
+        assertEquals("Zweid", model.markdown.value.replace("\n", "").let { if (it.startsWith("d")) it.drop(1) + "d" else it })
+        assertOnDisk("Eins" to "Einsx")
+    }
+
+    @Test
+    fun switchingFastOnlyTheLastChosenNoteGetsTheKeys() {
+        threeNotes()
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Zwei")
+        type("ab")
+        tapInTheList("Drei")
+        type("cd")
+        disk.go()
+        settle("Drei open") { model.open.value?.path == "Drei.md" && page()?.shows === model.shownPage }
+        type("e")
+        assertEquals("Dreie", model.markdown.value)
+        assertOnDisk("Eins" to "Eins", "Zwei" to "Zwei", "Drei" to "Dreie")
+    }
+
+    @Test
+    fun theRestOfAWordForANoteThatDoesNotOpenStaysOutOfTheNoteBefore() {
+        file("Kaputt.fanote").apply { parentFile?.mkdirs() }.writeBytes(newMarkdownFanote("Kaputt", "# Kaputt\n".toByteArray(), FanoteGenerator("FaNotes", "2026.12.2", "android"), "2026-12-01T08:00:00.000Z"))
+        threeNotes()
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Kaputt")
+        type("ab")
+        assertTrue(file("Kaputt.fanote").delete())
+        disk.go()
+        settle("the failure") { model.openJob?.isCompleted == true && !model.anotherNoteOpens() }
+        assertEquals("Eins.md", model.open.value?.path)
+        model.setDrawerOpen(false)
+        idle(50)
+        type("cd")
+        assertEquals("Eins", model.markdown.value)
+        idle(1500)
+        type("e")
+        assertEquals("after a pause the shown note is meant", "Einse", model.markdown.value)
+    }
+
+    @Test
+    fun aKeyBeforeThePageHasTheNewTextReachesNoNote() {
+        threeNotes()
+        type("x")
+        openedBeforeThePageHears("Zwei.md") { type("a") }
+        settle("the page has Zwei") { page()?.shows === model.shownPage }
+        type("b")
+        assertEquals("Zweib".toSortedSet(), model.markdown.value.toSortedSet())
+        assertEquals(5, model.markdown.value.length)
+        assertOnDisk("Eins" to "Einsx")
+    }
+
+    @Test
+    fun keysTypedWhileANewNoteIsMadeStayOutOfTheNoteBefore() {
+        threeNotes()
+        type("x")
+        model.createNoteIn("")
+        type("abc")
+        settle("the new note") { model.open.value?.path.let { it != null && it != "Eins.md" } && page()?.shows === model.shownPage }
+        val before = model.markdown.value
+        type("d")
+        assertEquals("the letter is in the new note", before.length + 1, model.markdown.value.length)
+        assertOnDisk("Eins" to "Einsx")
+    }
+
+    @Test
+    fun aButtonReachedWithTabKeepsSpaceAndEnter() {
+        threeNotes()
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        key(KeyEvent.KEYCODE_TAB)
+        // Which button Tab reaches is Android's own choice: here one of the test, which is above the page and counts its presses.
+        var presses = 0
+        val button = android.widget.Button(activity)
+        button.isFocusableInTouchMode = true
+        button.setOnClickListener { presses++ }
+        activity.addContentView(button, android.widget.FrameLayout.LayoutParams(80, 80))
+        idle(300)
+        fun toTheButton() {
+            button.requestFocus()
+            assertSame("the button has the focus", button, focusedView())
+        }
+        toTheButton()
+        type("a")
+        assertSame("the focus stays with the button", button, focusedView())
+        key(KeyEvent.KEYCODE_ENTER)
+        idle(300)
+        assertEquals("Enter presses the button", 1, presses)
+        assertEquals("Eins", model.markdown.value)
+        // A touch ends the walk through the buttons.
+        val now = SystemClock.uptimeMillis()
+        activity.pageKeys.touched(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 0f, 0f, 0))
+        toTheButton()
+        type("b")
+        assertEquals("the focus is ${focusedView()}", "Einsb", model.markdown.value)
+        assertEquals(1, presses)
+    }
+
+    @Test
+    fun aNoteChosenForTheMainViewTakesTheKeysFromTheSplit() {
+        threeNotes()
+        model.loadSplit("Zwei.md")
+        settle("the split") { model.splitPath.value == "Zwei.md" && model.splitEditable.value }
+        idle(300)
+        tap("Text")
+        fun field() = under(activity.window.decorView).firstOrNull { it is SplitEditorView && it.isShown } as SplitEditorView?
+        settle("the split's text") { field()?.text.toString().trim() == "Zwei" }
+        field()!!.requestFocus()
+        type("a")
+        assertTrue("typed into the split", "a" in model.splitMarkdown.value)
+        val split = model.splitMarkdown.value
+        val disk = slowDisk()
+        model.openPath("Drei.md")
+        type("b")
+        disk.go()
+        settle("Drei open") { model.open.value?.path == "Drei.md" && page()?.shows === model.shownPage }
+        type("c")
+        assertEquals("Dreic", model.markdown.value)
+        assertEquals(split, model.splitMarkdown.value)
+        assertOnDisk("Eins" to "Eins")
     }
 
     @Test
@@ -1672,5 +1863,181 @@ class TabletPanelsTest {
         model.addCalendarEvent("Arzt", "2099-01-05", list, "none", "9:00")
         settle("the event") { model.calendar.value.events.size == 1 }
         assertEquals("2099-01-05T09:00", model.calendar.value.events.single().start)
+    }
+
+    // ---- finding and filing with few steps ----
+
+    @Test
+    fun enterInTheSearchOpensTheFirstHitOfTheWordsInTheField() {
+        put("Obst.md", "# Obst\n\nEin Kirschbaum.\n")
+        put("Gemuese.md", "# Gemuese\n\nTomaten.\n")
+        put("Notiz.md", "# Notiz\n")
+        start("Notiz.md")
+        model.refreshDocIndex()
+        tap("Suchen")
+        type("kirschbaum")
+        settle("the hit") { model.searchHits.value.any { it.path == "Obst.md" } }
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the note of the hit") { model.open.value?.path == "Obst.md" }
+        // Other words and Enter at once: the hits are still those of the words before.
+        tap("Suchen")
+        tap("Suchbegriff löschen")
+        type("kirschbaum")
+        settle("the hit again") { model.searchHits.value.any { it.path == "Obst.md" } }
+        repeat("kirschbaum".length) { key(KeyEvent.KEYCODE_DEL) }
+        type("tomaten")
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the note of the new words") { model.open.value?.path == "Gemuese.md" }
+        tap("Suchen")
+        tap("Suchbegriff löschen")
+        type("xyzxyz")
+        key(KeyEvent.KEYCODE_ENTER)
+        rest()
+        assertEquals("nothing found, nothing opened", "Gemuese.md", model.open.value?.path)
+        assertEquals("xyzxyz", model.searchQuery.value)
+    }
+
+    @Test
+    fun aMovedNoteGoesBackWithTheButtonOfTheNotice() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n\nLiebe Anna\n")
+        start("Brief.md")
+        showTree()
+        longPress(treeRow("Brief"))
+        tap("Verschieben")
+        tap("Garten")
+        settle("the note in the folder") { file("Garten/Brief.md").exists() && !file("Brief.md").exists() }
+        settle("the open note follows") { model.open.value?.path == "Garten/Brief.md" }
+        settle("the notice") { "„Brief“ nach „Garten“ verschoben." in texts() }
+        tap("Rückgängig")
+        settle("the note back") { file("Brief.md").exists() && !file("Garten/Brief.md").exists() }
+        assertEquals("# Brief\n\nLiebe Anna\n", file("Brief.md").readText())
+        settle("the open note back too") { model.open.value?.path == "Brief.md" }
+    }
+
+    // ---- a move taken back when something came in between ----
+
+    private fun everyFile(word: String) = graph.defaultRoot.walk().onEnter { !it.name.startsWith(".") }.filter { it.isFile && word in it.name }.map { it.relativeTo(graph.defaultRoot).path }.sorted().joinToString()
+
+    private fun moveWithTheMenu(name: String, folder: String) {
+        longPress(treeRow(name))
+        tap("Verschieben")
+        tap(folder)
+        settle("the notice of the move") { texts().any { "„$name“ nach „$folder“ verschoben." in it } }
+    }
+
+    private fun saysAfterwards(text: String) = settle("„$text“") { texts().any { text in it } }
+
+    @Test
+    fun aMoveTakenBackNeverReplacesANoteThatHasTheNameByThen() {
+        put("Garten/Obst.md", "# Obst\n")
+        note("Brief", "mein Feld")
+        start()
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        put("Brief.md", "# Andere\n")
+        tap("Rückgängig")
+        saysAfterwards("„Brief“ ist zurück und heisst jetzt „Brief 2“")
+        assertEquals("# Andere\n", file("Brief.md").readText())
+        assertEquals("Brief 2.famd, Brief 2.md, Brief.md", everyFile("Brief"))
+        assertTrue("its box and ink went along", "mein Feld" in file("Brief 2.famd").readText())
+    }
+
+    @Test
+    fun aMoveTakenBackDoesNotMakeAFolderThatIsGone() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        assertTrue(file("Fach").deleteRecursively())
+        tap("Rückgängig")
+        saysAfterwards("„Brief“ bleibt in „Garten“, den alten Ordner „Fach“ gibt es nicht mehr.")
+        assertEquals("Garten/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackFollowsTheOldFolderToItsNewName() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        model.rename("Fach", "Kurs")
+        settle("the folder renamed") { file("Kurs").exists() && !file("Fach").exists() }
+        tap("Rückgängig")
+        saysAfterwards("Wieder am alten Ort.")
+        assertEquals("Kurs/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackAfterARenameTakesThatNoteAndNoOther() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n")
+        start()
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        model.rename("Garten/Brief.md", "Brief neu")
+        settle("renamed") { file("Garten/Brief neu.md").exists() }
+        put("Garten/Brief.md", "# Andere\n")
+        tap("Rückgängig")
+        saysAfterwards("Wieder am alten Ort.")
+        assertEquals("# Andere\n", file("Garten/Brief.md").readText())
+        assertEquals("Brief neu.md, Garten/Brief.md", everyFile("Brief"))
+    }
+
+    @Test
+    fun aMoveTakenBackLeavesAnotherNoteInItsPlaceAlone() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Ziel/Punkt.md", "# Punkt\n")
+        put("Brief.md", "# Brief\n")
+        start()
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        assertTrue(file("Garten/Brief.md").renameTo(file("Ziel/Brief.md")))
+        model.refreshTree()
+        settle("the list has seen it") { model.flatNotes().none { it.path == "Garten/Brief.md" } }
+        put("Garten/Brief.md", "# Andere\n")
+        tap("Rückgängig")
+        saysAfterwards("„Brief“ liegt nicht mehr in „Garten“.")
+        assertEquals("Garten/Brief.md, Ziel/Brief.md", everyFile("Brief"))
+        assertEquals("# Andere\n", file("Garten/Brief.md").readText())
+    }
+
+    @Test
+    fun oneOfSeveralThatCannotGoBackKeepsNoneOfTheOthersAndIsNamed() {
+        put("Garten/Obst.md", "# Obst\n")
+        for (name in listOf("Reihe A", "Reihe C")) put("$name.md", "# $name\n")
+        put("Fach/Reihe B.md", "# Reihe B\n")
+        start()
+        showTree()
+        model.moveEntries(listOf("Reihe A.md", "Fach/Reihe B.md", "Reihe C.md"), "Garten")
+        settle("the notice") { "3 Einträge verschoben." in texts() }
+        assertTrue(file("Fach").deleteRecursively())
+        tap("Rückgängig")
+        saysAfterwards("„Reihe B“ bleibt in „Garten“")
+        saysAfterwards("Die anderen sind wieder am alten Ort.")
+        assertEquals("Garten/Reihe B.md, Reihe A.md, Reihe C.md", everyFile("Reihe"))
+    }
+
+    @Test
+    fun whatIsTypedAroundAMoveTakenBackIsInTheNoteOnce() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n\nLiebe Anna\n")
+        start("Brief.md")
+        showTree()
+        model.updateMarkdown("# Brief\n\nLiebe Anna, vor\n")
+        moveWithTheMenu("Brief", "Garten")
+        settle("the open note follows") { model.open.value?.path == "Garten/Brief.md" }
+        model.updateMarkdown("# Brief\n\nLiebe Anna, vor kurz davor\n")
+        tap("Rückgängig")
+        model.updateMarkdown(model.markdown.value.trimEnd() + " danach\n")
+        settle("the note back") { model.open.value?.path == "Brief.md" && !file("Garten/Brief.md").exists() }
+        settle("the words saved") { "danach" in file("Brief.md").readText() }
+        rest()
+        assertEquals("# Brief\n\nLiebe Anna, vor kurz davor danach", file("Brief.md").readText().trimEnd())
+        assertEquals("Brief.md", everyFile("Brief"))
     }
 }

@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, writeFileSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { PassThrough } from 'node:stream'
+import { tempFolder } from './lib/temp-folder.cjs'
 
 // PDF toolbar zoom is the sheet camera: "Breite" fills the viewport width on
 // first open (no empty stage beside a 900px column), "Seite" shows one whole
@@ -136,14 +136,14 @@ assert.match(paperViewUi, /if \(!sidewaysHeld\(\)\) root\.scrollLeft = left - st
 assert.match(readFileSync(join(here, '../src/components/DrawingBoard.tsx'), 'utf8'), /if \(dx && !paperSidewaysPanHeld\(scroller\)\) scroller\.scrollLeft -= dx/u, 'nor one finger in pen mode')
 assert.match(pdfView, /const camera = usePaperView\(\)/u, 'the PDF view reads the sheet camera')
 assert.match(pdfView, /style=\{\{ width: cameraHosted \? '100%' : `\$\{Math\.round\(appliedScale \* 100\)\}%` \}\}/u, 'camera-hosted column keeps its layout width (ink is 0–1 of the paper)')
-assert.match(pdfView, /if \(cam && autoFit\) \{/u, 'first open fits the column')
+assert.match(pdfView, /if \(cam\) \{\s*\/\/ First open/u, 'first open fits the column')
 assert.match(pdfView, /applyCameraZoom\(measured\.width, 'fit-width', \{ pageTop: currentPageRef\.current \}\)/u, 'first open: fit width, start page at the top')
 assert.match(pdfView, /if \(\(cam \? cam\.recalled : remembered\) && !\(cam && remembered\?\.fit\)\) \{/u, 'a remembered camera is never re-fitted, unless it was a fit')
 assert.match(pdfView, /const derived = pdfZoomModeForZoom\(cameraZoom, fit\)/u, 'wheel/pinch/HUD zoom shows as the toolbar mode')
 assert.match(pdfView, /if \(mode === 'fit-width'\) applyCameraZoom\(fit\.width, 'fit-width', \{ hold: 'top' \}\)/u, 'fit modes follow a viewport resize')
 assert.match(pdfView, /\{loading && !pdf && <div className="pdf-note-status">/u, 'loading placeholder leaves the flow once the document exists')
 const app = readFileSync(join(here, '../src/App.tsx'), 'utf8')
-assert.match(app, /<PdfNoteView\s+path=\{splitTab\.path\}[^>]*?\sautoFit=\{false\}/u, 'split pane never drives the main camera')
+assert.match(app, /viewKey=\{`split:\$\{splitTab\.path\}`\}[^>]*?store=\{splitPaperViewStore\}/u, 'the second pane has its own camera, so its first open fits too')
 const paperView = readFileSync(join(here, '../src/components/PaperView.tsx'), 'utf8')
 assert.match(paperView, /zoomTo: \(zoom: number, originClient\?: \{ x: number; y: number \}\) => void/u, 'camera exposes absolute zoom')
 assert.match(paperView, /setRecalled\(remembered !== null\)/u, 'camera reports whether a memory came back')
@@ -208,7 +208,7 @@ assert.match(css, /\.unified-note-view\.is-pdf-note \.paper-sheet-plane \{\s*bac
     for (let index = 0; index < bytes; index += 1) out[index] = (index * 31 + (index >>> 12)) & 255
     return out
   }
-  const stub = join(mkdtempSync(join(tmpdir(), 'fanotes-pdfium-')), 'fanotes-pdfium')
+  const stub = join(tempFolder('fanotes-pdfium-'), 'fanotes-pdfium')
   writeFileSync(stub, '#!/bin/sh\nexit 0\n')
   chmodSync(stub, 0o755)
   process.env.FANOTES_PDFIUM_BIN = stub

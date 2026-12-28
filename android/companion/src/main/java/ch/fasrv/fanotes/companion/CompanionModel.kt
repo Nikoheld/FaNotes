@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.companion
 
+import androidx.compose.runtime.mutableStateMapOf
 import ch.fasrv.fanotes.schulnetz.CourseSummary
 import ch.fasrv.fanotes.schulnetz.PromotionRule
 import ch.fasrv.fanotes.schulnetz.promotionRule
@@ -166,6 +167,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         })
     }
     fun selectNav(id: String) {
+        if (askBeforeDroppingRoute { selectNav(id) }) return
         val safe = if (!notesAccount && startTabId(id) == "notes") "today" else id
         val placement = navPlacement(safe)
         history = emptyList()
@@ -190,6 +192,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
      * unchanged (notes folder up) or does nothing. Mirrors [back] and must stay in step with it.
      */
     fun backPreview(): CompanionRoute? {
+        // Back only asks there, so no page is drawn underneath.
+        if (route.page == Page.CommuteEdit && routeTyped()) return null
         if (history.isNotEmpty()) return history.last()
         if (route.page == Page.Course) return route.copy(page = Page.Grades)
         if (route.destination == Destination.Notes && noteFolder.isNotBlank()) return null
@@ -202,6 +206,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
     fun back() {
         graph.trail.action("back")
+        // A running route save is waited out: its end goes back by itself.
+        if (route.page == Page.CommuteEdit && (commuteSaving && routeTyped() || askBeforeDroppingRoute(::back))) return
         navMove = NavMove.Back
         if (history.isNotEmpty()) {
             route = history.last()
@@ -483,7 +489,16 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var commuteTrip by mutableStateOf(CommuteTripRef("", "", ""))
     var commuteDraft by mutableStateOf<Route?>(null)
     var commuteDraftNew by mutableStateOf(true)
+    /** The route as the editor opened it: what differs from this was typed. */
+    private var commuteDraftOpened: ch.fasrv.fanotes.commute.Route? = null
+    /** Not null while it is asked whether the typed route may be dropped: what Discard then does. */
+    var commuteLeave by mutableStateOf<(() -> Unit)?>(null)
+        private set
     var commuteSaving by mutableStateOf(false)
+    /** Counts the route editors opened: a save or delete that ends belongs to the one it was started in. */
+    private var commuteEditor = 0
+    /** The saves of the task and event forms, see [FormSave]. */
+    internal val formSaves = mutableStateMapOf<String, FormSave>()
     /** Set by "Neu wählen" on a missing pinned connection: the editor opens its connection picker right away. */
     var commuteOpenPicker by mutableStateOf(false)
     /** The editor shown over the first-run onboarding (its step "Pendelstrecke hinzufügen"). */
@@ -534,7 +549,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             var of = graph.engine.state.value.account?.accountId
             graph.engine.state.collect { state ->
                 val now = state.account?.accountId
-                if (of != null && now != of) { commuteDraft = null; commuteDetailId = "" }
+                if (of != null && now != of) { commuteDraft = null; commuteLeave = null; commuteDetailId = "" }
                 of = now
             }
         }
@@ -999,6 +1014,38 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         route = route.copy(page = Page.CommuteDetail)
     }
 
+    private fun routeTyped() = commuteDraft != null && commuteDraft != commuteDraftOpened
+
+    /**
+     * Going elsewhere would throw a typed route away: asks first, and [leave] runs on Discard. While the route is being
+     * saved the question waits, and [leave] runs when that went through (see [closeRouteEditor]).
+     */
+    private fun askBeforeDroppingRoute(leave: () -> Unit): Boolean {
+        if (!routeTyped() || (!onboardingCommute && route.page != Page.CommuteEdit && history.none { it.page == Page.CommuteEdit })) return false
+        commuteLeave = leave
+        return true
+    }
+
+    fun keepRoute() { commuteLeave = null }
+
+    fun discardRoute() {
+        val leave = commuteLeave ?: return
+        commuteLeave = null
+        commuteDraftOpened = commuteDraft
+        // The editor of the first-run screens is a dialog over everything: it goes first.
+        if (onboardingCommute) { onboardingCommute = false; commuteDraft = null }
+        leave()
+        // A notice that only switches the school leads nowhere else: the discarded editor still closes.
+        if (route.page == Page.CommuteEdit) back()
+    }
+
+    /** Back or the X of the route editor in the first-run screens. */
+    fun closeOnboardingRoute() {
+        if (routeTyped()) { if (!commuteSaving) commuteLeave = ::closeOnboardingRoute; return }
+        onboardingCommute = false
+        commuteDraft = null
+    }
+
     /** The school and account the open route draft was made for. */
     private var commuteDraftOwner = graph.commuteOwner()
 
@@ -1010,6 +1057,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         commuteDraftOwner = graph.commuteOwner()
         // A new route shows both ways from now: typing the two stops is all it needs.
         commuteDraft = existing ?: newCommuteRoute()
+        commuteDraftOpened = commuteDraft
+        commuteLeave = null
+        commuteEditor++
         if (!onboardingCommute) navigate(Page.CommuteEdit)
     }
 
@@ -1017,23 +1067,32 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         val draft = commuteDraft ?: return
         if (commuteSaving) return
         val change = { routes: List<Route> -> if (routes.any { it.id == draft.id }) routes.map { if (it.id == draft.id) draft else it } else routes + draft }
-        saveCommuteRoutes(change, owner = commuteDraftOwner, onDone = {
-            val onboarding = onboardingCommute
-            onboardingCommute = false
-            commuteDraft = null
-            commuteDetailId = draft.id
-            if (!onboarding) back()
-        })
+        val editor = commuteEditor
+        commuteLeave = null
+        saveCommuteRoutes(change, owner = commuteDraftOwner, onDone = { closeRouteEditor(editor) { commuteDetailId = draft.id } })
     }
 
     fun deleteCommuteRoute(id: String) {
         // Deleted from the open editor: it belongs to the school the editor was opened for.
+        val editor = commuteEditor
+        commuteLeave = null
         saveCommuteRoutes({ routes -> routes.filterNot { it.id == id } }, owner = commuteDraftOwner, onDone = {
-            commuteDraft = null
-            onboardingCommute = false
-            back()
+            closeRouteEditor(editor)
             if (route.page == Page.CommuteDetail && commuteDetailId == id) { commuteDetailId = ""; back() }
         })
+    }
+
+    /**
+     * A save or delete went through: closes the editor it was started in, if that one is still open, and never goes a
+     * page more. Where one wanted to go meanwhile (a tapped notification) is followed now.
+     */
+    private fun closeRouteEditor(editor: Int, beforeBack: () -> Unit = {}) {
+        if (editor != commuteEditor || commuteDraft == null) return
+        val leave = commuteLeave
+        commuteLeave = null
+        commuteDraft = null
+        if (onboardingCommute) onboardingCommute = false else if (route.page == Page.CommuteEdit) { beforeBack(); back() }
+        leave?.invoke()
     }
 
     fun moveCommuteRoute(id: String, delta: Int) {
@@ -1050,7 +1109,11 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         viewModelScope.launch {
             val result = graph.commute.edit(change, threshold) { graph.stillCommuteOwner(owner) }
             commuteSaving = false
-            if (result.isSuccess) onDone()
+            if (result.isSuccess) {
+                // Nobody waits for the boards of a stored route: they load on their own.
+                graph.scope.launch { graph.commute.refresh(force = true) }
+                onDone()
+            }
             else message = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.commute_save_failed)
         }
     }
@@ -1696,11 +1759,11 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         tasks = tasks.map { if (it.id == task.id) it.copy(done = !it.done) else it }
         perform { graph.setHomeworkDone(task.id, !task.done) }
     }
-    fun saveTask(task: HomeworkTask, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }, opened: HomeworkTask? = null, onGone: (String) -> Unit = onError) {
+    fun saveTask(task: HomeworkTask, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }, opened: HomeworkTask? = null, onGone: (String) -> Unit = onError, addAgain: Boolean = false) {
         viewModelScope.launch {
             try {
                 writes.lock()
-                try { withContext(Dispatchers.IO) { graph.saveHomeworkTask(task, opened) } } finally { writes.unlock() }
+                try { withContext(Dispatchers.IO) { graph.saveHomeworkTask(task, opened, addAgain) } } finally { writes.unlock() }
                 reload(); onSaved(); message = t(R.string.task_saved)
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -1708,11 +1771,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
     fun deleteTask(task: HomeworkTask) = perform(t(R.string.task_deleted)) { graph.deleteHomeworkTask(task.id) }
-    fun saveEvent(event: ch.fasrv.fanotes.desk.CalendarEvent, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }, opened: ch.fasrv.fanotes.desk.CalendarEvent? = null, onGone: (String) -> Unit = onError) {
+    fun saveEvent(event: ch.fasrv.fanotes.desk.CalendarEvent, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }, opened: ch.fasrv.fanotes.desk.CalendarEvent? = null, onGone: (String) -> Unit = onError,
+                  ownId: String = java.util.UUID.randomUUID().toString(), addAgain: Boolean = false) {
         viewModelScope.launch {
             try {
                 writes.lock()
-                try { withContext(Dispatchers.IO) { graph.saveCalendarEvent(event, opened) } } finally { writes.unlock() }
+                try { withContext(Dispatchers.IO) { graph.saveCalendarEvent(event, opened, ownId, addAgain) } } finally { writes.unlock() }
                 reload(); onSaved(); message = t(R.string.event_saved)
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -1761,16 +1825,29 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     private fun editBook(view: SchoolView, change: (GradeBook) -> GradeBook) =
         editLists(view, { gradeBook = change(gradeBook) }) { graph.editGradeBook(it, change) }
 
-    fun saveOwnGrade(grade: OwnGrade, view: SchoolView = listView) {
-        val clean = GradeBook(own = listOf(grade)).normalized().own.singleOrNull() ?: return
-        editBook(view) { book -> book.copy(own = book.own.filterNot { it.id == clean.id } + clean) }
+    /** The school a mark's form was opened for; found again by its ids once the screen was rebuilt. Null until the schools shown together are read. */
+    internal fun viewOf(form: GradeForm): SchoolView? = form.school
+        ?: listView.takeIf { it.together == form.together && it.schools == form.schools }
+        ?: if (form.together) null else SchoolView(false, form.schools, null)
+
+    /** For a mark's dialog, which has to know: written at once, false when nothing was stored. */
+    private fun storeMark(view: SchoolView, change: (GradeBook) -> GradeBook): Boolean {
+        val stored = runCatching { graph.editGradeBook(graph.refreshed(view), change) }.getOrDefault(false)
+        if (stored && view.sameSchools(listView)) gradeBook = change(gradeBook)
+        reload()
+        return stored
+    }
+
+    fun saveOwnGrade(grade: OwnGrade, view: SchoolView = listView): Boolean {
+        val clean = GradeBook(own = listOf(grade)).normalized().own.singleOrNull() ?: return false
+        return storeMark(view) { book -> book.copy(own = book.own.filterNot { it.id == clean.id } + clean) }
     }
 
     fun deleteOwnGrade(id: String) = editBook(listView) { book -> book.copy(own = book.own.filterNot { it.id == id }) }
 
-    fun saveCollectiveGrade(grade: CollectiveGrade, view: SchoolView = listView) {
-        val clean = GradeBook(collective = listOf(grade)).normalized().collective.singleOrNull() ?: return
-        editBook(view) { book -> book.copy(collective = book.collective.filterNot { it.id == clean.id } + clean) }
+    fun saveCollectiveGrade(grade: CollectiveGrade, view: SchoolView = listView): Boolean {
+        val clean = GradeBook(collective = listOf(grade)).normalized().collective.singleOrNull() ?: return false
+        return storeMark(view) { book -> book.copy(collective = book.collective.filterNot { it.id == clean.id } + clean) }
     }
 
     fun deleteCollectiveGrade(id: String) = editBook(listView) { book -> book.copy(collective = book.collective.filterNot { it.id == id }) }
@@ -1901,15 +1978,20 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
 
     fun openNotify(intent: Intent?) {
         if (intent == null) return
-        // A notice opens the connection it belongs to; shown together, it is already on the screen.
         val origin = intent.getStringExtra(CompanionAlerts.EXTRA_CONNECTION)?.takeIf { it.isNotBlank() && connections.byId(it) != null }
-        if (origin != null && !showsAll) showConnection(origin)
         val payload = intent.getStringExtra(CompanionAlerts.EXTRA_PAYLOAD).orEmpty()
         val fromPayload = payload.takeIf { it.isNotBlank() }?.let { ch.fasrv.fanotes.schulnetz.changeFromPayload(it) }
         val category = intent.getStringExtra(CompanionAlerts.EXTRA_CATEGORY).orEmpty()
         val targetId = intent.getStringExtra(CompanionAlerts.EXTRA_TARGET_ID).orEmpty()
         val extrasIds = intent.getStringArrayListExtra(CompanionAlerts.EXTRA_TARGET_IDS).orEmpty()
-        if (fromPayload == null && category.isBlank() && targetId.isBlank() && extrasIds.isEmpty()) return
+        val nowhere = fromPayload == null && category.isBlank() && targetId.isBlank() && extrasIds.isEmpty()
+        // A notice opens the connection it belongs to; shown together, it is already on the screen.
+        val other = origin?.takeIf { !showsAll && it != connections.active?.id }
+        if (nowhere && other == null) return
+        // Asked before the school is switched: under another one the typed route could not be saved any more.
+        if (askBeforeDroppingRoute { openNotify(intent) }) return
+        other?.let(::showConnection)
+        if (nowhere) return
         val change = fromPayload ?: ch.fasrv.fanotes.schulnetz.SchulnetzChange(
             id = targetId.ifBlank { "notify" },
             category = category.ifBlank { "event" },
@@ -1936,6 +2018,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
     private fun applyNotificationRoute(link: ch.fasrv.fanotes.schulnetz.NotifyLink) {
+        if (askBeforeDroppingRoute { applyNotificationRoute(link) }) return
         val probeRef = link.ids.firstOrNull { it.startsWith("probe") }.orEmpty()
         if (probeRef.isNotEmpty()) DiagnosticTrace.record("push", "tap", 0, "ok", probeRef)
         val route = ch.fasrv.fanotes.schulnetz.routeNotify(link, snapshot)

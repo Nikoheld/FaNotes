@@ -7,10 +7,10 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
-const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
 const { spawn, spawnSync } = require('node:child_process')
+const { tempFolder } = require('../scripts/lib/temp-folder.cjs')
 
 const core = require('./os-search-core.cjs')
 const store = require('./os-search-store.cjs')
@@ -22,14 +22,7 @@ const dbus = require('./dbus-lite.cjs')
 const service = require('./os-search-service.cjs')
 
 const VAULT = 'a1'.repeat(16)
-// Every folder goes when the tests end, also when one of them failed.
-const folders = []
-process.on('exit', () => { for (const folder of folders) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }) })
-const tmp = () => {
-  const folder = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-ossearch-'))
-  folders.push(folder)
-  return folder
-}
+const tmp = () => tempFolder('fanotes-ossearch-')
 const doc = (notePath, title, ...texts) => ({ path: notePath, title, units: texts.map((text, index) => ({ kind: index ? 'ink' : 'note', source: index ? 'transcript' : 'text', text })) })
 
 // ── deep links ──────────────────────────────────────────────────────────────

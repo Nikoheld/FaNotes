@@ -1,3 +1,4 @@
+../../scripts/release/checks.test.mjs
 check-ai-provider-button.mjs
 check-all-direction-canvas.mjs
 check-android-recognition-host.mjs
@@ -160,6 +161,7 @@ check-subject-book-page.mjs
 check-subject-book-view.mjs
 check-swiss-orthography.mjs
 check-tests-clean-up.mjs
+check-temp-folder.mjs
 check-text-flicker.mjs
 check-text-stay-put.mjs
 check-text-to-handwriting.mjs

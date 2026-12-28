@@ -340,7 +340,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (text.isNullOrBlank()) return@collectLatest
                 messageSetAt = android.os.SystemClock.elapsedRealtime()
                 kotlinx.coroutines.delay(
-                    ch.fasrv.fanotes.desk.toastLifetimeMs(text, hasAction = text == ch.fasrv.fanotes.vault.TRASH_NOTICE),
+                    ch.fasrv.fanotes.desk.toastLifetimeMs(text, hasAction = text == ch.fasrv.fanotes.vault.TRASH_NOTICE || listUndo.value?.notice == text),
                 )
                 if (message.value == text) message.value = null
             }
@@ -604,9 +604,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun loadTree() {
+        val turn = relocations.size
+        val watched = movedEntries.takeIf { listUndo.value != null }.orEmpty().map { it to it.now(relocations) }
+        var gone = emptyList<MovedEntry>()
         val loaded = try {
             withContext(vaultIo) {
                 val nodes = graph.store.tree()
+                gone = watched.filter { (_, path) -> graph.noteGate.placeOf(graph.vault, path) == null }.map { it.first }
                 nodes to readVaultMeta<Map<String, String>>(FOLDER_COLORS_PATH, emptyMap(), ::parseFolderColors)
             }
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -618,6 +622,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         vaultUnreachableNotice = null
+        // Renamed by the app while the list was read: that says nothing.
+        if (relocations.size == turn) gone.forEach { it.lost = true }
         tree.value = loaded.first
         folderColors.value = loaded.second
         lastOwnTreeLoadMs = System.currentTimeMillis()
@@ -749,6 +755,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var openGeneration = 0
+
+    /** The note the user chose last while it is read, with its [openGeneration]. A reload of the shown note is none. */
+    private var chosenNote: Pair<Int, String>? = null
+    /** New notes that are being made and open next. */
+    private var notesInTheMaking = 0
+    /** How often the user asked for a note. */
+    internal var notesAsked = 0
+        private set
+
+    /** Whether the main view still shows the note before the one the user asked for: what is typed now is not for it. */
+    internal fun anotherNoteOpens(): Boolean =
+        notesInTheMaking > 0 || chosenNote?.let { (generation, path) -> generation == openGeneration && path != shownPath() } == true
+
     /** From the change of the folder until its remembered tabs are read (see [switchVaultTo]). */
     private var adoptingFolder = false
 
@@ -870,6 +889,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val generation = ++openGeneration
+        chosenNote = if (replacesChangedFile || restoring) null else generation to path
+        if (chosenNote != null) notesAsked += 1
         val home = graph.vaultId
         val askedAt = android.os.SystemClock.elapsedRealtime()
         // From before the read until the editor shows the note: the conversion does not take its files in between.
@@ -893,7 +914,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (saves) if (open.value?.path == path) saveNow() else saveToLeave()
                 val leaving = open.value?.path
                 val revision = editRevision
-                val read = withContext(Dispatchers.IO) { hold.take(); readForPane(path, shown = leaving == path) }
+                val read = withContext(noteIo) { hold.take(); readForPane(path, shown = leaving == path) }
                 val note = if (read.missing == null) sheetsStay(read.note) else read.note
                 if (generation != openGeneration) return@launch
                 if (ch.fasrv.fanotes.vault.isFanotePath(note.path) && !ch.fasrv.fanotes.vault.isFanotePath(path)) {
@@ -977,6 +998,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
             } finally {
                 hold.release()
+                if (chosenNote?.first == generation) chosenNote = null
                 stayWithKept()
             }
         }
@@ -2525,15 +2547,21 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun currentFolder(): String = parentFolderOf(open.value?.path.orEmpty())
 
+    /** [make] makes a note and opens it. */
+    private fun makeNote(make: suspend () -> Unit) {
+        notesInTheMaking += 1
+        viewModelScope.launch { try { make() } finally { notesInTheMaking -= 1 } }
+    }
+
     fun createNote(title: String, parent: String = "", onCreated: () -> Unit = {}) {
-        viewModelScope.launch {
+        makeNote {
             val path = try {
                 val paper = ch.fasrv.fanotes.desk.penSettings(deskSettings.value).paper
                 withContext(Dispatchers.IO) { graph.store.createMarkdown(parent.trim('/'), title, paper = paper) }
             } catch (error: Exception) {
                 message.value = if (error is IllegalStateException) "Eine Notiz mit diesem Namen gibt es schon."
                 else ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht erstellt werden.")
-                return@launch
+                return@makeNote
             }
             onCreated()
             refreshTree()
@@ -2542,14 +2570,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun createNoteIn(parent: String) {
-        viewModelScope.launch {
+        makeNote {
             val folder = parent.trim('/')
             val path = try {
                 val paper = ch.fasrv.fanotes.desk.penSettings(deskSettings.value).paper
                 withContext(Dispatchers.IO) { graph.store.createUniqueMarkdown(folder, paper = paper) }
             } catch (error: Exception) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht erstellt werden.")
-                return@launch
+                return@makeNote
             }
             openCreatedFolder(folder)
             refreshTree()
@@ -2761,21 +2789,89 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun moveEntry(path: String, destFolder: String) {
-        viewModelScope.launch { moveEntryNow(path, destFolder) }
+        viewModelScope.launch { moveEntryNow(path, destFolder)?.let { showMoved(listOf(it), destFolder) } }
     }
 
-    private suspend fun moveEntryNow(asked: String, destFolder: String): Boolean {
+    /** The entries of the last move, as long as its way back is offered. */
+    private var movedEntries: List<MovedEntry> = emptyList()
+
+    /** Says where the entries went and offers the way back. */
+    private fun showMoved(moved: List<MovedEntry>, destFolder: String) {
+        val done = moved.filter { it.from != it.to }
+        val first = done.firstOrNull() ?: return
+        val ui = { text: String -> ch.fasrv.fanotes.desk.ChromeText.ui(text) }
+        val name = shownEntryName(first.to)
+        val notice = when {
+            done.size > 1 -> ch.fasrv.fanotes.desk.chromeFormat("{1} Einträge verschoben.", "${done.size}", translate = ui)
+            destFolder.isEmpty() -> ch.fasrv.fanotes.desk.chromeFormat("„{1}“ in die oberste Ebene verschoben.", name, translate = ui)
+            else -> ch.fasrv.fanotes.desk.chromeFormat("„{1}“ nach „{2}“ verschoben.", name, destFolder.substringAfterLast('/'), translate = ui)
+        }
+        // One that got another name, because its own was taken there, would not come back under its old one.
+        if (done.any { it.from.substringAfterLast('/') != it.to.substringAfterLast('/') }) {
+            message.value = notice
+            return
+        }
+        movedEntries = done
+        offerUndo(notice) { viewModelScope.launch { takeMoveBack(done) } }
+    }
+
+    /** The way back, the last one first. One that cannot go stays where it is and is named; it keeps none of the others. */
+    private suspend fun takeMoveBack(items: List<MovedEntry>) {
+        val vault = graph.vaultId
+        val left = mutableListOf<NotBack>()
+        val renamed = mutableListOf<Pair<String, String>>()
+        var back = 0
+        // The list as it is on the disk now: the old folder can have gone meanwhile. Every move reads it again.
+        loadTree()
+        for (item in items.asReversed()) {
+            if (graph.vaultId != vault) return
+            val now = item.now(relocations)
+            val name = shownEntryName(now)
+            val at = parentOf(now)
+            val folder = item.folder(relocations)
+            if (item.lost || withContext(Dispatchers.IO) { graph.noteGate.placeOf(graph.vault, now) } == null) {
+                left += NotBack(name, at, NotBackReason.GONE)
+                continue
+            }
+            if (folder == at) {
+                back += 1
+                continue
+            }
+            if (folder.isNotEmpty() && !inTree(folder)) {
+                left += NotBack(name, at, NotBackReason.FOLDER, folder)
+                continue
+            }
+            message.value = null
+            val moved = moveEntryNow(now, folder)
+            if (moved == null) {
+                left += NotBack(name, at, NotBackReason.FAILED, reason = message.value)
+                continue
+            }
+            back += 1
+            if (shownEntryName(moved.from) != shownEntryName(moved.to)) renamed += name to shownEntryName(moved.to)
+        }
+        message.value = moveBackNotice(left, renamed, back)
+    }
+
+    private fun inTree(path: String): Boolean {
+        fun within(nodes: List<VaultNode>): Boolean = nodes.any { it.path == path || within(it.children) }
+        return within(tree.value)
+    }
+
+    /** The places before and after, or null when it did not move (a message says why). */
+    private suspend fun moveEntryNow(asked: String, destFolder: String): MovedEntry? {
         val (path, next) = try {
             relocating(asked) { graph.store.moveEntry(it, destFolder) }
         } catch (error: Exception) {
             entryNotChanged(error, "Verschieben ist fehlgeschlagen.")
-            return false
+            return null
         }
+        val moved = MovedEntry(path, next, relocations.size)
         if (next != path) {
             moveReferences(path, next)
         }
         loadTree()
-        return true
+        return moved
     }
 
     /** Moves every picked entry (notes inside a picked folder travel with it) one after the other. */
@@ -2784,9 +2880,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             .filter { ch.fasrv.fanotes.desk.bulkMoveNeeded(it, destFolder) && !isSelfOrInside(destFolder, it) }
         if (roots.isEmpty()) return
         viewModelScope.launch {
-            var moved = 0
-            for (path in roots) if (moveEntryNow(path, destFolder)) moved += 1 else break
-            if (moved > 0) {
+            val moved = mutableListOf<MovedEntry>()
+            for (path in roots) moved += moveEntryNow(path, destFolder) ?: break
+            if (moved.isNotEmpty()) {
                 if (destFolder.isNotEmpty()) {
                     val opened = toggleExpandedFolder(expandedFolders.value, destFolder, forceOpen = true)
                     if (opened != expandedFolders.value) {
@@ -2795,7 +2891,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 // One that did not move has said why.
-                if (moved == roots.size) message.value = ch.fasrv.fanotes.desk.bulkMoveNotice(moved)
+                if (moved.size == roots.size) showMoved(moved, destFolder)
             }
         }
     }
@@ -5182,6 +5278,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val closedTabs = MutableStateFlow<List<String>>(emptyList())
     val searchQuery = MutableStateFlow("")
     val searchHits = MutableStateFlow<List<SearchHit>>(emptyList())
+
+    /** The words [searchHits] belongs to: right after typing they are still those of the words before. */
+    val searchHitsFor = MutableStateFlow("")
     val homework = MutableStateFlow(HomeworkDocument(emptyList()))
     private val typedTasks = HashMap<String, TypedTask>()
 
@@ -5430,6 +5529,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val splitSession = InkSession(newInkDocument("Spalte", "dots", isoNow()))
     /** Counts the changes of [splitSession] from outside its pane (a note put in, undo, a section folded): the pane draws its ink again. */
     val splitCanvasToken = MutableStateFlow(0)
+
+    /**
+     * Another number for another note in the second pane. Renamed, moved or read again it is the same note: its text field, the steps
+     * to take back and the place on its page stay.
+     */
+    internal var splitTurn by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
 
     private fun replaceSplitInk(document: ch.fasrv.fanotes.ink.InkDocument) {
         splitSession.replace(document)
@@ -6547,7 +6653,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val active = pruned.active ?: pruned.tabs.first()
         // Seed the history with the other tabs so "Zurück" is usable right after a restart.
         noteTrail.value = ch.fasrv.fanotes.desk.restoredNoteTrail(openTabs.value, active)
-        if (pruned.split != null) splitPath.value = pruned.split
+        if (pruned.split != null) {
+            splitTurn += 1
+            splitPath.value = pruned.split
+        }
         openPath(active, force = true, restoring = true)
         pruned.split?.let { loadSplit(it) }
         return true
@@ -6683,6 +6792,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         searchJob?.cancel()
         if (query.isBlank()) {
             searchHits.value = emptyList()
+            searchHitsFor.value = query
             return
         }
         searchJob = viewModelScope.launch {
@@ -6691,6 +6801,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val job = kotlinx.coroutines.currentCoroutineContext()[Job]
                 graph.docIndex.search(query) { job?.isActive == false }
             }
+            searchHitsFor.value = query
         }
     }
 
@@ -7330,6 +7441,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitTextFieldBase = noteTextFieldBase?.takeIf { it.first == mainNote.path }
         splitMarkdown.value = mainMarkdown
         splitFolded.value = foldsForSections(mainMarkdown, mainDocument)
+        splitTurn += 1
         splitPath.value = mainNote.path
         refreshSplitBackdrop(mainNote)
         open.value = noteOpened(savedSplit)
@@ -7520,6 +7632,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val shown = if (ch.fasrv.fanotes.vault.isFanotePath(note.path)) note.path else path
             rememberTab(shown)
             rememberTags(shown, note.markdown)
+            if (!reload && shown != splitPath.value) splitTurn += 1
             splitPath.value = shown
             publishOpenNotes()
             splitUnsaved.value = false
@@ -9156,6 +9269,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         /** Where the tree is read. Tests swap in an immediate dispatcher, so a read finishes before the caller continues. */
         @androidx.annotation.VisibleForTesting
         internal var vaultIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+
+        /** Where a note is read for the page: not where the tree is read, a note opens while the tree is still under way. */
+        @androidx.annotation.VisibleForTesting
+        internal var noteIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
     }
 }
 
