@@ -11,7 +11,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import ch.fasrv.fanotes.desk.HomeworkTask
 import ch.fasrv.fanotes.schulnetz.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -26,7 +25,7 @@ fun CompanionSearchScreen(model: CompanionModel) {
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<AgendaEntry?>(null) }
-    var task by remember { mutableStateOf<HomeworkTask?>(null) }
+    val forms = LocalEntryForms.current
     LaunchedEffect(model.notesAccount) { if (!model.notesAccount && scope == "notes") scope = "all" }
     LaunchedEffect(query, model.tree, model.notesAccount) {
         if (!model.notesAccount || query.trim().length < 2) { notes = emptyList(); docs = emptyList(); loading = false; return@LaunchedEffect }
@@ -46,7 +45,7 @@ fun CompanionSearchScreen(model: CompanionModel) {
     val messages = remember(needle, model.snapshot.messages) { if (needle.length < 2) emptyList() else model.snapshot.messages.filter { "${it.title} ${it.body}".contains(needle, true) } }
     val messageKeys = remember(messages) { messages.uniqueKeys { "search-message:${messageTargetId(it)}" } }
     val courses = remember(needle, model.snapshot.grades, model.gradeBook, model.desk.courseAliases, model.unrevealedIds, model.settings.guessGrades) { if (needle.length < 2) emptyList() else activeCourses(courseSummaries(model.snapshot.grades, hiddenTargetIds = model.hiddenGradeIds(), book = model.gradeBook)).filter { courseAlias(it.label, model.desk.courseAliases).contains(needle, true) } }
-    val local = remember(needle, model.calendar.events) { if (needle.length < 2) emptyList() else model.calendar.events.filter { "${it.title} ${it.location} ${it.notes}".contains(needle, true) } }
+    val local = remember(needle, model.calendar.events, model.tasks) { if (needle.length < 2) emptyList() else model.calendar.events.filter { !it.standsForTaskIn(model.tasks) && "${it.title} ${it.location} ${it.notes}".contains(needle, true) } }
     val recentNotes = remember(model.tree) { flattenNotes(model.tree).sortedByDescending { it.modifiedAt }.take(3) }
     val focus = remember { FocusRequester() }
     PageLoadEffect { if (query.isEmpty()) runCatching { focus.requestFocus() } }
@@ -79,7 +78,7 @@ fun CompanionSearchScreen(model: CompanionModel) {
                 }
                 if (scope in listOf("all", "tasks") && tasks.isNotEmpty()) {
                     item(key = "tasks-head") { SectionLabel(t(R.string.tasks), count = tasks.size) }
-                    itemsIndexed(tasks, key = { _, it -> "search-task:${it.id}" }) { index, item -> GroupItem(index, tasks.size) { TaskRow(item, schoolToday(), { model.toggleTask(item) }, colors = model.colors) { task = item } } }
+                    itemsIndexed(tasks, key = { _, it -> "search-task:${it.id}" }) { index, item -> GroupItem(index, tasks.size) { TaskRow(item, schoolToday(), { model.toggleTask(item) }, colors = model.colors) { forms.task(item) } } }
                 }
                 if (scope == "all" && local.isNotEmpty()) {
                     item(key = "calendar-head") { SectionLabel(t(R.string.calendar), count = local.size) }
@@ -110,5 +109,4 @@ fun CompanionSearchScreen(model: CompanionModel) {
         }
     }
     selected?.let { AgendaDetails(model, it) { selected = null } }
-    task?.let { TaskForm(model, it) { task = null } }
 }
