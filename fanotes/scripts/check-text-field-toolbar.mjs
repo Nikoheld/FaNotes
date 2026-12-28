@@ -15,10 +15,10 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 // A menu that just closed stays for a short fade as an inert copy (lib/motion.ts): only the open one counts.
 const OPEN_MENU = '.ftb-popover:not(.motion-ghost)'
@@ -46,7 +46,7 @@ if (missing) {
   process.exit(77)
 }
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tf-toolbar-'))
+const temporary = tempFolder('fanotes-tf-toolbar-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -302,7 +302,7 @@ try {
 try { await browser?.close() } catch {}
 try { process.kill(-child.pid, 'SIGTERM') } catch {}
 await sleep(500)
-fs.rmSync(temporary, { recursive: true, force: true })
+removeFolder(temporary)
 if (failure) {
   console.error(failure instanceof Error ? failure.stack ?? failure.message : failure)
   process.exit(1)

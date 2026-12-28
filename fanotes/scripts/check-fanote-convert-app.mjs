@@ -8,6 +8,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const { connect, createProfile, createReporter, describeApp, launch, makePdf, quit, stop, until } = await import('./lib/desktop-flow.mjs')
 
@@ -103,7 +104,7 @@ try {
   const office = await page.evaluate((bytes) => window.fanotes.importOfficeDocument('Neu/Bild.png', { pdf: new Uint8Array(bytes) }), [...makePdf(['[0 0 200 200]'], 'Bild')])
   ok('a picture converted to a PDF note is a .fanote', office?.created === true && fs.existsSync(path.join(profile.vault, 'Neu', 'Bild.fanote')) && !fs.existsSync(path.join(profile.vault, 'Neu', 'Bild.pdf')), JSON.stringify(office))
   await new Promise((resolve) => { setTimeout(resolve, 3000) })
-  ok('no legacy note file is left anywhere after the imports', (() => { const out = []; const walk = (dir) => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { if (entry.name.startsWith('.')) continue; const full = path.join(dir, entry.name); if (entry.isDirectory()) { if (!/\.story$/u.test(entry.name)) walk(full) } else if (/\.(md|famd|pdf)$/iu.test(entry.name) && dir.endsWith(`${path.sep}Neu`)) out.push(full) } }; walk(path.join(profile.vault, 'Neu')); return out.length === 0 })())
+  ok('no legacy note file is left anywhere after the imports', !vaultFiles(path.join(profile.vault, 'Neu')).some((name) => !name.includes('/') && /\.(md|famd|pdf)$/iu.test(name)))
 
   // An edit after the conversion is packed into the archive...
   await page.evaluate(() => window.fanotes.writeFile('Mathe/Vektoren.md', '# Vektoren\n\nSkalarprodukt und Kreuzprodukt\n'))

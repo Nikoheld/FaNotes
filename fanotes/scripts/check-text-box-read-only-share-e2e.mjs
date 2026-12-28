@@ -7,13 +7,15 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
 import { registerAccount, shareToRead } from './lib/user-share-steps.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const { ok, failed } = createReporter()
 const shots = process.env.FANOTES_SHOT_DIR || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'box-share-e2e-'))
+const base = tempFolder('box-share-e2e-')
 const site = await startSite(base)
 const owner = createProfile('bs-owner-', { experimentalFanoteFormat: false })
 const friend = createProfile('bs-friend-', { experimentalFanoteFormat: false })
@@ -36,19 +38,10 @@ const start = async (profile, name) => {
   pages.push(page)
   return page
 }
-const friendFiles = () => {
-  const out = []
-  const walk = (directory) => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else out.push(full) } }
-  walk(friend.vault)
-  return out.filter((file) => /Tafel\.famd$/u.test(file))
-}
+const friendFiles = () => vaultFiles(friend.vault).filter((name) => /Tafel\.famd$/u.test(name)).map((name) => path.join(friend.vault, name))
 /** The text boxes of every note on the friend's device, copies included. */
-const friendTexts = () => {
-  const out = []
-  const walk = (directory) => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else if (entry.name.endsWith('.famd')) out.push(...(parseFamd(fs.readFileSync(full, 'utf8')).payload?.textFields ?? []).map((item) => item.text)) } }
-  walk(friend.vault)
-  return out
-}
+const friendTexts = () => vaultFiles(friend.vault).filter((name) => name.endsWith('.famd'))
+  .flatMap((name) => (parseFamd(fs.readFileSync(path.join(friend.vault, name), 'utf8')).payload?.textFields ?? []).map((item) => item.text))
 const storedBoxes = () => friendFiles().flatMap((file) => parseFamd(fs.readFileSync(file, 'utf8')).payload?.textFields ?? [])
 
 try {
@@ -158,6 +151,6 @@ try {
   await site.stop().catch(() => undefined)
   owner.dispose()
   friend.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 process.exit(failed() ? 1 : 0)

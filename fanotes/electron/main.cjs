@@ -189,6 +189,7 @@ const {
   stemGroupTaken,
 } = require('./note-companions.cjs')
 const goneFiles = require('./gone-files.cjs')
+const { createFamdOwners } = require('./famd-owner.cjs')
 const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -622,6 +623,7 @@ const IPC = Object.freeze({
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
   filesGoneWith: 'fanotes:files-gone-with',
+  famdOwner: 'fanotes:famd-owner',
   entryMissing: 'fanotes:entry-missing',
   restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
@@ -2893,6 +2895,34 @@ const foreignInk = createForeignInk({
   readText: async (target) => (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).toString('utf8'),
   looseMayWait: () => fanoteFormatEnabled(),
   decide: (root, famd) => fanoteImporter ? fanoteImporter.foreignCompanion(root, famd) : false,
+})
+const looseFile = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then((found) => found.target)
+/** Whose `X.famd` is when a PDF and a text note have one name (famd-owner.cjs). Asks the disk, never a working copy. Only shares ask. */
+const famdOwners = createFamdOwners({
+  namesIn: async (dir) => {
+    const root = await assertCurrentVaultRoot()
+    const places = folderLocations.exactPaths(folderLocationMap(root), dir) || [(await resolveVaultPathPhysical(dir, { allowRoot: true, expected: 'directory' })).target]
+    return (await Promise.all(places.map((place) => fsp.readdir(place, { withFileTypes: true })))).flat().filter((entry) => entry.isFile()).map((entry) => entry.name)
+  },
+  statOf: async (relative) => {
+    try {
+      const info = await fsp.lstat(await looseFile(relative))
+      return { mtimeMs: info.mtimeMs, size: info.size, ino: info.ino }
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null
+      throw error
+    }
+  },
+  readText: async (relative) => (await readRegularFileNoFollow(await looseFile(relative), MAX_FAMD_BYTES)).toString('utf8'),
+  readBytes: async (relative) => readRegularFileNoFollow(await looseFile(relative), MAX_FAMD_BYTES),
+  archiveText: async (relative) => {
+    const file = await looseFile(relative)
+    const summary = await fanoteStore.peekFanote(file)
+    if (summary.error) throw new Error(`Cannot read the archive: ${summary.error}`)
+    if (summary.kind !== 'markdown') return null
+    return Buffer.from(await (await fanoteStore.readFanoteFile(file)).archive.read(fanoteLayout.ENTRY.noteMd)).toString('utf8')
+  },
+  writeNew: async () => { throw new Error('Nothing is written here.') },
 })
 
 /**
@@ -7182,6 +7212,13 @@ function registerIpcHandlers() {
   }
 
   handle(IPC.filesGoneWith, (_event, relativePath) => (typeof relativePath === 'string' ? goneFiles.take(relativePath) : null))
+  handle(IPC.famdOwner, async (_event, relativePath) => {
+    if (typeof relativePath !== 'string' || !isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return null
+    await ensureBootstrap()
+    const asked = await famdOwners.ask(normalizeRelativePath(relativePath).split(path.sep).join('/'))
+    // A typed archive has handwriting of its own.
+    return asked && !asked.archive ? { outcome: asked.answer.outcome, withFamd: asked.row.share.endsWith('with-famd') } : null
+  })
   handle(IPC.renameEntry, (_event, relativePath, nextName, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration

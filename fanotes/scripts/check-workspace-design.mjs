@@ -1,11 +1,11 @@
 // Workspace Design must change pixels the user can see. A fill on .app-shell
 // alone is covered by the ribbon, the sidebar, and the note sheet.
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { inflateSync } from 'node:zlib'
 import assert from 'node:assert/strict'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = join(import.meta.dirname, '..')
 const css = readFileSync(join(root, 'src/styles.css'), 'utf8')
@@ -121,7 +121,7 @@ function distance(a, b) {
   return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 }
 
-const directory = mkdtempSync(join(tmpdir(), 'fanotes-workspace-design-'))
+const directory = tempFolder('fanotes-workspace-design-')
 const htmlPath = join(directory, 'index.html')
 const pngPath = join(directory, 'shot.png')
 const shell = (id, extra = '') => `<div class="app-shell theme-light background-${id}"><nav class="ribbon"></nav><div class="app-body"><aside class="sidebar"></aside><main class="workspace"><div class="tabs-bar"></div><div class="editor-stage"><div class="editor-stage-main"><div class="editor-split"><div class="unified-note-view ${extra}"><div class="paper-sheet-plane"></div></div></div></div></div></main></div></div>`
@@ -184,7 +184,7 @@ assert.ok(distance(samples.gradient.sheet, samples.mesh.sheet) > 28, 'Verlauf an
 assert.ok(distance(pdfSheet, pdfStage) < 6, `a PDF page room picked up the design: ${pdfSheet}`)
 assert.ok(distance(pdfSheet, samples.gradient.sheet) > 28, 'the PDF room matches the Verlauf sheet')
 
-rmSync(directory, { recursive: true, force: true })
+removeFolder(directory)
 console.log(`workspace-design ok ${JSON.stringify({
   clean: samples.clean.sheet.map((n) => Math.round(n)),
   gradient: samples.gradient.sheet.map((n) => Math.round(n)),
