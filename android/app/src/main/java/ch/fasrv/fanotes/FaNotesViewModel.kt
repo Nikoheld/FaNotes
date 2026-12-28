@@ -5421,6 +5421,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** Counts the changes of [splitSession] from outside its pane (a note put in, undo, a section folded): the pane draws its ink again. */
     val splitCanvasToken = MutableStateFlow(0)
 
+    /**
+     * Another number for another note in the second pane. Renamed, moved or read again it is the same note: its text field, the steps
+     * to take back and the place on its page stay.
+     */
+    internal var splitTurn by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
     private fun replaceSplitInk(document: ch.fasrv.fanotes.ink.InkDocument) {
         splitSession.replace(document)
         splitCanvasToken.value += 1
@@ -6537,7 +6544,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val active = pruned.active ?: pruned.tabs.first()
         // Seed the history with the other tabs so "Zurück" is usable right after a restart.
         noteTrail.value = ch.fasrv.fanotes.desk.restoredNoteTrail(openTabs.value, active)
-        if (pruned.split != null) splitPath.value = pruned.split
+        if (pruned.split != null) {
+            splitTurn += 1
+            splitPath.value = pruned.split
+        }
         openPath(active, force = true, restoring = true)
         pruned.split?.let { loadSplit(it) }
         return true
@@ -7320,6 +7330,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitTextFieldBase = noteTextFieldBase?.takeIf { it.first == mainNote.path }
         splitMarkdown.value = mainMarkdown
         splitFolded.value = foldsForSections(mainMarkdown, mainDocument)
+        splitTurn += 1
         splitPath.value = mainNote.path
         refreshSplitBackdrop(mainNote)
         open.value = noteOpened(savedSplit)
@@ -7510,6 +7521,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val shown = if (ch.fasrv.fanotes.vault.isFanotePath(note.path)) note.path else path
             rememberTab(shown)
             rememberTags(shown, note.markdown)
+            if (!reload && shown != splitPath.value) splitTurn += 1
             splitPath.value = shown
             publishOpenNotes()
             splitUnsaved.value = false
