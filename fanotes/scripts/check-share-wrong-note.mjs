@@ -1124,9 +1124,9 @@ try {
   for (const way of ['conversion', 'import']) {
     await scene(`killed ${way}`, async () => {
       const script = path.join(appRoot, 'scripts', way === 'import' ? 'check-fanote-import.mjs' : 'check-fanote-convert.mjs')
-      // The n-th file that gets its name by a link is the archive.
+      // The n-th file that gets its name by a link is the archive (the backups are copies).
       const kill = async (vault) => {
-        const child = spawnSync(process.execPath, [script, '--child', vault.root, JSON.stringify({ fn: 'link', n: way === 'import' ? 2 : 3, when: 'after' })], { env: { ...process.env, TMPDIR: scratch } })
+        const child = spawnSync(process.execPath, [script, '--child', vault.root, JSON.stringify({ fn: 'link', n: way === 'import' ? 1 : 3, when: 'after' })], { env: { ...process.env, TMPDIR: scratch } })
         return child.signal === 'SIGKILL' && await exists(vault.abs('S/Plan.fanote')) && await exists(vault.abs('S/Plan.md'))
       }
       for (const elsewhere of [false, true]) {
