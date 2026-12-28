@@ -209,11 +209,31 @@ await check('sections with a head above the page, and those nobody can read, kee
     }
     // The other way round: a note with such a section inserted into another one shows it, and as pages it has no place that is no number.
     const inserted = applyPlaced(targetNote(), plan(targetNote(), { body: 'Q\n', payload: clone(target.payload) })).payload.ink
-    assert.ok(inserted.sections.filter((entry) => typeof entry?.top === 'number' && entry.top >= 0).length >= read.length, `${name}: the sections come along`)
+    // Exactly what the app shows comes along; the rest stays in the note it is stored in.
+    assert.equal(inserted.sections.length, read.length, `${name}: the sections that are shown come along, no other entry`)
+    assert.equal(colours(inserted.sections).length, handwriting.shown, `${name}: and the handwriting they show`)
+    assert.ok(inserted.sections.every((entry) => typeof entry.id === 'string' && entry.top >= 0), `${name}: each with an id and a place`)
     const pages = pagesFromNote(partFromNote({ body: '', payload: clone(target.payload) }), [])
-    assert.ok(pages.strokes.length >= handwriting.shown + 1, `${name}: what the app shows is on the pages`)
+    assert.equal(pages.strokes.length, handwriting.shown + 1, `${name}: what the app shows is on the pages, nothing else`)
     for (const item of [...inserted.strokes, ...pages.strokes]) for (const point of item.points) assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y), `${name}: a point that is no number`)
   }
+})
+
+await check('an entry without id and edges is no content of an inserted part, and no undo takes it away', () => {
+  const lost = { hidden: { widthPx: 900, heightPx: 200, strokes: [stroke([[50, 20], [60, 40]], { sourceWidth: 900, sourceHeight: 200 })] } }
+  const only = { ...ink([]), sections: [lost] }
+  assert.equal(partIsEmpty(partFromNote({ body: '', payload: payload({ ink: only }) })), true, 'a note with nothing else has nothing to insert')
+  assert.equal(pagesFromNote(partFromNote({ body: '', payload: payload({ ink: { ...ink([{ px: [[10, 20], [30, 40]] }]), sections: [lost] } }) }), []).strokes.length, 1, 'its handwriting is not on the pages')
+  // Both notes hold such entries; an older insertion could have been recorded with a section without an id.
+  const target = targetNote()
+  target.payload.ink.sections = [clone(lost), 'a section', clone(lost)]
+  const source = { body: 'Q\n', payload: payload({ ink: { ...ink([{ px: [[10, 20], [30, 40]] }]), sections: [lost, { id: 's', top: 0.2, bodyTop: 0.25, collapsed: false, hidden: null }] } }) }
+  const placed = plan(target, source)
+  assert.equal(placed.sections.length, 1)
+  const after = applyPlaced(target, placed)
+  assert.deepEqual(after.payload.ink.sections.slice(1), target.payload.ink.sections, 'word for word behind the sections')
+  assert.deepEqual(removePlaced(after, placed).payload.ink.sections, target.payload.ink.sections)
+  assert.deepEqual(removePlaced(after, { ...placed, sections: [...placed.sections, { ...placed.sections[0], id: undefined }] }).payload.ink.sections, target.payload.ink.sections)
 })
 
 await check('folded sections keep their hidden ink and point to the new pictures and boxes', () => {

@@ -155,6 +155,9 @@ if (runs('read')) {
   const packed = Object.keys(notes).filter((name) => packInk(inkOf(path.join(profile.vault, `${name}.famd`))))
   ok('read: the heavy note is handed over packed', packed.join() === 'Schwer', packed.join())
   const ids = (value) => (Array.isArray(value) ? value.flatMap(ids) : value && typeof value === 'object' ? [...(Array.isArray(value.points) ? [value.id ?? '?'] : []), ...['strokes', 'sections', 'hidden'].flatMap((key) => ids(value[key]))] : [])
+  // The strokes of the note have an id, the ones written here with the pen have none ('?').
+  const twice = (list) => list.filter((id, index) => id !== '?' && list.indexOf(id) !== index)
+  const report = (list, expected, written) => [list.length === expected && !twice(list).length && list.filter((id) => id === '?').length === written, `${list.length} of ${expected}, ${list.filter((id) => id === '?').length} of ${written} new, twice: ${twice(list).join() || 'none'}`]
   let at = null
   try {
     at = await start(profile)
@@ -168,7 +171,7 @@ if (runs('read')) {
       await write(at)
       const first = await saved(file, (ink) => ink.strokes.length > sheetOf(name).length, 'the new stroke is saved')
       const have = ids(first)
-      ok(`read ${name}: one more stroke, and the handwriting in the section is in the file, once`, have.length === all[name] + 1 && new Set(have).size === have.length && first.strokes.length === sheetOf(name).length + 1, `${have.length} of ${all[name] + 1}`)
+      ok(`read ${name}: one more stroke, and the handwriting in the section is in the file, once`, ...report(have, all[name] + 1, 1))
     }
     // Closed and opened again, the second save keeps it just the same.
     await quit(at.app, at.window)
@@ -179,7 +182,7 @@ if (runs('read')) {
       await openNote(at, name)
       await write(at, 520)
       const second = await saved(file, (ink) => ink.strokes.length > sheetOf(name).length + 1, 'the second stroke is saved')
-      ok(`read ${name}: also after a restart and another stroke`, ids(second).length === all[name] + 2 && new Set(ids(second)).size === all[name] + 2, `${ids(second).length} of ${all[name] + 2}`)
+      ok(`read ${name}: also after a restart and another stroke`, ...report(ids(second), all[name] + 2, 2))
     }
   } catch (error) {
     ok('read: ran to its end', false, String(error?.message ?? error).split('\n')[0])

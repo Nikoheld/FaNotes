@@ -198,11 +198,27 @@ const storeInkPage = (payload, kind, { column, pane }, needed, paintedHeight = 0
   return scaleInkPage(resizeSheet(payload, { width: sheet.width, height: Math.max(sheet.height, Math.ceil(needed)), padX: 0 }, pane, paintedHeight), 1 / part)
 }
 
-/** A stored section as the app reads it: its head never above the page. One without usable edges stays as it is stored. */
-export const withReadEdges = (section) => ({ ...section, ...readSectionEdges(section.top, section.bodyTop) })
-export const readableSection = (section) => isRecord(section) && readSectionEdges(section.top, section.bodyTop) !== null
+/** A stored section as the app reads it: its head never above the page. */
+const withReadEdges = (section) => ({ ...section, ...readSectionEdges(section.top, section.bodyTop) })
+const readableSection = (section) => isRecord(section) && readSectionEdges(section.top, section.bodyTop) !== null
 /** The app opens and shows what is folded away in it. */
-export const hiddenBox = (hidden) => isRecord(hidden) && finite(hidden.widthPx, 0) > 0 && finite(hidden.heightPx, 0) > 0
+const hiddenBox = (hidden) => isRecord(hidden) && finite(hidden.widthPx, 0) > 0 && finite(hidden.heightPx, 0) > 0
+
+/**
+ * The sections of a note that is copied, as the app shows them: without entries it cannot read, subsections without their
+ * section, and handwriting no section can open. All that stays in the note it is stored in.
+ */
+const shownSections = (list, depth = 0) => {
+  const read = (Array.isArray(list) ? list : []).filter(readableSection).map((section) => {
+    const { hidden } = withReadEdges(section)
+    return { ...withReadEdges(section), hidden: section.collapsed === true && hiddenBox(hidden)
+      ? { ...hidden, strokes: usableStrokes(hidden.strokes), ...(hidden.sections === undefined ? {} : { sections: depth < 1 ? shownSections(hidden.sections, depth + 1) : [] }) }
+      : null }
+  })
+  if (depth) return read
+  const parents = new Set(read.filter((section) => !section.parentId).map((section) => section.id))
+  return read.filter((section) => !section.parentId || parents.has(section.parentId))
+}
 
 const mapStroke = (stroke, map) => ({ ...stroke, points: (Array.isArray(stroke.points) ? stroke.points : []).map((point) => map(point)) })
 const usableStrokes = (value) => (Array.isArray(value) ? value.filter((stroke) => isRecord(stroke) && Array.isArray(stroke.points) && stroke.points.length) : [])
@@ -268,7 +284,7 @@ const hiddenStrokes = (sections) => sections.flatMap((section) => (isRecord(sect
 /** The strokes, sections, layers and other fields of a stored ink document, for the page rules (pages.mjs). */
 export const readInkParts = (ink) => {
   const strokes = usableStrokes(ink?.strokes)
-  return { strokes, sections: Array.isArray(ink?.sections) ? ink.sections.filter(isRecord) : [], layers: ink ? readLayers(ink, strokes) : [], fields: ink ? inkFields(ink) : null }
+  return { strokes, sections: shownSections(ink?.sections), layers: ink ? readLayers(ink, strokes) : [], fields: ink ? inkFields(ink) : null }
 }
 
 export const markersOf = { strip: (text) => text.replace(INK_MARKER_LINE, '').replace(WORKSHEET_MARKER, '') }
@@ -340,7 +356,7 @@ export const partFromNote = ({ body, payload: stored, worksheets = [], pane = PA
   const ink = isRecord(payload?.ink) ? payload.ink : null
   const sheet = paintedSheet(payload, pane, sheetHeight)
   const strokes = usableStrokes(ink?.strokes).map((stroke) => mapStroke(stroke, (point) => ({ ...point, x: finite(point.x, 0) * sheet.width - sheet.originX, y: finite(point.y, 0) * sheet.height - sheet.originY })))
-  const sections = (Array.isArray(ink?.sections) ? ink.sections.filter(isRecord) : []).map(withReadEdges).map((section) => ({
+  const sections = shownSections(ink?.sections).map((section) => ({
     ...section,
     top: finite(section.top, 0) * sheet.height - sheet.originY,
     bodyTop: finite(section.bodyTop, 0) * sheet.height - sheet.originY,
@@ -1020,7 +1036,8 @@ const findPlacedStrokes = (strokes, placed, apart) => {
 export const inkAfterRemove = (ink, placed, apart) => {
   const own = usableStrokes(ink.strokes)
   const found = placed.strokes.length ? findPlacedStrokes(own, placed, apart) : new Set()
-  const sectionIds = new Set(placed.sections.map((section) => section.id))
+  // Only the sections of the part go: an entry without an id is never one of them.
+  const sectionIds = new Set(placed.sections.map((section) => section.id).filter((id) => typeof id === 'string'))
   const strokes = own.filter((_, index) => !found.has(index))
   const sections = (Array.isArray(ink.sections) ? ink.sections : []).filter((section) => !isRecord(section) || (!sectionIds.has(section.id) && !sectionIds.has(section.parentId)))
   const { inkHistory, constructionLayers: _layers, activeConstructionLayer, sections: _sections, ...rest } = ink
