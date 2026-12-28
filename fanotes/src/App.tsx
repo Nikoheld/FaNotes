@@ -1939,13 +1939,20 @@ export default function App({ startupBootstrap }: AppProps) {
   const carriedInkRef = useRef<{ path: string; ink: CarriedInk<InkStroke> } | null>(null)
   /** The step of an inserted note (undo, redo) that is being written, until the strokes drawn meanwhile are on the new board. */
   const insertStepRef = useRef<() => Promise<void> | null>(() => null)
-  /** False: that step takes too long. Whoever leaves the note (or the app) then has to say that not everything is saved. */
-  const insertStepDone = useCallback(async (limitMs = 6_000) => {
-    const end = performance.now() + limitMs
+  const hurryInsertStepRef = useRef<() => void>(() => undefined)
+  /**
+   * False: that step takes too long. Whoever leaves the note (or the app) then has to say that not everything is saved.
+   * A step that is written and only waits for its sheet to stand still is no reason to say so: `hurryMs` before the limit it
+   * is told to wait no longer.
+   */
+  const insertStepDone = useCallback(async (limitMs = 6_000, hurryMs = 1_500) => {
+    const begun = performance.now()
+    const hurryAfter = Math.max(500, limitMs - hurryMs)
     for (let step = insertStepRef.current(); step; step = insertStepRef.current()) {
-      const left = end - performance.now()
-      if (left <= 0) return false
-      await Promise.race([step, new Promise((resolve) => { window.setTimeout(resolve, left) })])
+      const waited = performance.now() - begun
+      if (waited >= limitMs) return false
+      if (waited >= hurryAfter) hurryInsertStepRef.current()
+      await Promise.race([step, new Promise((resolve) => { window.setTimeout(resolve, (waited < hurryAfter ? hurryAfter : limitMs) - waited) })])
     }
     return true
   }, [])
@@ -3583,7 +3590,7 @@ export default function App({ startupBootstrap }: AppProps) {
     quietNoteRef.current = null
     if (!own && !/\.story$/iu.test(path)) window.dispatchEvent(new Event(CLOSE_WRITING_EVENT))
     if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path, own))
-    return insertStepDone().then((done) => {
+    return insertStepDone(6_000, 4_500).then((done) => {
       if (done) return trackActivity('open', openNoteUntracked(path, own))
       toast('Handschrift konnte nicht gespeichert werden.', 'error')
       return false
@@ -4695,7 +4702,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!tabsRef.current.some((tab) => tab.path === path)) closedTabsRef.current = reopenable
   }
   const closeTab = useCallback(async (path: string) => {
-    if (await insertStepDone()) return closeTabNow(path)
+    if (await insertStepDone(6_000, 4_500)) return closeTabNow(path)
     toast('Handschrift konnte nicht gespeichert werden.', 'error')
   }, [closeTabNow, insertStepDone, toast])
 
@@ -10892,7 +10899,7 @@ export default function App({ startupBootstrap }: AppProps) {
     paperRef: unifiedPaperRef, editorRef, boardRef: drawingBoardRef,
     ensureNoteFormat: () => ensureNoteFormatRef.current('pdf'),
     save: () => saveCurrentWork(),
-    stepDone: insertStepDone,
+    stepDone: () => insertStepDone(),
     hold: holdOpenNoteRef.current = async () => {
       // A gesture under way is let finish: that save would cut it off. With nothing to save it does not touch a pen stroke,
       // which then belongs to the time after the step.
@@ -10947,6 +10954,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const noteInsertRef = useRef(noteInsert)
   noteInsertRef.current = noteInsert
   insertStepRef.current = noteInsert.step
+  hurryInsertStepRef.current = noteInsert.hurry
 
   /** Opens the OneNote page picker; the dialog asks for the file, converts it and imports the chosen pages. */
   const importOneNote = useCallback(async (): Promise<null> => {
