@@ -45,7 +45,7 @@ export const CHECKS = Object.freeze({
   flows: { workflow: 'desktop-flows.yml', jobs: Array.from({ length: 9 }, (_, index) => `flows (${index + 1})`), paths: desktop },
   updater: { workflow: 'desktop-updater.yml', jobs: ['linux', 'windows'], paths: desktop },
   windows: { workflow: 'desktop-windows.yml', jobs: ['windows'], paths: desktop },
-  core: { workflow: 'android-app.yml', jobs: ['Core and sync tests (both apps)'], paths: [...desktop, ...core] },
+  core: { workflow: 'android-app.yml', jobs: ['Core tests (lists)', 'Core tests (sync)', 'Core tests (vault)', 'Core tests (rest)', 'Core and sync tests (both apps)'], paths: [...desktop, ...core] },
   app: {
     workflow: 'android-app.yml',
     jobs: ['versionCode and release asset checks', 'Test and build both flavors', 'App tests (1)', 'App tests (2)', 'App tests (3)', 'App tests (4)', 'Every app test class ran'],
