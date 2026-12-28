@@ -104,6 +104,14 @@ export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) 
   }
   /** Puts text (and HTML) on the clipboard, as another program does; paste with Ctrl+V. */
   app.copy = (text, html) => inMain(`clipboard.write(${JSON.stringify(html ? { text, html } : { text })})`)
+  /** From now on the main process answers `channel` only after `ms` (0: at once again), as with a big file or a slow drive. */
+  app.answerLate = (channel, ms) => inMain(`ipcMain._invokeHandlers.forEach((handler, name, all) => {
+    if (name !== ${JSON.stringify(channel)}) return
+    const real = handler.real ?? handler
+    const late = async (...given) => { await new Promise((resolve) => setTimeout(resolve, ${ms})); return real(...given) }
+    late.real = real
+    all.set(name, late)
+  })`)
   /** The quit of the app menu (its `quit` role calls the same). */
   app.quitFromMenu = () => inMain('app.quit()')
   /** The X of the window: Electron raises the same `close` for it. */
