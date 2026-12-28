@@ -14,7 +14,7 @@ const shots = process.env.FANOTES_SECOND_PANE_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const profile = createProfile('second-pane-', {})
 const upright = (pages) => Array.from({ length: pages }, () => '[0 0 595 842]')
-for (const [name, boxes] of [['Haupt', upright(6)], ['Skript', upright(12)], ['Quer', Array(4).fill('[0 0 842 595]')], ['Beide', upright(8)]]) fs.writeFileSync(path.join(profile.vault, `${name}.pdf`), makePdf(boxes, name))
+for (const [name, boxes] of [['Haupt', upright(6)], ['Skript', upright(12)], ['Quer', Array(12).fill('[0 0 842 595]')], ['Beide', upright(8)]]) fs.writeFileSync(path.join(profile.vault, `${name}.pdf`), makePdf(boxes, name))
 fs.writeFileSync(path.join(profile.vault, 'Text.md'), '# Text\n\nEin Satz.\n')
 let app = launch(profile)
 let browser = null
@@ -61,6 +61,14 @@ const toTheRight = async (name) => {
   await page.locator(`.file-tree__row[data-path="${name}"], .file-tree__entry-button[data-path="${name}"]`).first().click({ button: 'right' })
   await page.locator('.file-tree__context-menu button', { hasText: 'Rechts öffnen' }).first().click()
   await page.locator('.split-pane-head strong', { hasText: name.replace(/\.\w+$/u, '') }).waitFor()
+}
+/** The PDF in the second pane gets another name in the file list. */
+const rename = async (name, to) => {
+  await page.locator(`.file-tree__row[data-path="${name}.pdf"], .file-tree__entry-button[data-path="${name}.pdf"]`).first().click({ button: 'right' })
+  await page.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).first().click()
+  await page.locator('.file-tree__rename-input').fill(to)
+  await page.locator('.file-tree__rename-input').press('Enter')
+  await page.locator('.split-pane-head strong', { hasText: to }).waitFor()
 }
 const closeSecond = async () => { await page.locator('button[aria-label="Teilung schließen"]').click(); await page.locator('.split-pane-head').waitFor({ state: 'detached' }) }
 const middleOfSecond = async () => { const box = await page.locator('.unified-note-view:not(.is-main-pane)').last().boundingBox(); await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2) }
@@ -136,6 +144,30 @@ try {
     const now = await still()
     ok('the own zoom stays', zoomed.width > left.width * 1.1 && Math.abs(now.width - zoomed.width) <= 2 && samePlace(zoomed, now), `${say(left)} -> ${say(zoomed)} -> ${say(now)}`)
     left = now
+  })
+  await step('renamed while it is open', async () => {
+    // Skript.pdf has a zoom of its own here, Quer.pdf the width of the pane.
+    for (const [name, to] of [['Skript', 'Folien'], ['Quer', 'Breit']]) {
+      await toTheRight(`${name}.pdf`)
+      await still()
+      await wheel(3)
+      const before = await still()
+      await rename(name, to)
+      const now = await still()
+      const kept = say(before) === say(now)
+      ok(`${name}.pdf renamed: the second pane stays exactly where it is`, before.page > 1 && kept, `${say(before)} -> ${say(now)}`)
+      await wheel(2)
+      const further = await still()
+      await closeSecond()
+      await toTheRight(`${to}.pdf`)
+      const again = await still()
+      ok(`${name}.pdf renamed, moved on, closed: under its new name it comes back there`, !samePlace(before, further) && samePlace(further, again) && Math.abs(further.width - again.width) <= 2 && further.mode === again.mode, `${say(further)} -> ${say(again)}`)
+      await rename(to, name)
+      const back = await still()
+      ok(`${name}.pdf has its old name again: still there`, say(again) === say(back), `${say(again)} -> ${say(back)}`)
+    }
+    await toTheRight('Skript.pdf')
+    left = await still()
   })
   await step('the same PDF in the main pane', async () => {
     await closeSecond()
