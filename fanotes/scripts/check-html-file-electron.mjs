@@ -136,7 +136,7 @@ try {
   ok('the note opens', await page.locator('.note-tab.active', { hasText: created?.replace(/\.md$/u, '') ?? '?' }).first().waitFor({ timeout: 10_000 }).then(() => true, () => false))
 
   // A drop with a page and a picture: one copy of the page, the picture goes the normal way (nothing is imported twice).
-  const countFiles = (pattern) => vaultFiles(profile.vault, { hidden: true }).filter((name) => pattern.test(name)).length
+  const countFiles = (pattern) => vaultFiles(profile.vault, { hidden: true }).filter((name) => pattern.test(path.basename(name))).length
   const pngBefore = countFiles(/\.png$/iu)
   await page.evaluate(async (png) => {
     const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0))
