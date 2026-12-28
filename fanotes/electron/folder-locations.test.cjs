@@ -2,13 +2,13 @@
 
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
+const { tempFolder } = require('../scripts/lib/temp-folder.cjs')
 const locations = require('./folder-locations.cjs')
 
 function scratch() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-locations-'))
+  const dir = tempFolder('fanotes-locations-')
   const vault = path.join(dir, 'vault')
   const amat = path.join(vault, 'amat')
   const extra = path.join(dir, 'extra')
