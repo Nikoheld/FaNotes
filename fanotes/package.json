@@ -197,6 +197,7 @@
     "check:markdown": "node scripts/check-markdown.mjs",
     "check:markdown-table": "node scripts/check-markdown-table.mjs",
     "check:table-writing": "node scripts/check-table-writing-electron.mjs",
+    "check:story-burst": "node scripts/check-story-burst-electron.mjs",
     "check:writing-perf": "node scripts/check-writing-mode-perf-electron.mjs",
     "check:note-text-markdown": "node scripts/check-note-text-markdown.mjs",
     "check:text-field-toolbar": "node scripts/check-text-field-toolbar.mjs",
