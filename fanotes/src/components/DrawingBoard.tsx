@@ -1294,6 +1294,11 @@ export type DrawingBoardProps = {
   /** The note's saved page has not been read yet: a stroke drawn now is kept and replayed once it is in (it would be overwritten otherwise). */
   inkPending?: boolean
   onSaveDrawing: (payload: DrawingSavePayload) => Promise<DrawingSaveResult>
+  /**
+   * A page this board could not write and cannot keep: the board has closed (`failed`), or these are strokes drawn before the
+   * page of the note was read, and it cannot be read (`unread`: never to be written over it). The host takes it from here.
+   */
+  onUnsavedInk?: (payload: DrawingSavePayload, reason: 'failed' | 'unread') => void
   /** Returns true only when the Markdown was actually inserted into an open note. */
   /** Puts text into the note; false when there is none to put it into. */
   onInsertMarkdown: (markdown: string) => InsertedNoteText | false
@@ -1371,6 +1376,8 @@ const INK_FLUSH_RESTORE_WAIT_MS = 60_000
 const INK_FLUSH_PAGE_WAIT_MS = 8_000
 /** A stroke that began while a picture of the sheet is made waits this long for it. */
 const SHEET_PRESS_WAIT_MS = 4_000
+/** A save waits longer: nobody's pen is held up, and an export of many pages takes its time. */
+const SHEET_SAVE_WAIT_MS = 20_000
 const PAGE_LATE_NOTICE = 'Die Handschrift wird noch geladen – bitte kurz warten.'
 
 const BACKGROUND_RECOGNITION_CHUNK = 24
@@ -1948,6 +1955,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   paneActive = true,
   inkPending = false,
   onSaveDrawing,
+  onUnsavedInk,
   onInsertMarkdown,
   onSettingsChange,
   aiSettings,
@@ -2098,8 +2106,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // The 10 s read fallback lets the pen draw, but the note's page has not answered: nothing is written over it.
     readOutstanding: inkPendingRef.current,
   }), [])
+  const onUnsavedInkRef = useRef(onUnsavedInk)
+  onUnsavedInkRef.current = onUnsavedInk
   /** Drawn after the 10 s fallback, the note's page still not read: unsaved ink that cannot be written yet. */
   const drawnBeforePage = useCallback(() => inkPendingRef.current && strokesRef.current.length > 0, [])
+  const drawingPayloadRef = useRef<() => DrawingSavePayload>(null as unknown as () => DrawingSavePayload)
   const inkOpenTokenRef = useRef(0)
   /**
    * A pen or mouse stroke that began while a packed page was still restoring. Its samples are kept and replayed
@@ -4618,6 +4629,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const pageBefore = { w: sourceWidthRef.current, h: sourceHeightRef.current, ox: sourceOriginXRef.current, oy: sourceOriginYRef.current }
     const failLoad = () => {
       if (cancelled || token !== inkOpenTokenRef.current) return
+      // Drawn before the page was read, or still waiting for it: these strokes are on no page. They are handed on, not dropped.
+      if (loadedDrawingIdRef.current === undefined && onUnsavedInkRef.current) {
+        inkHydratingRef.current = false
+        inkReadyRef.current = true
+        flushPendingInkRef.current()
+        if (strokesRef.current.length) onUnsavedInkRef.current(drawingPayloadRef.current(), 'unread')
+      }
       loadedDrawingIdRef.current = sourceId
       loadedDrawingJsonRef.current = initialDrawingJson
       strokesRef.current = []
@@ -10561,6 +10579,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [activeMode, boardKey, boardNote, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
 
+  drawingPayloadRef.current = drawingPayload
+
   /** A record exists once the page was loaded from the note or written by this board. */
   const inkRecordExists = useCallback(() => (
     Boolean(drawingIdRef.current) || loadedDrawingIdRef.current !== undefined
@@ -10592,7 +10612,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const waitForCanvasExport = useCallback(async () => {
     while (exportingCanvasRef.current) {
       const pending = exportGateRef.current
-      await pending
+      // A picture that takes long, or never ends, gives the sheet back, as it does for a stroke.
+      const giveBack = giveSheetBackRef.current
+      const timer = window.setTimeout(() => { if (giveSheetBackRef.current === giveBack) giveBack() }, SHEET_SAVE_WAIT_MS)
+      try { await pending } finally { window.clearTimeout(timer) }
       if (pending === exportGateRef.current && exportingCanvasRef.current) {
         await new Promise<void>((resolve) => { window.setTimeout(resolve, 16) })
       }
@@ -10648,6 +10671,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   ): Promise<T | null> => {
     // A stroke under the pen is in no copy of the page yet: putting the copy back would drop it.
     if (exportingCanvasRef.current || activeStrokeRef.current) return null
+    // A dot that waits for its second tap belongs to the page: later it would come onto the copy that is thrown away.
+    commitPendingSolverTap()
     const paper = resolvePaperElement()
     const scroller = paper?.closest('.unified-note-view') as HTMLElement | null
     if (!paper || !scroller) return null
@@ -10905,7 +10930,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         })
       }
     }
-  }, [applyInkExtentStyles, cancelInkPaint, finishCanvasExport, paperStyle, resolvePaperElement, settings.paperSquareMm, settings.smoothing, title, toggleSection])
+  }, [applyInkExtentStyles, cancelInkPaint, commitPendingSolverTap, finishCanvasExport, paperStyle, resolvePaperElement, settings.paperSquareMm, settings.smoothing, title, toggleSection])
 
   const exportOpenCanvas = useCallback((pdfTitle?: string) => runOpenSheet<Uint8Array>(pdfTitle), [runOpenSheet])
 
@@ -11020,6 +11045,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
         if (silent) {
           console.error('Automatisches Speichern der Handschrift-Seite fehlgeschlagen.', error)
+          // This board is gone and tries nothing again: whoever is still there keeps the page.
+          if (!mountedRef.current && dirtyRef.current) onUnsavedInkRef.current?.(drawingPayload(), 'failed')
           // A failed autosave must never stay invisible: the page stays dirty,
           // the writer sees it, and the board tries again on its own.
           if (mountedRef.current) {
@@ -11340,8 +11367,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (heldRef.current?.carried.length) handedOverRef.current(heldRef.current.carried)
       return
     }
-    if (dirtyRef.current && inkPagePersists(strokesRef.current.length, inkRecordExists())) void saveLatestRef.current()
-  }, [carryStroke, inkRecordExists])
+    // Drawn before the page was read: no save may write that (`saveDrawing`).
+    if (drawnBeforePage()) onUnsavedInkRef.current?.(drawingPayloadRef.current(), 'unread')
+    else if (dirtyRef.current && inkPagePersists(strokesRef.current.length, inkRecordExists())) void saveLatestRef.current()
+  }, [carryStroke, drawnBeforePage, inkRecordExists])
 
   // A lost GPU context wipes both bitmaps; the strokes are still in the model,
   // so repaint them the moment the browser hands the context back.
