@@ -103,6 +103,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
         // EditText.setText runs from the constructor and reports a selection
         // before the fields below exist. Stay quiet until init finishes.
         private var constructed = false
+
+        /**
+         * Android's own spell checker reads the whole text again for every word it finds: in a large note that holds up the main
+         * thread for minutes after a key. The app's own one ([spelling]) works beside it and goes on.
+         */
+        override fun isSuggestionsEnabled(): Boolean = !ch.fasrv.fanotes.desk.isLargeNote(length()) && super.isSuggestionsEnabled()
         private var detailsDownX = 0f
         private var detailsDownY = 0f
         private var touchX = 0f
@@ -1264,7 +1270,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
         foldMarks.setOnTouchListener { _, event ->
             if (event.actionMasked != MotionEvent.ACTION_UP) return@setOnTouchListener true
             val layout = foldMarks.layout ?: return@setOnTouchListener true
-            val line = layout.getLineForVertical((event.y + foldMarks.scrollY).toInt()).coerceAtLeast(0)
+            val at = (event.y + foldMarks.scrollY).toInt()
+            // The column ends with its last mark.
+            if (at >= layout.height) return@setOnTouchListener true
+            val line = layout.getLineForVertical(at).coerceAtLeast(0)
             onToggleHeading(line + 1)
             true
         }
@@ -4093,7 +4102,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
         foldGlyphSource = source
         foldGlyphFolds = folds
         foldGlyphList = glyphs
-        foldGlyphText = glyphs.joinToString("\n")
+        // Without the empty lines after the last mark: every line of this column is laid out while the note opens.
+        foldGlyphText = glyphs.joinToString("\n").trimEnd('\n')
         foldStructural = false
         return glyphs
     }
