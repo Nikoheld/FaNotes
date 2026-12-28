@@ -108,6 +108,8 @@ export function useNoteInsert(app: NoteInsertApp): {
   newWork: (path: string) => void
   /** Settled once the running step is through, with what was drawn meanwhile on the new board. Null: no step. */
   step: () => Promise<void> | null
+  /** Someone waits for the running step: once it is written it is measured as the sheet stands, still moving or not. */
+  hurry: () => void
   /** Other work that rewrites the open note's file, as a step of its own: never together with another step or an insertion. */
   alone: <T>(work: () => Promise<T>) => Promise<T>
   element: ReactNode
@@ -122,6 +124,8 @@ export function useNoteInsert(app: NoteInsertApp): {
   const runRef = useRef<{ cancelled: boolean; sessionId: string | null } | null>(null)
   const stepsRef = useRef<InsertStep[]>([])
   const steppingRef = useRef<{ done: Promise<void>; end: () => void } | null>(null)
+  /** `hurry` was called during the running step. */
+  const hurryRef = useRef(false)
   /** Undo and redo keys pressed while a step was still being written; they follow it in order. */
   const waitingRef = useRef<Array<{ direction: 'undo' | 'redo'; path: string; at: number }>>([])
   /** The notes whose page an undo or redo wrote and that were not yet measured on their sheet, by path. */
@@ -147,6 +151,7 @@ export function useNoteInsert(app: NoteInsertApp): {
     let end = () => {}
     const done = new Promise<void>((resolve) => { end = resolve })
     const letJoin = holdLive()
+    hurryRef.current = false
     steppingRef.current = { done, end: () => { letJoin(); end() } }
     insertStep.running = true
   }, [])
@@ -164,11 +169,17 @@ export function useNoteInsert(app: NoteInsertApp): {
     return { shown: board?.storedPageHeight() ?? 0, height: paper?.offsetHeight ?? 0, column: paper ? textColumn(paper) : 0 }
   }, [])
 
-  /** Waits until the sheet stands still: text, pictures and ink of the note as it is on disk are laid out. */
-  const settled = useCallback(async () => {
+  /**
+   * Waits until the sheet stands still: text, pictures and ink of the note as it is on disk are laid out. `hurries`: not once
+   * someone waits for the step. The board has its page by then in any case: what is drawn next belongs on it.
+   */
+  const settled = useCallback(async (hurries = false) => {
     let last = ''
     let calm = 0
+    let ready = 0
     await until(() => {
+      ready = appRef.current.boardRef.current && !appRef.current.boardRef.current.historyDepth() ? 0 : ready + 1
+      if (hurries && hurryRef.current && ready >= 6) return true
       const paper = appRef.current.paperRef.current
       // `has-worksheet` comes and goes a moment after its blocks, and moves everything (styles.css: the writing room below the text).
       const loading = !appRef.current.worksheetsRead() || Boolean(paper?.querySelector('.worksheet-skeleton, .pdf-note-status')) || Boolean(paper && !paper.classList.contains('is-pdf-note') && Boolean(paper.querySelector('.worksheet-layer')) !== paper.classList.contains('has-worksheet')) || Boolean(appRef.current.boardRef.current && !appRef.current.boardRef.current.historyDepth())
@@ -215,7 +226,7 @@ export function useNoteInsert(app: NoteInsertApp): {
           const value = round < 3 ? await adjust(path, wanted.stepId, 0) : null
           if (!value) return
           setUnmeasured(path, wanted.stepId, value.sheet ?? wanted.stored)
-          await settled()
+          await settled(true)
           continue
         }
       }
@@ -296,7 +307,7 @@ export function useNoteInsert(app: NoteInsertApp): {
       else await appRef.current.show(step.path, answer.value.text)
       release?.()
       release = null
-      await settled()
+      await settled(true)
       const { ink } = depthsAfterStep()
       await measureStep()
       if (appRef.current.path === step.path) step.depths = { ...depths(), ink }
@@ -314,7 +325,7 @@ export function useNoteInsert(app: NoteInsertApp): {
       if (steppingRef.current) { if ((tries += 1) < 20) timer = window.setTimeout(() => { void measure() }, 500); return }
       beginStep()
       try {
-        await settled()
+        await settled(true)
         await measureStep()
       } finally { finishStep() }
     }
@@ -497,6 +508,7 @@ export function useNoteInsert(app: NoteInsertApp): {
     </Suspense>
   )
   const step = useCallback(() => steppingRef.current?.done ?? null, [])
+  const hurry = useCallback(() => { hurryRef.current = true }, [])
   const alone = useCallback(async <T,>(work: () => Promise<T>): Promise<T> => {
     while (steppingRef.current && !runRef.current) if (!await appRef.current.stepDone()) break
     if (steppingRef.current || runRef.current) throw new Error('Diese Notiz ist gerade gesperrt. Versuche es gleich noch einmal.')
@@ -504,5 +516,5 @@ export function useNoteInsert(app: NoteInsertApp): {
     try { return await work() } finally { finishStep() }
   }, [beginStep, finishStep])
   const newWork = useCallback((path: string) => endRedo(stepsRef.current, path), [])
-  return { start, drop, historyStep, newWork, step, alone, element }
+  return { start, drop, historyStep, newWork, step, hurry, alone, element }
 }

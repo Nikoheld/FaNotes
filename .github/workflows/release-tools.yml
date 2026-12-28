@@ -7,6 +7,10 @@ on:
     paths:
       - 'scripts/release/**'
       - '.github/workflows/**'
+      # The lists of checks and what divides them: scripts/release/checks.test.mjs looks after their order.
+      - 'fanotes/scripts/desktop-flows.json'
+      - 'fanotes/scripts/nightly-flows.json'
+      - 'fanotes/scripts/run-desktop-flows.mjs'
   workflow_dispatch:
 
 permissions:
