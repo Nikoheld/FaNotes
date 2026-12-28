@@ -437,6 +437,9 @@ class SectionTitleTest {
             assertEquals(what, boxes, editor.textFields.map { editor.place(it) })
             assertEquals(what, bands, editor.stored())
             assertTrue(what, editor.textFields.any { it.id == made })
+            // Once more: a box somebody touched stays touched, also through a redo.
+            while (editor.canUndo) editor.undo()
+            assertEquals(what, boxes.filter { touched || it[0] != "Zellen" }, editor.textFields.map { editor.place(it) })
         }
     }
 

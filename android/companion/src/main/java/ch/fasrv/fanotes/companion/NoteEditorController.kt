@@ -744,7 +744,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val editor = boxes
         // The bands stay while a title has no place to go. Deleting a box makes room and keeps the redo, so the strokes
         // behind this step are not lost to it.
-        if (step != null && editor != null && editor.fields.size + step.made.count { editor.field(it.field.id) == null } > ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_LIMIT) {
+        if (step != null && editor != null && editor.fields.size + step.made.count { editor.field(it.id) == null } > ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_LIMIT) {
             ink.undo()
             sectionSay(t(R.string.section_title_no_room, ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_LIMIT))
             return
@@ -768,13 +768,9 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             if (step == null) {
                 if (left != frame) editor.withBoxes(now.map { placedOn(it, BoxPlace.of(it, left), frame) })
             } else if (back) {
-                spare = step.made.filter { made ->
-                    val field = editor.field(made.field.id)
-                    field != null && field.text == made.field.text && field.fontSize == made.field.fontSize && field.color == made.field.color && field.bold == made.field.bold &&
-                        BoxPlace.of(field, left).near(made.place)
-                }.map { it.field.id }
+                spare = step.made.filter { made -> editor.field(made.id)?.let { made.untouched(it, left) } == true }.map { it.id }
                 val places = step.boxes(now, back = true, left, frame, hidden)
-                step.made = step.made.map { made -> editor.field(made.field.id)?.let { PageStep.Made(it, BoxPlace.of(it, left)) } ?: made }
+                step.made = step.made.map { made -> editor.field(made.id)?.let { made.seen(it, left) } ?: made }
                 step.after = BoxSide(left, now)
                 editor.withBoxes(places)
                 spare.forEach { if (selectedTextField == it) selectedTextField = null; editor.delete(it) }
@@ -783,7 +779,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 val places = step.boxes(now, back = false, left, frame, hidden)
                 step.before = BoxSide(left, now)
                 editor.withBoxes(places)
-                for (made in step.made) editor.putBack(placedOn(made.field, made.place, frame))
+                for (made in step.made) editor.putBack(placedOn(made.last, made.place, frame))
                 step.after = BoxSide(frame, editor.fields)
             }
             // The boxes are on this sheet already: the sheet-grow rule must not move them again.

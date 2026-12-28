@@ -54,8 +54,18 @@ class BoxSide(val frame: SheetFrame, fields: List<NoteTextField>) {
 class PageStep(var before: BoxSide, var after: BoxSide) {
     var made: List<Made> = emptyList()
 
-    /** A title's box as it was last seen on the side after the step. */
-    class Made(val field: NoteTextField, val place: BoxPlace)
+    /** A title's box as the step made it, and as it was last seen on the side after the step ([last], at [place]). */
+    class Made(private val first: NoteTextField, private val firstPlace: BoxPlace, val last: NoteTextField = first, val place: BoxPlace = firstPlace) {
+        val id get() = first.id
+        fun seen(field: NoteTextField, frame: SheetFrame) = Made(first, firstPlace, field, BoxPlace.of(field, frame))
+
+        /** Still as it was made, however often it was undone and redone: nothing anybody did is lost with it. */
+        fun untouched(field: NoteTextField, frame: SheetFrame): Boolean {
+            val now = BoxPlace.of(field, frame)
+            return field.text == first.text && field.fontSize == first.fontSize && field.color == first.color && field.bold == first.bold &&
+                now.near(if (field.width == MIN_WIDTH) firstPlace.copy(width = now.width) else firstPlace)
+        }
+    }
 
     /**
      * [now], the boxes on a page of [from], as they lie on the other side of the step, on a page of [to]. A box both sides know
