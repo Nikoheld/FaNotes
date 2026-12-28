@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 // UJI Pen Characters v2, CC BY 4.0, DOI 10.24432/C5FG8S.
 // Data is copied or downloaded only into this process' temporary directory.
@@ -14,7 +14,7 @@ const DATASET_SHA256 = '0881b522911b99d9922820289441b50fd3d307f71cd7f9cc70e86872
 const MAX_ARCHIVE_BYTES = 5 * 1024 * 1024
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.resolve(appRoot, '..')
-const temporary = tempFolder('fanotes-uji-pair-selection-')
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-uji-pair-selection-'))
 const archive = path.join(temporary, 'uji.zip')
 const dataset = path.join(temporary, 'ujipenchars2.txt')
 const output = path.join(temporary, 'dist')
@@ -223,5 +223,5 @@ try {
     }, null, 2))
   } else console.log(JSON.stringify(printedResult, null, 2))
 } finally {
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 })
 }

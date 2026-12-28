@@ -11,12 +11,12 @@ require('./lib/test-run.cjs')
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { relaunchSelf } = require('../electron/self-relaunch.cjs')
 const { INSTALL_HELPER } = require('../electron/updater.cjs')
 const { APP_STARTED_FILE, createUpdateLocks, stayForUpdateHelper, takeOverAfterUpdate } = require('../electron/update-lock.cjs')
-const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 if (process.platform === 'win32') {
   console.log('Update helper: skipped (the Linux helper needs /bin/sh)')
@@ -31,7 +31,7 @@ const beta5Helper = fs.readFileSync(path.join(__dirname, 'fixtures', 'updater', 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms) })
 
 async function main() {
-  const root = tempFolder('fanotes-update-helper-')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-update-helper-'))
   const others = []
 
   /**
@@ -229,7 +229,7 @@ ${start}
     if (failed.length) process.exitCode = 1
   } finally {
     for (const child of others) child.kill()
-    removeFolder(root)
+    fs.rmSync(root, { recursive: true, force: true })
   }
 }
 

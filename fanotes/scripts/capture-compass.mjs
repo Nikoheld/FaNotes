@@ -9,7 +9,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const [outDir = path.join(os.tmpdir(), 'compass-shots'), prefix = 'shot'] = process.argv.slice(2)
@@ -18,7 +17,7 @@ const electron = path.join(root, 'node_modules', 'electron', 'dist', 'electron')
 const pw = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const chromium = pw.chromium ?? pw.default.chromium
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const tmp = tempFolder('fanotes-compass-')
+const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-compass-'))
 const home = path.join(tmp, 'home'); const cfg = path.join(tmp, 'config'); const run = path.join(tmp, 'run')
 const vault = path.join(home, 'Notizen'); const userData = path.join(cfg, 'FaNotes')
 for (const d of [home, cfg, run, vault, userData]) fs.mkdirSync(d, { recursive: true, mode: 0o700 })
@@ -98,4 +97,4 @@ for (const theme of ['light', 'dark', 'oled']) {
     }
   } finally { await browser.close().catch(() => {}); stop(); await sleep(1500) }
 }
-removeFolder(tmp)
+fs.rmSync(tmp, { recursive: true, force: true })

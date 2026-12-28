@@ -16,11 +16,11 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -45,7 +45,7 @@ if (missing) {
 const chromium = playwright.chromium ?? playwright.default.chromium
 const pdfjs = await import(path.join(root, 'node_modules/pdfjs-dist/legacy/build/pdf.mjs'))
 
-const temporary = tempFolder('fanotes-ink-export-')
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-ink-export-'))
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -418,7 +418,7 @@ try {
   await browser?.close().catch(() => {})
   try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
   await sleep(500)
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true })
 }
 if (failure || results.some((pass) => !pass)) {
   console.log(`ink export: ${results.filter((pass) => !pass).length} failed${failure ? ' (and an error)' : ''}`)

@@ -13,7 +13,6 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -58,7 +57,7 @@ const lmUrl = `http://127.0.0.1:${lmServer.address().port}`
 const ollamaUrl = `http://127.0.0.1:${ollamaServer.address().port}`
 
 // ---- fake CLIs and a fake terminal ----------------------------------------------------------------------------
-const workDir = tempFolder('ai-providers-e2e-')
+const workDir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'ai-providers-e2e-'))
 const bin = path.join(workDir, 'bin')
 const loginFile = path.join(workDir, 'claude-login')
 fs.mkdirSync(bin)
@@ -325,7 +324,7 @@ try {
   if (app) await stop(app, browser).catch(() => {})
   ollamaServer.close(); lmServer.close()
   profile.dispose()
-  removeFolder(workDir)
+  fs.rmSync(workDir, { recursive: true, force: true })
 }
 console.log(`AI providers e2e: ${count() - failed()}/${count()} passed; screenshots in ${shots}`)
 process.exit(failed() === 0 ? 0 : 1)

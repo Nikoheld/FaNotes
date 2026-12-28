@@ -5,17 +5,17 @@
 // always equals the engine's state, so no upload or conflict follows a restart.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { root, startSite } from './lib/desktop-flow.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 globalThis.window = Object.assign(Object.create(null), {
   setTimeout: (...args) => setTimeout(...args), clearTimeout: (...args) => clearTimeout(...args),
   addEventListener: () => undefined, removeEventListener: () => undefined,
   fanotes: { platform: 'test' }, location: { origin: 'http://127.0.0.1' },
 })
-const temporary = tempFolder('sync-state-writes-')
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'sync-state-writes-'))
 const site = await startSite(temporary)
 const vite = await createServer({ root, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 try {
@@ -72,6 +72,6 @@ try {
 } finally {
   await vite.close()
   await site.stop()
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true })
 }
 process.exit(0)

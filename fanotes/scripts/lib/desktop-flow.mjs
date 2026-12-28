@@ -253,7 +253,7 @@ const freePort = (start) => new Promise((resolve) => {
 export const startSite = async (profileBase, preferredPort = Number(process.env.FANOTES_FLOW_SITE_PORT) || 18_996) => {
   const port = await freePort(preferredPort)
   const { spawn: spawnChild } = await import('node:child_process')
-  const data = tempFolder('site-', profileBase)
+  const data = fs.mkdtempSync(path.join(profileBase, 'site-'))
   const dirs = Object.fromEntries(['sync', 'mcp', 'shares', 'backups', 'analytics', 'profiles'].map((name) => [name, path.join(data, name)]))
   Object.values(dirs).forEach((directory) => fs.mkdirSync(directory, { recursive: true }))
   const enrollment = path.join(data, 'enrollment-token')
@@ -285,7 +285,7 @@ export const startSite = async (profileBase, preferredPort = Number(process.env.
     origin,
     data,
     output: () => output,
-    stop: async () => { child.kill('SIGTERM'); await sleep(300); removeFolder(data) },
+    stop: async () => { child.kill('SIGTERM'); await sleep(300); fs.rmSync(data, { recursive: true, force: true }) },
   }
 }
 

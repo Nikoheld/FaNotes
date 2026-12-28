@@ -16,12 +16,12 @@ import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import JSZip from 'jszip'
 import { connectApp } from './lib/connect-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -32,8 +32,8 @@ const { pptxToHtml } = require('../electron/office-pptx-html.cjs')
 const convert = require('../electron/office-convert.cjs')
 const famdMain = require('../electron/famd.cjs')
 
-const temporary = tempFolder('fanotes-office-')
-if (process.env.OFFICE_KEEP === '1') process.env.KEEP_TEMP = '1'
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-office-'))
+process.on('exit', () => { if (process.env.OFFICE_KEEP === '1') return; try { fs.rmSync(temporary, { recursive: true, force: true }) } catch { /* best effort */ } })
 
 // ---- synthetic Office files ---------------------------------------------------------------------------------------
 
@@ -388,14 +388,14 @@ assert.ok(!engines.isOfficeTempName('Ordner/Bericht.docx'))
   assert.equal(engines.buildComCommand('word', 'a', 'b', { pidFile: '/t/x.pid' }).env.FANOTES_OFFICE_PID_FILE, '/t/x.pid')
   assert.equal(engines.buildComCommand('word', 'a', 'b').imageName, 'WINWORD.EXE')
   assert.match(engines.buildComCommand('powerpoint', 'a', 'b').script, /Get-Process -Name POWERPNT/u)
-  const pidDir = tempFolder('pid-')
+  const pidDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pid-'))
   const pidFile = path.join(pidDir, 'p')
   assert.equal(engines.readOfficePid(pidFile), null, 'missing file')
   for (const [text, expected] of [['4242\r\n', 4242], ['abc', null], ['0', null], ['12 34', null], ['', null]]) {
     fs.writeFileSync(pidFile, text)
     assert.equal(engines.readOfficePid(pidFile), expected, JSON.stringify(text))
   }
-  removeFolder(pidDir)
+  fs.rmSync(pidDir, { recursive: true, force: true })
   const word = engines.buildComCommand('word', 'a.docx', 'a.pdf').script
   assert.match(word, /Word\.Application/u)
   assert.match(word, /Documents\.Open\(\$src, \$false, \$true, \$false\)/u, 'read-only, no recent file')

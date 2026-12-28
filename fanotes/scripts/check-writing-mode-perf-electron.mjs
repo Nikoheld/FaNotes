@@ -36,7 +36,6 @@ import { fileURLToPath } from 'node:url'
 import { writeNovel } from './lib/writing-novel.mjs'
 import { connectApp } from './lib/connect-app.mjs'
 import { pauseMeter } from './lib/window-pauses.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -95,7 +94,7 @@ const summarize = (values) => ({ n: values.length, p50: round(quantile(values, 0
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const runOnce = async (runIndex) => {
-  const temporary = tempFolder('fanotes-writing-perf-')
+  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-writing-perf-'))
   const home = path.join(temporary, 'home')
   const configHome = path.join(temporary, 'config')
   const runtime = path.join(temporary, 'runtime')
@@ -418,7 +417,7 @@ const runOnce = async (runIndex) => {
     try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') }
     await sleep(800)
     try { process.kill(-child.pid, 'SIGKILL') } catch { /* already gone */ }
-    removeFolder(temporary)
+    fs.rmSync(temporary, { recursive: true, force: true })
     load.after = os.loadavg().map((value) => round(value, 2))
   }
   return result

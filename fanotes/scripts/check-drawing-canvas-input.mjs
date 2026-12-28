@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
 import { headlessPage } from './lib/headless-page.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.resolve(appRoot, '..')
-const temporary = tempFolder('fanotes-drawing-input-')
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-drawing-input-'))
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
 let chromium
@@ -122,5 +122,10 @@ try {
     chromium.kill('SIGTERM')
     await Promise.race([closed, wait(2_000)])
   }
-  removeFolder(temporary)
+  fs.rmSync(temporary, {
+    recursive: true,
+    force: true,
+    maxRetries: 20,
+    retryDelay: 100,
+  })
 }

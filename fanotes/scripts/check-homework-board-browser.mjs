@@ -2,17 +2,17 @@
 // that arrives from another device while the page is open is shown and survives the next edit here.
 // Usage: node scripts/check-homework-board-browser.mjs   Env: FANOTES_PLAYWRIGHT, FANOTES_CHROMIUM, FANOTES_CHECK_PORT.
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'vite'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const chromiumPath = process.env.FANOTES_CHROMIUM ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
 let chromium
 try { ({ chromium } = createRequire(import.meta.url)(process.env.FANOTES_PLAYWRIGHT ?? 'playwright-core')) } catch { console.log('homework-board-browser: skipped (no playwright-core)'); process.exit(77) }
 // Its own package cache: a check that ran before leaves a half one, and the page then loads with two copies of React.
-const cacheDir = tempFolder('fanotes-homework-vite-')
+const cacheDir = mkdtempSync(join(tmpdir(), 'fanotes-homework-vite-'))
 const server = await createServer({ cacheDir, logLevel: 'error', server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 5354) } })
 await server.listen()
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`
@@ -90,5 +90,5 @@ try {
 } finally {
   await browser.close()
   await server.close()
-  removeFolder(cacheDir)
+  rmSync(cacheDir, { recursive: true, force: true })
 }

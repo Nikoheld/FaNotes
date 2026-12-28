@@ -10,9 +10,9 @@
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { refreshLinuxLauncherIcon, refreshWindowsLauncherIcons } = require('../electron/launcher-icons.cjs')
-const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 const root = path.resolve(__dirname, '..', '..')
 const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
@@ -132,7 +132,7 @@ assert.match(fs.readFileSync(path.join(root, 'fanotes/build/installer.nsh'), 'ut
 
 // Linux: the managed launcher follows the packaged icon after an update.
 async function linux() {
-  const tmp = tempFolder('fanotes-icons-')
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-icons-'))
   try {
     const data = path.join(tmp, 'share')
     const applications = path.join(data, 'applications')
@@ -171,13 +171,13 @@ async function linux() {
     assert.equal(fs.readFileSync(oldIcon, 'utf8'), 'old-logo')
     assert.equal(fs.readFileSync(desktop, 'utf8'), '[Desktop Entry]\nName=FaNotes\nIcon=custom\n')
   } finally {
-    removeFolder(tmp)
+    fs.rmSync(tmp, { recursive: true, force: true })
   }
 }
 
 // Windows: shortcuts that point at this exe are rewritten once per version, others are not.
 async function windows() {
-  const tmp = tempFolder('fanotes-icons-')
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-icons-'))
   try {
     const appData = path.join(tmp, 'AppData')
     const programs = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
@@ -208,7 +208,7 @@ async function windows() {
     assert.equal(await refreshWindowsLauncherIcons(args), -1, 'same version is not refreshed twice')
     assert.equal(await refreshWindowsLauncherIcons({ ...args, version: '2026.12.2' }), 3, 'a new version refreshes again')
   } finally {
-    removeFolder(tmp)
+    fs.rmSync(tmp, { recursive: true, force: true })
   }
 }
 

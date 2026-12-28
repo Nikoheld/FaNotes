@@ -12,12 +12,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, launch, openFile, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const { ok, failed } = createReporter()
 const shots = process.env.FANOTES_COLLAB_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
-const base = tempFolder('collab-e2e-')
+const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'collab-e2e-'))
 // A synthetic id: requests the app makes before the test routes it to the local site must not touch a real share.
 const ID = Array.from({ length: 32 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('')
 const NOTE = 'Französisch/Hotel.md'
@@ -170,6 +169,6 @@ try {
   await site.stop().catch(() => undefined)
   owner.dispose()
   joiner.dispose()
-  removeFolder(base)
+  fs.rmSync(base, { recursive: true, force: true })
 }
 process.exit(failed() ? 1 : 0)

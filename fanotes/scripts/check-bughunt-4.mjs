@@ -7,6 +7,7 @@
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -14,7 +15,6 @@ import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { createServer } from 'vite'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -25,7 +25,7 @@ const test = async (name, body) => {
 }
 
 const vite = await createServer({ root, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
-const tmp = tempFolder('bughunt-4-')
+const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'bughunt-4-'))
 try {
   await test('V1 sync host: a cycle bound to vault A cannot read, write, remove or scan once the root is B', async () => {
     const { createSyncHost } = require('../electron/sync.cjs')
@@ -344,7 +344,7 @@ setTimeout(() => app.exit(2), 60000)`)
   })
 } finally {
   await vite.close()
-  removeFolder(tmp)
+  fs.rmSync(tmp, { recursive: true, force: true })
 }
 
 for (const [status, name, error] of results) console.log(`${status} ${name}${error ? ` -> ${String(error.stack ?? error).split('\n').slice(0, 5).join(' | ')}` : ''}`)

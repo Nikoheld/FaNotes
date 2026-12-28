@@ -15,14 +15,13 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, openFile, sleep, startSite, stop, SYNC_HOST, until, waitPdfRendered } from './lib/desktop-flow.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const famd = require('../electron/famd.cjs')
 const { ok, failed } = createReporter()
 const shots = process.env.FANOTES_SHARE_FILES_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
-const base = tempFolder('share-files-e2e-')
+const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'share-files-e2e-'))
 const OWNER_ID = 'cd'.repeat(16)
 const PDF = makePdf(['[0 0 595 842]', '[0 0 595 842]'], 'Aufgabe')
 // A valid 2x2 PNG (blue pixels).
@@ -420,6 +419,6 @@ try {
   await site.stop().catch(() => undefined)
   owner.dispose()
   joiner.dispose()
-  removeFolder(base)
+  fs.rmSync(base, { recursive: true, force: true })
 }
 process.exit(failed() ? 1 : 0)

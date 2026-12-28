@@ -6,16 +6,16 @@ import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 // Playwright is not an app dependency: set PLAYWRIGHT_CORE to its entry file, or install it next to the app.
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const executable = path.join(root, 'node_modules', 'electron', 'dist', 'electron')
-const temporary = tempFolder('fanotes-fullscreen-')
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-fullscreen-'))
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -98,7 +98,7 @@ try {
   try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') }
   await sleep(800)
   try { process.kill(-child.pid, 'SIGKILL') } catch { /* already gone */ }
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true })
 }
 console.log(`${results.filter(Boolean).length}/${results.length} passed`)
 process.exit(results.some((pass) => !pass) ? 1 : 0)

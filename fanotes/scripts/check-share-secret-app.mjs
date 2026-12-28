@@ -8,13 +8,12 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, launch, openFile, quit, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const { ok, failed } = createReporter()
 const keyring = process.env.FANOTES_KEYRING === '1'
 // Nothing of this run may reach a real server, not even before the test routes the site.
 const ARGS = ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', ...(keyring ? ['--password-store=gnome-libsecret'] : [])]
-const base = tempFolder('share-secret-app-')
+const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'share-secret-app-'))
 const site = await startSite(base)
 
 const made = ['Alpha', 'Beta', 'Gamma'].map((name) => ({ name, id: randomBytes(16).toString('hex'), ownerKey: randomBytes(32).toString('base64url'), text: `# ${name}\n\nSynthetischer Text ${name}.` }))
@@ -170,6 +169,6 @@ try {
   if (running) await stop(running.app, running.browser).catch(() => undefined)
   await site.stop().catch(() => undefined)
   profile.dispose()
-  removeFolder(base)
+  fs.rmSync(base, { recursive: true, force: true })
 }
 process.exit(failed() ? 1 : 0)

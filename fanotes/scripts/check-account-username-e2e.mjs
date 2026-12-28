@@ -11,12 +11,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, openFile, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const { ok, failed } = createReporter()
 const shots = process.env.FANOTES_ACCOUNT_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
-const base = tempFolder('account-username-e2e-')
+const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'account-username-e2e-'))
 const ID = Array.from({ length: 32 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('')
 const NOTE = 'Gemeinsam/Hotel.md'
 const TEXT = "# Hotel\n\nA) Bonjour, je voudrais réserver une chambre.\nB) Pour combien de nuits ?"
@@ -204,6 +203,6 @@ try {
   deviceA.dispose()
   deviceB.dispose()
   owner.dispose()
-  removeFolder(base)
+  fs.rmSync(base, { recursive: true, force: true })
 }
 process.exit(failed() ? 1 : 0)

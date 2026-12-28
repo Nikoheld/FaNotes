@@ -20,6 +20,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const http = require('node:http')
+const os = require('node:os')
 const path = require('node:path')
 const { EventEmitter } = require('node:events')
 const { spawn, spawnSync } = require('node:child_process')
@@ -27,7 +28,6 @@ const { createDeltaPatch } = require('./create-delta.cjs')
 const { createUpdateManager, githubReleaseAssetUrl, stableStringify, WINDOWS_INSTALLER_HELPER, WINDOWS_LAUNCHER, WINDOWS_SWAP_HELPER } = require('../electron/updater.cjs')
 const { createUpdateLocks, isPidAlive, waitForInstallToFinish } = require('../electron/update-lock.cjs')
 const { BACKOFF_BASE_MS, LOG_FILE, MAX_LOG_BYTES, appendLog, backoffDelay, detectMeteredConnection, loopbackFetch, readStatus, readUpdateSettings, runBackgroundUpdate } = require('../electron/background-update.cjs')
-const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 // The updater looks the host up to name the cause of a failure. A machine that resolves GitHub to a local address
 // (some CI runners do) would turn every failure here into "the school network catches the name".
@@ -267,7 +267,7 @@ const waitForInstall = async (profile, timeoutMs = 60_000) => {
 }
 
 async function main() {
-  const temporary = tempFolder('fanotes-background-update-')
+  const temporary = await fsp.mkdtemp(path.join(os.tmpdir(), 'fanotes-background-update-'))
   const github = createFakeGithub()
   const origin = await github.listen()
   const fetchImpl = loopbackFetch(origin)
@@ -655,7 +655,7 @@ async function main() {
   } finally {
     for (const child of children) child.kill()
     await github.close()
-    removeFolder(temporary)
+    await fsp.rm(temporary, { recursive: true, force: true })
   }
 }
 

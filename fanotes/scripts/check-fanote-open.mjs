@@ -6,12 +6,12 @@
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync, existsSync, statSync, mkdirSync, writeFileSync, symlinkSync, readdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, existsSync, statSync, mkdirSync, writeFileSync, symlinkSync, readdirSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -24,7 +24,7 @@ const results = []
 const test = async (name, body) => {
   try { await body(); results.push(['PASS', name]) } catch (error) { results.push(['FAIL', name, error]) }
 }
-const scratch = tempFolder('fanote-open-')
+const scratch = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanote-open-'))
 let counter = 0
 const fresh = () => {
   counter += 1
@@ -300,7 +300,7 @@ await test('mime XML is well-formed and says what doc 12 says', async () => {
   assert.equal(Buffer.from(bytes.subarray(30, 30 + value.length)).toString('latin1'), value)
 })
 
-removeFolder(scratch)
+rmSync(scratch, { recursive: true, force: true })
 let failed = 0
 for (const [status, name, error] of results) {
   console.log(`${status} ${name}`)

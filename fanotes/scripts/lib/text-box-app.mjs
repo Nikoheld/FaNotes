@@ -6,11 +6,11 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { endWithCheck } from './end-with-check.mjs'
 import { connectApp } from './connect-app.mjs'
-import { removeFolder, tempFolder } from './temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const require = createRequire(import.meta.url)
@@ -36,7 +36,7 @@ export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) 
           : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
   if (missing) { console.log(`${label}: skipped (${missing})`); return null }
 
-  const temporary = tempFolder('fanotes-tb-')
+  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tb-'))
   const home = path.join(temporary, 'home')
   const configHome = path.join(temporary, 'config')
   const runtime = path.join(temporary, 'runtime')
@@ -121,7 +121,7 @@ export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) 
     try { process.kill(-app.child.pid, 'SIGTERM') } catch { /* already gone */ }
     await sleep(1500)
   }
-  app.cleanup = () => removeFolder(temporary)
+  app.cleanup = () => fs.rmSync(temporary, { recursive: true, force: true })
   /** The boxes stored in `Name.famd` right now. */
   app.storedFields = (name) => parseFamd(fs.readFileSync(path.join(vault, `${name}.famd`), 'utf8')).payload?.textFields ?? []
   /** Opens `Name.famd` and waits for `count` laid-out boxes. */

@@ -2,11 +2,11 @@
 // Part 2 (FANOTES_BUGHUNT_BROWSER=1, needs chromium and playwright-core in PLAYWRIGHT_CORE) drives the real web vault.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -17,7 +17,7 @@ const test = async (name, body) => {
 }
 
 const vite = await createServer({ root, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
-const tmp = tempFolder('bughunt-3-app-')
+const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'bughunt-3-app-'))
 try {
   const names = await vite.ssrLoadModule('/src/lib/webNoteNames.ts')
   const commands = await vite.ssrLoadModule('/src/writing/editor/commands.ts')
@@ -254,7 +254,7 @@ try {
   if (process.env.FANOTES_BUGHUNT_BROWSER === '1') await import('./check-bughunt-3-app-browser.mjs').then((module) => module.run(vite, test, tmp))
 } finally {
   await vite.close()
-  removeFolder(tmp)
+  fs.rmSync(tmp, { recursive: true, force: true })
 }
 
 let failed = 0

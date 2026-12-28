@@ -2,15 +2,15 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const AUDIT_PIN = '9dfae6d2d15af3004d85e7a30e9bb6c4a182ef8362ab3a2eb73ca875be5c5f2c'
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.resolve(appRoot, '..')
-const temporary = tempFolder('fanotes-personal-audit-')
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-personal-audit-'))
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
 
@@ -65,5 +65,10 @@ try {
     assert.ok(result.hintedAccuracy >= 95, `Die längengeführte persönliche Erkennung besteht den Holdout nicht: ${JSON.stringify(result)}`)
   }
 } finally {
-  removeFolder(temporary)
+  fs.rmSync(temporary, {
+    recursive: true,
+    force: true,
+    maxRetries: 12,
+    retryDelay: 100,
+  })
 }

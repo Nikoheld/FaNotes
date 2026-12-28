@@ -10,7 +10,6 @@ import path from 'node:path'
 import { createProfile, createReporter, sleep, startSite, startSyncFront, until } from './lib/desktop-flow.mjs'
 import { Device, acceptShare, shareToEdit } from './lib/share-device.mjs'
 import { registerAccount } from './lib/user-share-steps.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1500, previewIdleMs: 600_000 })
 const { emptyFamdPayload, serializeFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
@@ -48,7 +47,7 @@ const tally = (strokes, height) => {
 /** `join`: ms from the friend's yes to the undo; 'away': the note is shared while the owner is in another one; null: the whole way. */
 const run = async (format, join) => {
   const ok = (name, pass, detail) => report(`${format}${join === null ? '' : join === 'away' ? ', shared while another note is open' : `, undo ${join} ms after the friend accepted`}: ${name}`, pass, detail)
-  const base = tempFolder('note-insert-live-')
+  const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'note-insert-live-'))
   const site = await startSite(base)
   const profiles = [createProfile('nil-owner-', { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote', shapeSnapSensitivity: 0 }), createProfile('nil-friend-', { diagnosticsNoticeSeen: true, shapeSnapSensitivity: 0 })]
   const own = Array.from({ length: COUNT }, (_, index) => wave(80 + (index % 5) * 150, topOf(index), 120, OWN, pressureOf(index)))
@@ -191,7 +190,7 @@ const run = async (format, join) => {
     await owner.kill().catch(() => undefined); await friend.kill().catch(() => undefined)
     await site.stop()
     for (const profile of profiles) profile.dispose()
-    removeFolder(base)
+    fs.rmSync(base, { recursive: true, force: true })
   }
 }
 

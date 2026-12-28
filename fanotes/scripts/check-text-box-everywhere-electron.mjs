@@ -10,10 +10,10 @@
 import './lib/test-run.cjs'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import { captureDownload } from './lib/desktop-flow.mjs'
 import { paragraph, sleep, startTextBoxApp } from './lib/text-box-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const JSZip = require('jszip')
@@ -66,7 +66,7 @@ for (const name of ['Rettung', 'Notanker']) {
 const canLock = process.platform !== 'win32' && process.getuid() !== 0
 const shots = process.env.FANOTES_SHOT_DIR
 if (shots) fs.mkdirSync(shots, { recursive: true })
-const downloads = tempFolder('fanotes-tb-out-')
+const downloads = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tb-out-'))
 const shot = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, name) }) }
 let failed = 0
 const check = (label, condition, detail = '') => {
@@ -436,7 +436,7 @@ try {
 } finally {
   await app.quit()
   app.cleanup()
-  removeFolder(downloads)
+  fs.rmSync(downloads, { recursive: true, force: true })
 }
 console.log(failed ? `text boxes everywhere: ${failed} failed` : 'text boxes everywhere: ok')
 process.exit(failed ? 1 : 0)

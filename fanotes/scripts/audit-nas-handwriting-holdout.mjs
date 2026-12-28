@@ -7,11 +7,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const holdoutRoot = path.resolve(process.env.FANOTES_NAS_HOLDOUT ?? '/mnt/truenas/Fabio/FaNotes Tests')
-const temporary = tempFolder('fanotes-nas-holdout-')
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-nas-holdout-'))
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
 const entryPath = path.join(temporary, 'entry.ts')
@@ -286,5 +285,5 @@ try {
     await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2_000))])
   }
   if (server) await new Promise((resolve) => server.close(resolve))
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 24, retryDelay: 100 })
 }

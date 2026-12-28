@@ -5,7 +5,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 // UJI Pen Characters v2, CC BY 4.0, DOI 10.24432/C5FG8S.
 // One pinned/local dataset is shared read-only by all serial child audits. Every
@@ -59,7 +58,7 @@ assert.equal(
 explicitWriters.forEach((writer) => {
   assert.match(writer, /^(?:trn|tst)_(?:UJI|UPV)_W\d+$/u, `Ungültiger UJI-Schreibendenname: ${writer}`)
 })
-const temporary = tempFolder('fanotes-uji-pair-multiwriter-')
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-uji-pair-multiwriter-'))
 const archive = path.join(temporary, 'uji.zip')
 const downloadedDataset = path.join(temporary, 'ujipenchars2.txt')
 
@@ -157,7 +156,8 @@ const terminateChildTree = (child, signal = 'SIGKILL') => {
 }
 
 const runWriter = async (writer, datasetPath) => {
-  const writerTemporary = tempFolder(`writer-${writer}-`, temporary)
+  const writerTemporary = path.join(temporary, `writer-${writer}`)
+  fs.mkdirSync(writerTemporary, { recursive: true })
   let stdout = ''
   let stderr = ''
   let stdoutBytes = 0
@@ -237,7 +237,7 @@ const runWriter = async (writer, datasetPath) => {
       terminateChildTree(activeChild)
       activeChild = null
     }
-    removeFolder(writerTemporary)
+    fs.rmSync(writerTemporary, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 })
   }
 }
 
@@ -328,7 +328,7 @@ const aggregateSummary = (summaries) => {
 
 const cleanup = () => {
   terminateChildTree(activeChild)
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 })
 }
 const onSigint = () => { cleanup(); process.exit(130) }
 const onSigterm = () => { cleanup(); process.exit(143) }

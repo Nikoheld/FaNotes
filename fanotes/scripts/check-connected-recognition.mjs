@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
 import { measureHostContention } from './fixtures/host-contention.mjs'
 import { singleEntryPlugin } from './fixtures/single-entry-plugin.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.resolve(appRoot, '..')
-const temporary = tempFolder('fanotes-connected-recognition-')
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-connected-recognition-'))
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
 // The guard exists to catch a hang, not to time the recognition: the test legitimately takes about a minute on an
@@ -474,5 +474,10 @@ try {
   }
 } finally {
   terminateChromiumTree('SIGKILL')
-  removeFolder(temporary)
+  fs.rmSync(temporary, {
+    recursive: true,
+    force: true,
+    maxRetries: 12,
+    retryDelay: 100,
+  })
 }

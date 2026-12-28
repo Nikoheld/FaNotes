@@ -5,6 +5,7 @@ const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
+const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { pipeline } = require('node:stream/promises')
@@ -12,7 +13,6 @@ const { applyDeltaPatch } = require('../electron/delta.cjs')
 const { createDeltaPatch } = require('./create-delta.cjs')
 const { EventEmitter } = require('node:events')
 const { collectRelaunchArgs, compareVersions, createUpdateManager, diagnoseUpdateFailure, githubReleaseAssetUrl, INSTALL_HELPER, isPrivateAddress, pickUpdateRelease, shouldReplaceManagedDesktopFile, stableStringify, verifyManifest, waitForChildSpawn } = require('../electron/updater.cjs')
-const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 const {
   EMPTY_NIGHTLY_CHANGELOG,
   DELTA_ROUTE_PATTERN,
@@ -35,7 +35,7 @@ const waitForProcess = (child) => new Promise((resolve, reject) => {
 })
 
 async function main() {
-  const temporary = tempFolder('fanotes-updater-test-')
+  const temporary = await fsp.mkdtemp(path.join(os.tmpdir(), 'fanotes-updater-test-'))
   try {
     const baseVersion = '2.16.0'
     const targetVersion = '2.17.0'
@@ -761,7 +761,7 @@ async function main() {
 
     console.log(`Updaterprüfung erfolgreich: signiertes ${DELTA_LABEL(delta.patchSizeBytes, targetBytes.length)}, Range-Fortsetzung, Beta übernimmt neuere Stable-Releases, automatische Fortsetzung nach Verbindungsabbruch, automatische Vollpaket-Ausweichroute, lokale Rekonstruktion, persistierter Seamless-Download, SHA-256, atomarer Rollback-Pfad und Diagnose blockierter Schul-WLAN-Downloads.`)
   } finally {
-    removeFolder(temporary)
+    await fsp.rm(temporary, { recursive: true, force: true })
   }
 }
 

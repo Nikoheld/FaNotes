@@ -13,7 +13,6 @@ const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 const root = path.resolve(__dirname, '..')
 const unpacked = path.join(root, 'release', 'linux-unpacked')
@@ -123,7 +122,7 @@ async function connect(port) {
 }
 
 async function launch() {
-  const home = tempFolder('fanotes-native-ocr-home-')
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-native-ocr-home-'))
   const port = 24_000 + Math.floor(Math.random() * 4_000)
   const xauthority = process.env.XAUTHORITY || path.join(os.homedir(), '.Xauthority')
   const app = spawn(path.join(unpacked, 'fanotes'), [LIVE_HOST_BLOCK, `--remote-debugging-port=${port}`], {
@@ -144,7 +143,7 @@ async function launch() {
       await Promise.race([new Promise((resolve) => app.once('exit', resolve)), wait(5_000)])
       if (app.exitCode === null && app.signalCode === null) app.kill('SIGKILL')
     }
-    removeFolder(home)
+    fs.rmSync(home, { recursive: true, force: true })
   }
   try {
     devtools = await connect(port)

@@ -13,11 +13,11 @@ import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildOcrIndexVault } from './ocr-index-fixture.mjs'
 import { connectApp } from './lib/connect-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -39,7 +39,7 @@ const MAX_WINDOW_GROWTH_MB = Number(process.env.FANOTES_MEMORY_MAX_WINDOW_GROWTH
 const MAX_HOST_LINGER_S = Number(process.env.FANOTES_MEMORY_MAX_LINGER_S || 75)
 const clock = Number(spawnSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).stdout) || 100
 
-const temporary = tempFolder('fanotes-memory-')
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-memory-'))
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -64,7 +64,7 @@ let output = ''
 child.stdout.on('data', (chunk) => { output += chunk })
 child.stderr.on('data', (chunk) => { output += chunk })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } removeFolder(temporary) }
+const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } fs.rmSync(temporary, { recursive: true, force: true }) }
 const fail = (message) => { console.error(`${message}\nelectron output (tail):\n${output.slice(-1200)}`); cleanup(); process.exit(1) }
 const watchdog = setTimeout(() => fail('watchdog: check did not finish in time'), Number(process.env.FANOTES_MEMORY_WATCHDOG_MS) || 7 * 60_000)
 

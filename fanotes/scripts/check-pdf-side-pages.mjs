@@ -19,7 +19,6 @@ import { fileURLToPath } from 'node:url'
 import { PDFDocument } from 'pdf-lib'
 import { createServer } from 'vite'
 import { connectApp } from './lib/connect-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -326,7 +325,7 @@ try {
 }
 const chromium = playwright.chromium ?? playwright.default.chromium
 
-const temporary = tempFolder('fanotes-side-')
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-side-'))
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -901,7 +900,7 @@ try {
   results.push(false)
 } finally {
   await stop(app, browser)
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true })
 }
 const failed = results.filter((result) => !result).length
 console.log(failed ? `pdf side pages: ${failed} desktop check(s) failed` : `pdf side pages: all ${results.length} desktop checks passed`)

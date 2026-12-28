@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { singleEntryPlugin } from './fixtures/single-entry-plugin.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const temporary = tempFolder('fanotes-handwriting-db-')
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-handwriting-db-'))
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
 const mime = new Map([
@@ -130,5 +130,5 @@ try {
   console.log('Handwriting database check passed: stale loads never fill the cache, every write path commits.')
 } finally {
   server?.close()
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true })
 }

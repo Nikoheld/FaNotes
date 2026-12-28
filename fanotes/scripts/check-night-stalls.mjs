@@ -8,11 +8,11 @@ import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
 import { pauseMeter } from './lib/window-pauses.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -30,7 +30,7 @@ const NOTES = Number(process.env.FANOTES_STALLS_NOTES || 400)
 const PDF_PAGES = 24
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-const temporary = tempFolder('fanotes-stalls-')
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-stalls-'))
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -270,5 +270,5 @@ try {
   try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
   await sleep(800)
   try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ }
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true })
 }

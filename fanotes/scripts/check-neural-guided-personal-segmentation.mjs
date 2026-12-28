@@ -2,15 +2,15 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { singleEntryPlugin } from './fixtures/single-entry-plugin.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspace = path.resolve(root, '..')
-const temporary = tempFolder('fanotes-guided-segmentation-')
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-guided-segmentation-'))
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
 let server
@@ -171,5 +171,5 @@ try {
   console.log(`Neuronengeführte persönliche Segmentierung: ${result.unguided} → ${result.guided} → ${result.integratedText} (${result.integratedSource}); verbundenes Raster → ${result.connectedRasterPrediction}.`)
 } finally {
   if (server) await new Promise((resolve) => server.close(resolve))
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 })
 }

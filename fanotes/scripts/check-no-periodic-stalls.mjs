@@ -22,13 +22,13 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildVault } from './lib-latency-vault.mjs'
 import { famdV1, inkDrawing, markdownNote, prng } from './bench-desktop/lib/fixture-formats.mjs'
 import { connectApp } from './lib/connect-app.mjs'
 import { pauseMeter } from './lib/window-pauses.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -57,7 +57,7 @@ const MAX_CHURN_HEAP_MB = Number(process.env.FANOTES_STALLS_MAX_CHURN_HEAP_MB ||
 const MAX_LISTENER_GROWTH = Number(process.env.FANOTES_STALLS_MAX_LISTENER_GROWTH || 3000)
 const MAX_INTERVAL_GROWTH = Number(process.env.FANOTES_STALLS_MAX_INTERVAL_GROWTH || 4)
 
-const temporary = tempFolder('fanotes-stalls-')
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-stalls-'))
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -88,7 +88,7 @@ let output = ''
 child.stdout.on('data', (chunk) => { output += chunk })
 child.stderr.on('data', (chunk) => { output += chunk })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } removeFolder(temporary) }
+const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } fs.rmSync(temporary, { recursive: true, force: true }) }
 const fail = (message) => { console.error(`${message}\nelectron output (tail):\n${output.slice(-1200)}`); cleanup(); process.exit(1) }
 const watchdog = setTimeout(() => fail('watchdog: check did not finish in time'), (IDLE_S + USE_S + (FANOTE ? CONVERT_MAX_S : 0)) * 1000 + 8 * 60_000)
 

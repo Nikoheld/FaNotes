@@ -18,10 +18,10 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const http = require('node:http')
+const os = require('node:os')
 const path = require('node:path')
 const { createUpdateManager, githubReleaseAssetUrl, stableStringify, UPDATE_EVENT } = require('../electron/updater.cjs')
 const { isPidAlive } = require('../electron/update-lock.cjs')
-const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 if (process.platform === 'win32') {
   console.log('Update-Ablaufprüfung übersprungen: der Linux-Helfer braucht /bin/sh.')
@@ -50,7 +50,7 @@ function buildPackage({ argsFile, startsOk = true, selfTestOk = true }) {
 }
 
 async function main() {
-  const root = tempFolder('fanotes-update-flow-')
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'fanotes-update-flow-'))
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519')
   const publicPem = publicKey.export({ type: 'spki', format: 'pem' })
   const keyId = crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16)
@@ -425,7 +425,7 @@ async function main() {
   } finally {
     server.close()
     server.closeAllConnections?.()
-    removeFolder(root)
+    await fsp.rm(root, { recursive: true, force: true })
   }
 }
 

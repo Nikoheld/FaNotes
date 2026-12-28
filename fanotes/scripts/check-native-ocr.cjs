@@ -7,7 +7,6 @@ const { once } = require('node:events')
 const fs = require('node:fs')
 const path = require('node:path')
 const { ENGINE, createFrameReader, createNativeOcrHost, encodeFrame, nativeOcrExecutable, nativeOcrRuntime } = require('../electron/native-ocr.cjs')
-const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 const root = path.resolve(__dirname, '..')
 const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8')
@@ -156,7 +155,7 @@ async function main() {
 
   // The executable gate: a sidecar that is not the build its runtime-manifest.json pins never starts.
   const os = require('node:os')
-  const scratch = tempFolder('fanotes-native-ocr-')
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-native-ocr-'))
   try {
     const copy = path.join(scratch, path.basename(executable))
     const copyManifest = path.join(scratch, 'runtime-manifest.json')
@@ -174,7 +173,7 @@ async function main() {
     await assert.rejects(attempt(), /Die native OCR-Laufzeit ist beschädigt\./u, 'a modified executable')
     assert.equal(spawned.length, 1, 'only the verified executable was spawned')
   } finally {
-    removeFolder(scratch)
+    fs.rmSync(scratch, { recursive: true, force: true })
   }
 
   console.log(`Native ONNX OCR: fanotes-ocr (ort, ONNX Runtime 1.21.0) als eigener Prozess, 2 begrenzte Threads, ${first.dims.join('×')} Ausgabewerte, maximal ${largest.toExponential(1)} Abweichung zu onnxruntime-node; SHA-256-Sperre aktiv; Linux-/Windows-Pakete ohne CUDA/DirectML-Ballast.`)

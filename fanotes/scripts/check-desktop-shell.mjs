@@ -2,12 +2,12 @@
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { readFileSync, mkdirSync, writeFileSync, chmodSync, existsSync, readdirSync, linkSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, readdirSync, rmSync, linkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -49,7 +49,7 @@ const read = (relative) => readFileSync(join(appRoot, relative), 'utf8')
 // D-9 / D-10: AppRun preamble never blocks a start; it explains a restricted user namespace and offers opt-ins.
 if (process.platform !== 'win32') {
   const { linuxAppRunPreamble, linuxNodeStart, linuxOzoneAppRunExecLine, linuxPackageLauncher } = require('../electron/startup-preflight.cjs')
-  const root = tempFolder('fanotes-apprun-')
+  const root = mkdtempSync(join(tmpdir(), 'fanotes-apprun-'))
   try {
     const bin = join(root, 'fanotes')
     writeFileSync(bin, '#!/bin/sh\nprintf "%s\\n" "$*" "${ELECTRON_OZONE_PLATFORM_HINT:-}"\n', { mode: 0o755 })
@@ -97,7 +97,7 @@ if (process.platform !== 'win32') {
       assert.match(done.stdout, /^node=\|--ozone-platform=x11\|--ozone-platform-hint=x11\|a\.md\|/u, `${file}: a normal start is unchanged`)
     }
   } finally {
-    removeFolder(root)
+    rmSync(root, { recursive: true, force: true })
   }
   assert.match(read('scripts/harden-appimage.cjs'), /linuxNodeStart\([\s\S]*linuxAppRunPreamble\(/, 'the AppImage launcher asks for a Node start first')
 }
@@ -105,7 +105,7 @@ if (process.platform !== 'win32') {
 // D-55: the Qwen helper finds python on PATH without spawning the `command` shell builtin.
 if (process.platform !== 'win32') {
   const { findOnPath } = require('../electron/qwen-vision.cjs')
-  const dir = tempFolder('fanotes-path-')
+  const dir = mkdtempSync(join(tmpdir(), 'fanotes-path-'))
   try {
     writeFileSync(join(dir, 'python3'), '#!/bin/sh\n', { mode: 0o755 })
     writeFileSync(join(dir, 'notexec'), 'x', { mode: 0o644 })
@@ -114,14 +114,14 @@ if (process.platform !== 'win32') {
     assert.equal(findOnPath('python3', '/nonexistent'), null)
     assert.equal(findOnPath('../python3', dir), null)
   } finally {
-    removeFolder(dir)
+    rmSync(dir, { recursive: true, force: true })
   }
 }
 
 // D-54b: a timed-out engine takes its whole process group with it (soffice -> soffice.bin).
 if (process.platform !== 'win32') {
   const { runProcess } = require('../electron/office-engines.cjs')
-  const dir = tempFolder('fanotes-pg-')
+  const dir = mkdtempSync(join(tmpdir(), 'fanotes-pg-'))
   try {
     const pidFile = join(dir, 'grandchild.pid')
     const result = await runProcess({ command: '/bin/sh', args: ['-c', `sleep 30 & echo $! > "${pidFile}"; wait`], timeoutMs: 600 })
@@ -132,7 +132,7 @@ if (process.platform !== 'win32') {
     try { process.kill(grandchild, 0) } catch { alive = false }
     assert.equal(alive, false, 'the grandchild process is gone')
   } finally {
-    removeFolder(dir)
+    rmSync(dir, { recursive: true, force: true })
   }
 }
 
@@ -207,7 +207,7 @@ if (process.platform !== 'win32') {
 // D-15 / D-16 / D-17: the Linux install helper keeps the app launchable on every failure path.
 if (process.platform !== 'win32') {
   const { INSTALL_HELPER } = require('../electron/updater.cjs')
-  const root = tempFolder('fanotes-helper-')
+  const root = mkdtempSync(join(tmpdir(), 'fanotes-helper-'))
   try {
     const helper = join(root, 'install.sh')
     writeFileSync(helper, INSTALL_HELPER, { mode: 0o700 })
@@ -284,7 +284,7 @@ if (process.platform !== 'win32') {
       assert.equal(existsSync(foreign), true, 'a launcher entry the user wrote is never deleted')
     }
   } finally {
-    removeFolder(root)
+    rmSync(root, { recursive: true, force: true })
   }
 }
 

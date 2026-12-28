@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
 import { singleEntryPlugin } from './fixtures/single-entry-plugin.mjs'
 import { headlessPage } from './lib/headless-page.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const desktopPlatform = process.env.FANOTES_TTH_PLATFORM || (process.env.FANOTES_TTH_LINUX === '1' ? 'linux' : '')
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -36,7 +36,7 @@ const structural = () => {
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
 
 const runDialog = async () => {
-  const temporary = tempFolder('fanotes-tth-dialog-')
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-tth-dialog-'))
   const output = path.join(temporary, 'dist')
   const profile = path.join(temporary, 'chromium')
   let chromium
@@ -225,7 +225,7 @@ const runDialog = async () => {
       chromium.kill('SIGTERM')
       await Promise.race([closed, wait(2_000)])
     }
-    removeFolder(temporary)
+    fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
 }
 

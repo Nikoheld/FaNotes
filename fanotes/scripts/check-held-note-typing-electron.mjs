@@ -9,10 +9,10 @@ import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { archiveOf, convertFixtureVault, readNoteText, workingCopyOf } = await import('./lib/fanote-fixture.mjs')
@@ -35,7 +35,7 @@ const chromium = playwright.chromium ?? playwright.default.chromium
 const shots = process.env.SWITCH_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 
-const temporary = tempFolder('fanotes-switch-sections-')
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-switch-sections-'))
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const until = async (check, timeout = 20_000) => {
   const end = Date.now() + timeout
@@ -381,7 +381,7 @@ try {
   await app.quit()
 } finally {
   stopAll()
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true })
 }
 console.log(`held note typing: ${results.filter(Boolean).length}/${results.length} passed`)
 process.exit(results.every(Boolean) ? 0 : 1)

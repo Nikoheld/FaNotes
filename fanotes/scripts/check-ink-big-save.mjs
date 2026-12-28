@@ -11,10 +11,10 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -50,7 +50,7 @@ const POINTS = 60
 const failures = []
 
 const runScenario = async ({ name, format, points: wanted, refused }) => {
-  const temporary = tempFolder('fanotes-ink-big-')
+  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-ink-big-'))
   const home = path.join(temporary, 'home')
   const configHome = path.join(temporary, 'config')
   const runtime = path.join(temporary, 'runtime')
@@ -188,7 +188,7 @@ const runScenario = async ({ name, format, points: wanted, refused }) => {
       await session.stop()
     }
   }
-  removeFolder(temporary)
+  fs.rmSync(temporary, { recursive: true, force: true })
 }
 
 for (const scenario of scenarios) {

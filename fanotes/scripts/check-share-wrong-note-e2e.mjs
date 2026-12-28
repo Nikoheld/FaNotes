@@ -7,7 +7,6 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, quit, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_000, previewIdleMs: 600_000 })
 const { ok, failed } = createReporter()
@@ -20,7 +19,7 @@ const strokes = (count, points) => Array.from({ length: count }, (_, index) => (
 }))
 const now = '2026-03-01T10:00:00.000Z'
 const inkPage = (list) => famd.serializeFamd('', { updatedAt: now, ink: { schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 1273, strokes: list, createdAt: now, updatedAt: now } })
-const base = tempFolder('wrong-note-')
+const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'wrong-note-'))
 const site = await startSite(base)
 const profile = createProfile('wn-', { experimentalFanoteFormat: true })
 const at = (name) => path.join(profile.vault, 'Mathe', name)
@@ -255,6 +254,6 @@ try {
   if (app) await stop(app, null).catch(() => undefined)
   await site.stop().catch(() => undefined)
   profile.dispose()
-  removeFolder(base)
+  fs.rmSync(base, { recursive: true, force: true })
 }
 process.exit(failed() ? 1 : 0)

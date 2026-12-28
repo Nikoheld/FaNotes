@@ -14,13 +14,13 @@
 import './lib/test-run.cjs'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { singleEntryPlugin } from './fixtures/single-entry-plugin.mjs'
 import { connectApp } from './lib/connect-app.mjs'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const skip = (why) => { console.log(`dialog-shell: skipped (${why})`); process.exit(77) }
@@ -420,7 +420,7 @@ const freePort = () => new Promise((resolve, reject) => {
 
 const runHarness = async () => {
   console.log('harness (work requests, add-on prompt, OneNote import, share dialogs, presence popover, pen menu)')
-  const temporary = tempFolder('dialog-shell-harness-')
+  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'dialog-shell-harness-'))
   const output = path.join(temporary, 'dist')
   try {
     const entry = path.join(appRoot, 'scripts/fixtures/dialog-shell-harness.tsx')
@@ -551,7 +551,7 @@ const runHarness = async () => {
       }
     }
   } finally {
-    removeFolder(temporary)
+    fs.rmSync(temporary, { recursive: true, force: true })
   }
 }
 

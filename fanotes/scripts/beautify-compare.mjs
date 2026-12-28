@@ -6,12 +6,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = process.env.BEAUTIFY_COMPARE ?? os.tmpdir()
 const esbuild = await import('esbuild')
-const workDir = tempFolder('fanotes-beautify-compare-')
+const workDir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-beautify-compare-'))
 const bundlePath = path.join(workDir, 'harness.mjs')
 await esbuild.build({
   entryPoints: [path.join(appRoot, 'scripts', 'fixtures', 'ink-eval-harness.ts')],
@@ -269,6 +268,6 @@ try {
   }, { blocks, levels: painted })
   fs.writeFileSync(path.join(outDir, 'beautify-compare.png'), Buffer.from(dataUrl.split(',')[1], 'base64'))
 } finally { await browser.close() }
-removeFolder(workDir)
+fs.rmSync(workDir, { recursive: true, force: true })
 console.table(table)
 console.log(path.join(outDir, 'beautify-compare.png'))
