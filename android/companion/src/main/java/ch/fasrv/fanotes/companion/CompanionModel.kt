@@ -1109,7 +1109,11 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         viewModelScope.launch {
             val result = graph.commute.edit(change, threshold) { graph.stillCommuteOwner(owner) }
             commuteSaving = false
-            if (result.isSuccess) onDone()
+            if (result.isSuccess) {
+                // Nobody waits for the boards of a stored route: they load on their own.
+                graph.scope.launch { graph.commute.refresh(force = true) }
+                onDone()
+            }
             else message = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.commute_save_failed)
         }
     }
@@ -1826,16 +1830,24 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         ?: listView.takeIf { it.together == form.together && it.schools == form.schools }
         ?: if (form.together) null else SchoolView(false, form.schools, null)
 
-    fun saveOwnGrade(grade: OwnGrade, view: SchoolView = listView) {
-        val clean = GradeBook(own = listOf(grade)).normalized().own.singleOrNull() ?: return
-        editBook(view) { book -> book.copy(own = book.own.filterNot { it.id == clean.id } + clean) }
+    /** For a mark's dialog, which has to know: written at once, false when nothing was stored. */
+    private fun storeMark(view: SchoolView, change: (GradeBook) -> GradeBook): Boolean {
+        val stored = runCatching { graph.editGradeBook(graph.refreshed(view), change) }.getOrDefault(false)
+        if (stored && view.sameSchools(listView)) gradeBook = change(gradeBook)
+        reload()
+        return stored
+    }
+
+    fun saveOwnGrade(grade: OwnGrade, view: SchoolView = listView): Boolean {
+        val clean = GradeBook(own = listOf(grade)).normalized().own.singleOrNull() ?: return false
+        return storeMark(view) { book -> book.copy(own = book.own.filterNot { it.id == clean.id } + clean) }
     }
 
     fun deleteOwnGrade(id: String) = editBook(listView) { book -> book.copy(own = book.own.filterNot { it.id == id }) }
 
-    fun saveCollectiveGrade(grade: CollectiveGrade, view: SchoolView = listView) {
-        val clean = GradeBook(collective = listOf(grade)).normalized().collective.singleOrNull() ?: return
-        editBook(view) { book -> book.copy(collective = book.collective.filterNot { it.id == clean.id } + clean) }
+    fun saveCollectiveGrade(grade: CollectiveGrade, view: SchoolView = listView): Boolean {
+        val clean = GradeBook(collective = listOf(grade)).normalized().collective.singleOrNull() ?: return false
+        return storeMark(view) { book -> book.copy(collective = book.collective.filterNot { it.id == clean.id } + clean) }
     }
 
     fun deleteCollectiveGrade(id: String) = editBook(listView) { book -> book.copy(collective = book.collective.filterNot { it.id == id }) }

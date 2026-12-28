@@ -187,6 +187,7 @@
     <string name="discard_route_body">Your changes will be lost.</string>
     <string name="discard_changes_title">Discard your changes?</string>
     <string name="keep_editing">Keep editing</string>
+    <string name="mark_not_saved">The mark could not be saved.</string>
     <string name="diagnostic_remote_standard">Standard delivery</string>
     <string name="diagnostic_reset_done">Diagnostic mode is off. Local test state and the server test rows were removed.</string>
     <string name="diagnostic_reset_local">Diagnostic mode is off. Local test state was removed.</string>

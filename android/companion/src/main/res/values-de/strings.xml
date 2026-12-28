@@ -187,6 +187,7 @@
     <string name="discard_route_body">Deine Änderungen gehen verloren.</string>
     <string name="discard_changes_title">Änderungen verwerfen?</string>
     <string name="keep_editing">Weiter bearbeiten</string>
+    <string name="mark_not_saved">Die Note konnte nicht gespeichert werden.</string>
     <string name="diagnostic_remote_standard">Standard-Zustellung</string>
     <string name="diagnostic_reset_done">Der Diagnosemodus ist aus. Lokaler Teststand und die Testzeilen auf dem Server wurden entfernt.</string>
     <string name="diagnostic_reset_local">Der Diagnosemodus ist aus. Der lokale Teststand wurde entfernt.</string>

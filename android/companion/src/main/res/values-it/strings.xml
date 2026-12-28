@@ -187,6 +187,7 @@
     <string name="discard_route_body">Le modifiche andranno perse.</string>
     <string name="discard_changes_title">Scartare le modifiche?</string>
     <string name="keep_editing">Continua a modificare</string>
+    <string name="mark_not_saved">Impossibile salvare il voto.</string>
     <string name="diagnostic_remote_standard">Recapito standard</string>
     <string name="diagnostic_reset_done">La modalità diagnostica è disattivata. Lo stato di test locale e le righe di test sul server sono stati rimossi.</string>
     <string name="diagnostic_reset_local">La modalità diagnostica è disattivata. Lo stato di test locale è stato rimosso.</string>

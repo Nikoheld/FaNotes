@@ -24,6 +24,12 @@ import ch.fasrv.fanotes.schulnetz.SchoolGrade
 import ch.fasrv.fanotes.schulnetz.SchulnetzSnapshot
 import ch.fasrv.fanotes.schulnetz.courseSummaries
 import android.os.Looper
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.platform.ViewRootForTest
+import android.view.ViewGroup
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,6 +75,9 @@ import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -967,6 +976,7 @@ class FormsKeepTextTest {
 
     private val storedRoutes = java.util.Collections.synchronizedList(mutableListOf<Route>())
     @Volatile private var holdRoutePut: CountDownLatch? = null
+    @Volatile private var holdBoard: CountDownLatch? = null
 
     /** A Kanti+ server that only knows the route list, and answers a save when the test lets it. */
     private fun routeServer(): SchulnetzClient {
@@ -977,6 +987,7 @@ class FormsKeepTextTest {
             val code = when {
                 path.endsWith("/commute") && request.method == "PUT" -> { holdRoutePut?.await(20, TimeUnit.SECONDS); 200 }
                 path.endsWith("/commute") -> { body = commuteBody(storedRoutes.toList(), CommuteSettings(5, emptyList())); 200 }
+                path.endsWith("/commute/board") -> { holdBoard?.await(20, TimeUnit.SECONDS); 404 }
                 else -> 404
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("x")
@@ -1066,6 +1077,17 @@ class FormsKeepTextTest {
         rule.onNode(hasText(t(R.string.commute_alerts_for_route))).assert(isNotEnabled())
         rule.onNode(hasText(t(R.string.commute_delete_route))).assert(isNotEnabled())
         finish()
+    }
+
+    @Test fun theRouteEditorClosesOnceTheRouteIsStored() {
+        val model = routePage()
+        val held = CountDownLatch(1)
+        holdBoard = held
+        try {
+            rule.onNodeWithText(t(R.string.save)).performScrollTo().performClick()
+            assertTrue("the editor waits for the boards", until { !model.commuteSaving && model.route.page == Page.Commute })
+            assertEquals(1, model.commute.routes.size)
+        } finally { held.countDown() }
     }
 
     @Test fun deletingARouteDropsTheQuestion() {
@@ -1165,5 +1187,83 @@ class FormsKeepTextTest {
         press(R.string.save)
         assertTrue(until { model.graph.sessionFor(PRIMARY_SLOT).gradeBook().own.map { it.courseId } == listOf(course) })
         assertEquals(emptyList<Any>(), model.graph.sessionFor(SecondSchool.SLOT).gradeBook().own)
+    }
+
+    // ── A mark that could not be stored is not dropped silently ────────────────
+
+    private fun typedMark() {
+        add(R.string.your_marks)
+        typeName()
+        typeMark()
+    }
+
+    private fun removeTheSecondSchool(model: CompanionModel) {
+        val job = CoroutineScope(Dispatchers.IO).launch { model.graph.removeConnection("bbbbbb02", UnlinkHistory.NONE) }
+        assertTrue(until { job.isCompleted })
+        frames()
+    }
+
+    /**
+     * What the dialog on top shows, read from its tree. A rule query waits for idle first, and in this environment a
+     * dialog with a text field does not get there again once it has grown by a line (a bare AlertDialog does the same).
+     */
+    private fun dialogShows(): List<String> {
+        fun roots(view: View): List<ViewRootForTest> = listOfNotNull(view as? ViewRootForTest) +
+            (view as? ViewGroup)?.let { group -> (0 until group.childCount).flatMap { roots(group.getChildAt(it)) } }.orEmpty()
+        val decor = ShadowDialog.getShownDialogs().lastOrNull { it.isShowing }?.window?.decorView ?: return emptyList()
+        return roots(decor).flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+            .filter { it.boundsInRoot.height > 0f }
+            .flatMap { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                    listOfNotNull(node.config.getOrNull(SemanticsProperties.EditableText)?.text)
+            }
+    }
+
+    private fun saveSaysItFailed() {
+        press(R.string.save)
+        frames()
+        val shows = dialogShows()
+        assertTrue("the dialog closed and the mark is gone", "Museum visit" in shows)
+        assertTrue("nothing says that it was not saved", t(R.string.mark_not_saved) in shows)
+    }
+
+    @Test fun aMarkOfARemovedSchoolIsNotDropped() {
+        SecondSchool.install(app, SecondSchool.registry.copy(together = false, activeId = "bbbbbb02"))
+        val model = coursePageInTheApp()
+        typedMark()
+        removeTheSecondSchool(model)
+        saveSaysItFailed()
+        assertTrue(model.graph.gradeBook().own.isEmpty())
+    }
+
+    /** Shown together, the other school is still there: nothing of the mark may count as stored all the same. */
+    @Test fun aMarkOfARemovedSchoolInTheCommonViewIsNotDropped() {
+        SecondSchool.install(app)
+        val model = model()
+        val start = System.currentTimeMillis()
+        while (model.snapshot.grades.none { it.courseId.contains("346") } && System.currentTimeMillis() - start < 20_000) { idle(); Thread.sleep(10) }
+        model.focusCourseId = courseSummaries(model.snapshot.grades).first { it.courseId.contains("346") }.courseId
+        model.navigate(Page.Course)
+        rootModel = model
+        show { CompositionLocalProvider(LocalSaveableStateRegistry provides registry) { if (composed) CompanionRoot(rootModel!!) } }
+        assertTrue(model.listView.together)
+        typedMark()
+        removeTheSecondSchool(model)
+        saveSaysItFailed()
+        assertTrue(model.graph.sessionFor(PRIMARY_SLOT).gradeBook().own.isEmpty())
+    }
+
+    /** Shown together when it was opened, one school since, and the screen rebuilt: the mark's schools are not found. */
+    @Test fun aMarkWhoseSchoolsAreNotFoundSaysSo() {
+        SecondSchool.install(app)
+        val model = coursePageInTheApp()
+        assertTrue(model.listView.together)
+        typedMark()
+        rule.runOnUiThread { model.showConnection("bbbbbb02") }
+        frames()
+        rotate()
+        saveSaysItFailed()
+        assertTrue(model.graph.sessionFor(PRIMARY_SLOT).gradeBook().own.isEmpty())
+        assertTrue(model.graph.sessionFor(SecondSchool.SLOT).gradeBook().own.isEmpty())
     }
 }

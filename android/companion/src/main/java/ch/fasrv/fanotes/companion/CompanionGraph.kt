@@ -1277,14 +1277,16 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         join: CombinedSchools.(Map<String, T>) -> T,
         split: CombinedSchools.(T, Map<String, T>) -> Map<String, T>,
         change: (T) -> T,
-    ): Unit = synchronized(schoolFilesLock) {
+    ): Boolean = synchronized(schoolFilesLock) {
         val there = there(view)
-        if (there.isEmpty()) return@synchronized
+        if (there.isEmpty()) return@synchronized false
         // A removed school keeps what the screen read: its entries are then not taken for new ones of another school.
         val stored = view.schools.associate { (slot) -> slot to (there[slot]?.let(read) ?: loaded(view.read[slot] ?: SchoolFiles())) }
         val shown = view.translation
         val next = if (shown == null) stored.mapValues { change(it.value) } else shown.split(change(shown.join(stored)), stored)
         for ((slot, session) in there) next[slot]?.takeIf { it != stored[slot] }?.let { write(session, it) }
+        // False when a changed part belongs to a school that is gone: that change was not stored.
+        view.schools.none { (slot) -> slot !in there && next[slot] != stored[slot] }
     }
 
     fun editHypothetical(view: SchoolView, change: (List<HypotheticalGrade>) -> List<HypotheticalGrade>) = editSchools(
