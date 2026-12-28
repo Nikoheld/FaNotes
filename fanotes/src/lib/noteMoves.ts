@@ -27,6 +27,25 @@ const covers = (entry: string, path: string) => entry === '' || path === entry |
 /** A mark for "now": a board keeps the one of its start. */
 export const noteMoveTurn = () => moves.length
 
+/**
+ * Names of open notes that stay the same when the note is renamed or moved. What is on the screen for a note (its editor, its
+ * board, its camera) goes by this name: a new path is no other note, and nothing that is being typed or drawn is thrown away.
+ */
+const names = new Map<string, string>()
+let freed = 0
+export const noteName = (path: string) => names.get(path) ?? path
+/** Where the note `name` is now. */
+export const pathOfNote = (name: string) => {
+  for (const [path, own] of names) if (own === name) return path
+  return name
+}
+/** The open notes at `paths` take their names along. A note made under a freed path later is another one, with a name of its own. */
+export const carryNoteNames = (paths: readonly string[], follow: (path: string) => string | null) => {
+  const moved = [...new Set(paths)].flatMap((path) => { const to = follow(path); return to === null || to === path ? [] : [{ path, to, name: noteName(path) }] })
+  for (const { path } of moved) names.set(path, `${path}\n${freed += 1}`)
+  for (const { to, name } of moved) names.set(to, name)
+}
+
 /** The entry `from` (a note or a folder) is at `to`; null: it is gone. The same move may be told twice. */
 export const recordNoteMove = (from: string, to: string | null) => { if (from !== to) moves.push({ from, to }) }
 

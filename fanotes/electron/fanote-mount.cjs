@@ -361,6 +361,11 @@ class FanoteVault {
     return null
   }
 
+  /** Where the working copy of an archive is, or would be. */
+  workingCopy(root, archivePath) {
+    return this.sessions(root).sessionDir(archivePath)
+  }
+
   /** Packs (no preview wait) and forgets every session of archives at or below `absolutePath`. */
   async release(root, absolutePath) {
     const sessions = this.byRoot.get(this.rootKey(root))
