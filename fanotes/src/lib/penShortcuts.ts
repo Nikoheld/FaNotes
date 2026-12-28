@@ -28,3 +28,26 @@ export const stepPenWidth = (width: number, direction: 1 | -1): number => {
   const clamped = Math.min(penWidthShown(PEN_WIDTH_MAX), Math.max(penWidthShown(PEN_WIDTH_MIN), Math.round(next * 10) / 10))
   return penWidthStored(clamped)
 }
+
+const BRUSH_WIDTH_MAX = 42
+const ERASER_SIZE_MAX = 72
+/** Keys 1, 2, 3 with the eraser: small, medium (its default) and large. */
+export const ERASER_SIZE_PRESETS: readonly number[] = [12, 24, 48]
+
+/** Keys 1, 2, 3 with a brush: half, once and twice the width it starts with. */
+export const brushWidthPresets = (defaultWidth: number): readonly number[] =>
+  [0.5, 1, 2].map((factor) => Math.min(BRUSH_WIDTH_MAX, Math.round(defaultWidth * factor * 10) / 10))
+
+/** One keyboard step for a brush: like the pen up to 10, in twos for the wide ones (a highlighter is 22 wide). */
+export const stepBrushWidth = (width: number, direction: 1 | -1): number => (
+  width < 10 || (width === 10 && direction < 0)
+    ? stepPenWidth(width, direction)
+    : Math.min(BRUSH_WIDTH_MAX, Math.max(10, Math.round(width) + direction * 2))
+)
+
+/** One keyboard step for the eraser: ones up to 10, then fours. */
+export const stepEraserSize = (size: number, direction: 1 | -1): number => (
+  size < 10 || (size === 10 && direction < 0)
+    ? Math.max(1, Math.round(size) + direction)
+    : Math.min(ERASER_SIZE_MAX, Math.max(10, Math.round(size) + direction * 4))
+)

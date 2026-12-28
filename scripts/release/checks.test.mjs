@@ -53,8 +53,8 @@ for (const file of new Set(Object.values(CHECKS).map((check) => check.workflow))
 
 test('desktop flows: every check runs in exactly one shard', async () => {
   const { CHECKS: list, divide, runChecks } = await import('../../fanotes/scripts/run-desktop-flows.mjs')
-  for (const count of [1, 5, 8, 200]) assert.deepEqual(divide(list, count).flatMap((shard) => shard.checks.map((check) => check.name)).sort(), list.map((check) => check.name).sort())
-  const times = divide(list, 8).map((shard) => shard.seconds)
+  for (const count of [1, 5, 8, 9, 200]) assert.deepEqual(divide(list, count).flatMap((shard) => shard.checks.map((check) => check.name)).sort(), list.map((check) => check.name).sort())
+  const times = divide(list, 9).map((shard) => shard.seconds)
   assert.ok(Math.max(...times) - Math.min(...times) < 60, times.join())
   assert.equal(new Set(list.map((check) => check.name)).size, list.length)
   assert.deepEqual(list.map((check) => check.name.toLowerCase()), list.map((check) => check.name.toLowerCase()).sort(), 'sorted by name')
