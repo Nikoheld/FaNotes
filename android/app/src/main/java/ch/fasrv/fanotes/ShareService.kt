@@ -344,9 +344,9 @@ private fun shareNoteOf(
     path: String,
     first: ch.fasrv.fanotes.vault.ShareFiles = ch.fasrv.fanotes.vault.shareFilesOf(vault, file),
 ): ShareNote = try {
-    val note = shareNoteFrom(store.peekExactNote(file, sidecar = first.withInk), path).copy(inkLeftOut = first.inkLeftOut)
-    // Where notes share the name, the handwriting can have changed hands while it was read.
-    if (first.shared && ch.fasrv.fanotes.vault.shareFilesOf(vault, file) != first) throw unreadable(file)
+    val note = shareNoteFrom(store.peekExactNote(file, sidecar = first.looksForInk), path).copy(inkLeftOut = first.inkLeftOut)
+    // Where notes share the name, the handwriting can have changed hands while it was read, or have come only then.
+    if ((first.shared || !first.withInk) && ch.fasrv.fanotes.vault.shareFilesOf(vault, file) != first) throw unreadable(file)
     note
 } catch (_: Exception) {
     throw unreadable(file)

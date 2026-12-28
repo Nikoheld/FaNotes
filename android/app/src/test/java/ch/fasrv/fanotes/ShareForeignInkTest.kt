@@ -18,6 +18,7 @@ import ch.fasrv.fanotes.vault.shareFilesOf
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
@@ -158,6 +159,16 @@ class ShareForeignInkTest {
             }
         }
         assertEquals(emptyList<Any>(), runCatching { shareNotesOf(swapped, NoteStore(swapped), "A/Skript.md", false) }.getOrDefault(emptyList()))
+        // The PDF's handwriting comes only while the text, which has none, is read.
+        file("B/Skript.md").writeText("Getippt\n"); pdf("B/Skript.pdf")
+        val arriving = object : VaultIo by folder {
+            override fun size(path: String): Long {
+                if (path == "B/Skript.famd") ink("B/Skript.famd", "")
+                return folder.size(path)
+            }
+        }
+        assertEquals(emptyList<Any>(), runCatching { shareNotesOf(arriving, NoteStore(arriving), "B/Skript.md", false) }.getOrDefault(emptyList()))
+        assertTrue("it came", file("B/Skript.famd").exists())
     }
 
     /** What cannot be read decides nothing: neither a text beside the PDF nor the folder. */

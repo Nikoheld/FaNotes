@@ -14,6 +14,9 @@ import java.util.Locale
  */
 data class ShareFiles(val files: Map<String, String>, val inkLeftOut: Boolean = false, val shared: Boolean = false) {
     val withInk get() = ENTRY_NOTE_FAMD in files
+
+    /** Whether the reader looks for the handwriting: not when it stays out. When there is none, it finds out whether some is still to come. */
+    val looksForInk get() = withInk || !shared
 }
 
 private const val SHARE_INK_BYTES = 32 * 1024 * 1024
