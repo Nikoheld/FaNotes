@@ -50,10 +50,11 @@ class ShareForeignInkTest {
 
     private fun file(path: String) = File(graph.defaultRoot, path).also { it.parentFile?.mkdirs() }
 
-    /** A sidecar with one stroke and one text box, which mirrors [text]. */
-    private fun ink(path: String, text: String, payload: String = "", id: String = "") {
+    /** A sidecar with one stroke and one text box, which mirrors [text]. [onPdf]: it records the page layout of the PDF it was drawn on. */
+    private fun ink(path: String, text: String, payload: String = "", id: String = "", onPdf: Boolean = false) {
+        val layout = if (onPdf) "\"pdfLayout\":{\"column\":700,\"top\":24,\"gap\":18,\"border\":1}," else ""
         val line = if (id.isEmpty()) "" else "<!-- fanotes-ink:$id -->\n"
-        val json = """{"schema":"fanotes-famd-v1","updatedAt":"2026-12-01T10:00:00.000Z",$payload"ink":{"schemaVersion":1,"title":"H","paperStyle":"lines","sourceWidth":900,"sourceHeight":1273,"createdAt":"2026-12-01T10:00:00.000Z","updatedAt":"2026-12-01T10:00:00.000Z","strokes":[{"baseWidth":4,"color":"#112233","pressureEnabled":true,"points":[{"x":0.2,"y":0.2,"t":1,"pressure":0.5},{"x":0.3,"y":0.2,"t":2,"pressure":0.5}]}]},"worksheets":[],"textFields":[{"id":"feld","page":1,"x":0.2,"y":0.3,"width":0.3,"fontSize":16,"text":"Feld"}]}"""
+        val json = """{"schema":"fanotes-famd-v1","updatedAt":"2026-12-01T10:00:00.000Z",$payload"ink":{$layout"schemaVersion":1,"title":"H","paperStyle":"lines","sourceWidth":900,"sourceHeight":1273,"createdAt":"2026-12-01T10:00:00.000Z","updatedAt":"2026-12-01T10:00:00.000Z","strokes":[{"baseWidth":4,"color":"#112233","pressureEnabled":true,"points":[{"x":0.2,"y":0.2,"t":1,"pressure":0.5},{"x":0.3,"y":0.2,"t":2,"pressure":0.5}]}]},"worksheets":[],"textFields":[{"id":"feld","page":1,"x":0.2,"y":0.3,"width":0.3,"fontSize":16,"text":"Feld"}]}"""
         file(path).writeText("$line$text\n<!-- fanotes-famd:v1 chars=${json.length} -->\n$json")
     }
     private fun pdf(path: String) = file(path).writeText("%PDF-1.4 made up")
@@ -78,32 +79,47 @@ class ShareForeignInkTest {
     @Test
     fun eachOfTwoNotesOfOneNameShowsItsOwnHandwritingOnly() {
         // Made on the PDF.
-        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "")
+        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "", onPdf = true)
         assertEquals("A/Skript.md=Getippt [0, 0]", share("A/Skript.md"))
         assertEquals("the PDF keeps it", "A/Skript.pdf= [1, 1]", share("A/Skript.pdf"))
         // Made in the note.
         file("B/Skript.md").writeText("Getippt\n"); pdf("B/Skript.pdf"); ink("B/Skript.famd", "Getippt")
         assertEquals("B/Skript.md=Getippt [1, 1]", share("B/Skript.md"))
         assertEquals("the note keeps it", "B/Skript.pdf= [0, 0]", share("B/Skript.pdf"))
-        for (root in listOf("A/Skript.md", "A/Skript.pdf", "B/Skript.md", "B/Skript.pdf")) assertEquals("$root is certain", emptyList<String>(), messages(root))
         // In a folder link too.
         assertEquals("A/Skript.md=Getippt [0, 0]", share("A", folder = true))
+        assertEquals("B/Skript.md=Getippt [1, 1]", share("B", folder = true))
+        // The owner is told where the PDF's stays out.
+        assertEquals(listOf(SHARE_INK_LEFT_OUT), messages("A/Skript.md"))
+        assertEquals(listOf(SHARE_FOLDER_INK_LEFT_OUT), messages("A"))
+        for (root in listOf("A/Skript.pdf", "B/Skript.md", "B/Skript.pdf", "B")) assertEquals("$root is certain", emptyList<String>(), messages(root))
     }
 
     @Test
-    fun handwritingThatMayBeAnotherNotesStaysOutAndTheOwnerIsTold() {
-        // The ink line names it, the text has changed since.
-        file("A/Skript.md").writeText("<!-- fanotes-ink:abc-1 -->\nNeuer Text\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "Alter Text", id = "abc-1")
-        assertEquals("A/Skript.md=Neuer Text [0, 0]", share("A/Skript.md"))
+    fun inDoubtTheNoteIsSharedAsItShowsItself() {
+        // Nothing says whose it is: the note shows it, so its link does, without a hint. The PDF goes without, and its owner is told.
+        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "")
+        assertEquals("A/Skript.md=Getippt [1, 1]", share("A/Skript.md"))
         assertEquals("A/Skript.pdf= [0, 0]", share("A/Skript.pdf"))
+        assertEquals("A/Skript.md=Getippt [1, 1]", share("A", folder = true))
+        assertEquals(emptyList<String>(), messages("A/Skript.md"))
+        assertEquals(emptyList<String>(), messages("A"))
+        assertEquals(listOf(SHARE_INK_LEFT_OUT), messages("A/Skript.pdf"))
+        // The ink line names the note, though its text has changed since.
+        file("C/Skript.md").writeText("<!-- fanotes-ink:abc-1 -->\nNeuer Text\n"); pdf("C/Skript.pdf"); ink("C/Skript.famd", "Alter Text", id = "abc-1")
+        assertEquals("C/Skript.md=Neuer Text [1, 1]", share("C/Skript.md"))
+        assertEquals(emptyList<String>(), messages("C/Skript.md"))
+    }
+
+    @Test
+    fun theHintStaysOverARestartAndGoesWhenTheHandwritingIsTheNotesAgain() {
         // Drawn on a PDF that is not here.
         file("B/Skript.md").writeText("Getippt\n"); ink("B/Skript.famd", "", payload = "\"pdfFrame\":2,")
         assertEquals("B/Skript.md=Getippt [0, 0]", share("B/Skript.md"))
-        for (root in listOf("A/Skript.md", "A/Skript.pdf", "B/Skript.md")) assertEquals(root, listOf(SHARE_INK_LEFT_OUT), messages(root))
         assertEquals("B/Skript.md=Getippt [0, 0]", share("B", folder = true))
+        assertEquals(listOf(SHARE_INK_LEFT_OUT), messages("B/Skript.md"))
         assertEquals(listOf(SHARE_FOLDER_INK_LEFT_OUT), messages("B"))
-        assertEquals("over a new start of the app", service.shares.value.map { it.inkLeftOut }, parseShareDirectory(serializeShareDirectory(service.shares.value)).map { it.inkLeftOut })
-        // Certain again: the next update shows it, and the hint goes.
+        assertEquals("over a new start of the app", listOf(true, true), parseShareDirectory(serializeShareDirectory(service.shares.value)).map { it.inkLeftOut })
         file("B/Skript.famd").delete(); ink("B/Skript.famd", "Getippt")
         val before = server.uploads.size
         service.noteSaved("B/Skript.md")
@@ -115,7 +131,7 @@ class ShareForeignInkTest {
     /** A link that showed the wrong handwriting: made before the PDF came, or by an app version from before. */
     @Test
     fun theNextUpdateTakesForeignHandwritingOut() {
-        file("A/Skript.md").writeText("Getippt\n"); ink("A/Skript.famd", "")
+        file("A/Skript.md").writeText("Getippt\n"); ink("A/Skript.famd", "", onPdf = true)
         assertEquals("alone, it is the note's", "A/Skript.md=Getippt [1, 1]", share("A/Skript.md"))
         pdf("A/Skript.pdf")
         // What an older version remembers of it: the text only, as its list of files said.
@@ -127,60 +143,69 @@ class ShareForeignInkTest {
         later.noteSaved("A/Skript.md")
         settle("the update") { server.uploads.size > before }
         assertEquals("A/Skript.md=Getippt [0, 0]", server.uploads.last())
+        settle("the hint") { later.shares.value.single().let(::shareCutMessages) == listOf(SHARE_INK_LEFT_OUT) }
     }
 
-    /** The proof and the upload ask the same function, and no file it does not name is read for the note. */
+    /** The proof and the upload ask the same function, and the note is read from no file it does not name. */
     @Test
     fun theUploadReadsExactlyTheFilesTheListNames() {
-        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "")
+        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "", onPdf = true)
         file("B/Skript.md").writeText("Getippt\n"); ink("B/Skript.famd", "Getippt")
+        val folder = graph.vault
         for (main in listOf("A/Skript.md", "A/Skript.pdf", "B/Skript.md")) {
             val read = java.util.concurrent.ConcurrentSkipListSet<String>()
-            val folder = graph.vault
+            // Only the reader of the note: whose the handwriting is, is asked before.
             val watched = object : VaultIo by folder {
                 override fun read(path: String): ByteArray? { read += path; return folder.read(path) }
             }
-            val note = shareNotesOf(watched, NoteStore(watched), main, false).single()
-            val named = shareFilesOf(folder, main)
-            assertEquals(main, named.withInk, note.ink != null)
-            assertEquals(main, named.files.values.filter { !it.endsWith(".pdf") }.toSet(), read.filter { it.startsWith(main.substringBeforeLast('.')) && !it.endsWith(".pdf") }.toSet())
+            val note = shareNotesOf(folder, NoteStore(watched), main, false).single()
+            val named = shareFilesOf(folder, main).files.values
+            assertEquals(main, named.any { it.endsWith(".famd") }, note.ink != null)
+            assertEquals(main, named.filter { !it.endsWith(".pdf") }.toSet(), read.filter { it.startsWith(main.substringBeforeLast('.')) && !it.endsWith(".pdf") }.toSet())
         }
     }
+
+    private fun nothingSent(what: String, vault: VaultIo, reader: VaultIo, main: String) =
+        assertEquals(what, null, runCatching { shareNotesOf(vault, NoteStore(reader), main, false) }.getOrNull())
 
     /** The handwriting changes hands while the upload reads it: nothing goes out, the server keeps the last version. */
     @Test
     fun handwritingThatChangesHandsWhileItIsReadIsNotSent() {
-        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "Getippt")
         val folder = graph.vault
-        val swapped = object : VaultIo by folder {
+        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "Getippt")
+        nothingSent("another one's", folder, object : VaultIo by folder {
             override fun read(path: String): ByteArray? {
-                if (path == "A/Skript.famd") ink("A/Skript.famd", "")
+                if (path == "A/Skript.famd") ink("A/Skript.famd", "", onPdf = true)
                 return folder.read(path)
             }
-        }
-        assertEquals(emptyList<Any>(), runCatching { shareNotesOf(swapped, NoteStore(swapped), "A/Skript.md", false) }.getOrDefault(emptyList()))
+        }, "A/Skript.md")
         // The PDF's handwriting comes only while the text, which has none, is read.
         file("B/Skript.md").writeText("Getippt\n"); pdf("B/Skript.pdf")
-        val arriving = object : VaultIo by folder {
+        nothingSent("it came meanwhile", folder, object : VaultIo by folder {
             override fun size(path: String): Long {
-                if (path == "B/Skript.famd") ink("B/Skript.famd", "")
+                if (path == "B/Skript.famd") ink("B/Skript.famd", "", onPdf = true)
                 return folder.size(path)
             }
-        }
-        assertEquals(emptyList<Any>(), runCatching { shareNotesOf(arriving, NoteStore(arriving), "B/Skript.md", false) }.getOrDefault(emptyList()))
+        }, "B/Skript.md")
         assertTrue("it came", file("B/Skript.famd").exists())
+        // The PDF itself comes meanwhile.
+        file("C/Skript.md").writeText("Getippt\n"); ink("C/Skript.famd", "", onPdf = true)
+        nothingSent("the PDF came", folder, object : VaultIo by folder {
+            override fun read(path: String): ByteArray? { if (path == "C/Skript.famd") pdf("C/Skript.pdf"); return folder.read(path) }
+        }, "C/Skript.md")
     }
 
-    /** What cannot be read decides nothing: neither a text beside the PDF nor the folder. */
+    /** What cannot be read decides nothing: the text is not sent. */
     @Test
-    fun whatCannotBeReadKeepsTheHandwritingOut() {
-        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "")
+    fun aNoteIsNotSentWhileAFileOfItsNameCannotBeRead() {
         val folder = graph.vault
-        val noText = object : VaultIo by folder {
-            override fun readHead(path: String, maxBytes: Int) = if (path == "A/Skript.md") null else folder.readHead(path, maxBytes)
-        }
+        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "Getippt")
+        val noInk = object : VaultIo by folder { override fun read(path: String) = if (path == "A/Skript.famd") null else folder.read(path) }
         val noList = object : VaultIo by folder { override fun list(directory: String) = throw java.io.IOException("gone") }
-        for (io in listOf(noText, noList)) shareFilesOf(io, "A/Skript.pdf").let { assertEquals(false to true, it.withInk to it.inkLeftOut) }
-        shareFilesOf(folder, "A/Skript.pdf").let { assertEquals(true to false, it.withInk to it.inkLeftOut) }
+        for (io in listOf(noInk, noList)) {
+            nothingSent("alone", io, folder, "A/Skript.md")
+            assertEquals("in a folder", null, runCatching { shareNotesOf(io, NoteStore(folder), "A", true) }.getOrNull())
+        }
+        assertEquals("else it goes", 1, shareNotesOf(folder, NoteStore(folder), "A", true).size)
     }
 }

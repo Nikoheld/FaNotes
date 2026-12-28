@@ -211,7 +211,7 @@ private fun looseSource(
     record: ShareLinkRecord?,
     note: (ch.fasrv.fanotes.vault.ShareFiles) -> ShareNote,
 ): Pair<ShareNote?, Pair<String, String>?> {
-    val taken = ch.fasrv.fanotes.vault.shareFilesOf(vault, file)
+    val taken = readable(file) { ch.fasrv.fanotes.vault.shareFilesOf(vault, file) }
     val files = taken.files
     val stamp = ch.fasrv.fanotes.vault.contentStamp(vault, files)
     if (stamp.isNotEmpty() && stamp == record?.sourceStamp) return null to (record.source to stamp)
@@ -286,11 +286,16 @@ private fun folderContentOf(
         ?.let { throw unreadable(it.path) }
     // The identity of each sent archive comes from the open that read its text.
     val identities = HashMap<String, String?>()
+    // Each note asks what lies beside it: one look at a folder is enough for all of its notes.
+    val looks = HashMap<String, List<ch.fasrv.fanotes.vault.VaultEntry>>()
+    val once = object : ch.fasrv.fanotes.vault.VaultIo by vault {
+        override fun list(directory: String) = looks.getOrPut(directory) { vault.list(directory) }
+    }
     val files = ch.fasrv.fanotes.vault.markdownNoteFiles(vault, below)
         .sortedBy { it.textPath }
         .take(SHARE_MAX_NOTES + 1)
     val notes = files.map { file ->
-        if (!ch.fasrv.fanotes.vault.isFanotePath(file.path)) return@map shareNoteOf(vault, store, file.path, file.textPath)
+        if (!ch.fasrv.fanotes.vault.isFanotePath(file.path)) return@map shareNoteOf(vault, store, file.path, file.textPath, readable(file.path) { ch.fasrv.fanotes.vault.shareFilesOf(once, file.path) })
         val (note, opened) = openShared(store, file.path, file.textPath, wantProof = false)
         identities[file.path] = opened.folderIdentity
         note
@@ -336,17 +341,19 @@ private fun openShared(store: ch.fasrv.fanotes.vault.NoteStore, file: String, pa
     throw unreadable(file)
 }
 
-/** The loose note at [file] from exactly the files [first] names ([ch.fasrv.fanotes.vault.shareFilesOf]). */
+private fun <T> readable(file: String, read: () -> T): T = try { read() } catch (_: Exception) { throw unreadable(file) }
+
+/** The loose note at [file] from exactly the files [known] names ([ch.fasrv.fanotes.vault.shareFilesOf]). */
 private fun shareNoteOf(
     vault: ch.fasrv.fanotes.vault.VaultIo,
     store: ch.fasrv.fanotes.vault.NoteStore,
     file: String,
     path: String,
-    first: ch.fasrv.fanotes.vault.ShareFiles = ch.fasrv.fanotes.vault.shareFilesOf(vault, file),
+    known: ch.fasrv.fanotes.vault.ShareFiles? = null,
 ): ShareNote = try {
-    val note = shareNoteFrom(store.peekExactNote(file, sidecar = first.looksForInk), path).copy(inkLeftOut = first.inkLeftOut)
-    // Where notes share the name, the handwriting can have changed hands while it was read, or have come only then.
-    if ((first.shared || !first.withInk) && ch.fasrv.fanotes.vault.shareFilesOf(vault, file) != first) throw unreadable(file)
+    val taken = known ?: ch.fasrv.fanotes.vault.shareFilesOf(vault, file)
+    val note = shareNoteFrom(store.peekExactNote(file, sidecar = taken.sidecar(file)), path).copy(inkLeftOut = taken.inkLeftOut)
+    if (!ch.fasrv.fanotes.vault.stillTaken(vault, file, taken)) throw unreadable(file)
     note
 } catch (_: Exception) {
     throw unreadable(file)

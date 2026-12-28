@@ -1,63 +1,50 @@
 package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.FAMD_EXTENSION
-import ch.fasrv.fanotes.famd.noteInkId
-import ch.fasrv.fanotes.famd.stripFamdPayload
+import ch.fasrv.fanotes.famd.companionPath
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
-import java.text.Normalizer
-import java.util.Locale
 
 /**
- * What a link takes from a loose note: [files] (archive entry -> vault path) are the only ones it reads. [inkLeftOut]: there is
- * handwriting of the name that may be this note's or another one's, so it stays out and the owner is told.
- * [shared]: other notes have the name too.
+ * What a link takes from a loose note: [files] (archive entry -> vault path) are the only ones it reads. [inkLeftOut]: handwriting of
+ * the name stays out that is a PDF's or may be this PDF's own, and the owner is told. [shared]: a PDF and a text note have the name.
  */
-data class ShareFiles(val files: Map<String, String>, val inkLeftOut: Boolean = false, val shared: Boolean = false) {
-    val withInk get() = ENTRY_NOTE_FAMD in files
-
-    /** Whether the reader looks for the handwriting: not when it stays out. When there is none, it finds out whether some is still to come. */
-    val looksForInk get() = withInk || !shared
+data class ShareFiles(
+    val files: Map<String, String>,
+    val inkLeftOut: Boolean = false,
+    val shared: Boolean = false,
+    /** There is a `.famd` of the name, and it is not in [files]. */
+    val famdStays: Boolean = false,
+) {
+    /** The handwriting to read: the `.famd` in [files]. Where none is here, its own place: the reader finds out whether some is still to come. */
+    fun sidecar(main: String): String? = files[ENTRY_NOTE_FAMD] ?: if (famdStays) null else companionPath(main.trim('/'), FAMD_EXTENSION)
 }
-
-private const val SHARE_INK_BYTES = 32 * 1024 * 1024
-private val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
 
 /**
  * The files a link of the note at [main] takes. The one place that says so: the proof and the upload both ask it. A PDF and texts of
- * one name share `X.famd`; it goes out only with the note it surely belongs to ([looseContentFiles] has the rule).
+ * one name share `X.famd`: whose it is, 11.3 says ([famdName]), and who takes it into a link, the table of 11.6. In doubt the text
+ * note does, as it shows it. Throws for a text note while a file of the name cannot be read: nothing of it is sent then.
+ * [awaited] as for [famdOwner].
  */
-fun shareFilesOf(io: VaultIo, main: String): ShareFiles {
+fun shareFilesOf(io: VaultIo, main: String, awaited: Collection<String> = emptyList()): ShareFiles {
     val files = looseContentFiles(io, main)
-    val famd = main.substringBeforeLast('.') + FAMD_EXTENSION
-    if (main.endsWith(FAMD_EXTENSION, ignoreCase = true) || !io.exists(famd)) return ShareFiles(files)
-    fun leaf(path: String) = Normalizer.normalize(path.trim('/').substringAfterLast('/'), Normalizer.Form.NFC).lowercase(Locale.ROOT)
-    val stem = leaf(main).substringBeforeLast('.')
-    val names = listOf("$stem.md", "$stem.markdown", "$stem.fanote", "$stem.pdf")
+    if (main.endsWith(FAMD_EXTENSION, ignoreCase = true)) return ShareFiles(files)
+    fun with(famd: String) = if (files[ENTRY_NOTE_FAMD] == famd) files else files + (ENTRY_NOTE_FAMD to famd)
     val without = files - ENTRY_NOTE_FAMD
-    val unsure = ShareFiles(without, inkLeftOut = true, shared = true)
-    val beside = runCatching { io.list(main.trim('/').substringBeforeLast('/', "")) }.getOrNull()?.map { it.path.trim('/') }
-        ?.filter { it != main.trim('/') && leaf(it) in names } ?: return unsure
-    fun textOf(path: String) = runCatching { io.readHead(path, SHARE_INK_BYTES) }.getOrNull()?.takeIf { it.complete }?.bytes?.decodeToString()
-    // Alone, a note's handwriting that cannot be read stops the upload as before: the server keeps the last version.
-    val ink = textOf(famd) ?: return if (beside.isEmpty()) ShareFiles(files) else unsure
-    if (beside.isEmpty() && (main.endsWith(".pdf", ignoreCase = true) || "\"pdfFrame\"" !in ink)) return ShareFiles(files)
-    val texts = (beside + main).filter { leaf(it).endsWith(".md") || leaf(it).endsWith(".markdown") }
-        .associateWith { textOf(it) ?: return unsure }
-    val mirrors = texts.filterValues { famdMirrors(it, ink) }.keys
-    if (mirrors.isNotEmpty()) return when {
-        main !in mirrors -> ShareFiles(without, shared = true)
-        mirrors.size == 1 && ENTRY_NOTE_FAMD in files -> ShareFiles(files, shared = true)
-        else -> unsure
-    }
-    // An ink line names its note's handwriting, though the text has changed since.
-    val named = noteInkId(stripFamdPayload(ink))
-    val claims = texts.filterValues { text -> noteInkId(text)?.let { it == named || "\"$it\"" in ink } == true }.keys
-    val typed = stripFamdPayload(ink).replace(COMMENT, "").trim { it.isWhitespace() || it == '\uFEFF' }.isNotEmpty()
-    val pdf = (beside + main).any { leaf(it).endsWith(".pdf") }
-    return when {
-        main.endsWith(".pdf", ignoreCase = true) -> if (claims.isEmpty() && !typed) ShareFiles(files, shared = true) else unsure
-        pdf -> if (claims.isEmpty() && !typed) ShareFiles(without, shared = true) else unsure
-        claims == setOf(main) -> ShareFiles(files, shared = true)
-        else -> unsure
-    }
+    val name = famdName(io, main, awaited, onlyAsked = true)
+        ?: return companionPath(main, FAMD_EXTENSION).let { ShareFiles(if (io.exists(it)) with(it) else without) }
+    val answer = name.answer
+    val pdf = main.endsWith(".pdf", ignoreCase = true)
+    if (!pdf && answer.unreadable) throw java.io.IOException("Whose handwriting the name of $main has cannot be read")
+    val famd = name.famd
+    if (famd != null && (if (pdf) name.goesWithPdf() else name.goesWithNote(main))) return ShareFiles(with(famd), shared = true)
+    val leftOut = if (pdf) answer.unreadable || answer.owner == FamdSide.UNCLEAR && name.holdsMarks else answer.owner == FamdSide.PDF && name.holdsMarks
+    return ShareFiles(without, inkLeftOut = leftOut, shared = true, famdStays = famd != null || answer.unreadable)
+}
+
+/** Whether [taken] still holds for [main] after its files were read: the handwriting can have changed hands meanwhile, or come only then. */
+fun stillTaken(io: VaultIo, main: String, taken: ShareFiles, awaited: Collection<String> = emptyList()): Boolean {
+    if (taken.shared) return shareFilesOf(io, main, awaited) == taken
+    if (main.endsWith(FAMD_EXTENSION, ignoreCase = true)) return true
+    val others = if (main.endsWith(".pdf", ignoreCase = true)) listOf(".md", ".markdown", ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) else listOf(".pdf")
+    return others.none { io.exists(companionPath(main, it)) } && (ENTRY_NOTE_FAMD in taken.files || !io.exists(companionPath(main, FAMD_EXTENSION)))
 }
