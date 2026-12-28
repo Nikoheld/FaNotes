@@ -3751,8 +3751,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             // An undone section edit (insert, fold, unfold) puts the text boxes it moved back as well.
-            sectionBoxHistory().undo(stamp)?.let(::restoreTextBoxPlaces)
-            sectionPictureHistory().undo(stamp)?.let(::restoreSheetPlacements)
+            sectionBoxHistory().undo(stamp, session, noteTextFields.value)?.let(::restoreTextBoxPlaces)
+            sectionPictureHistory().undo(stamp, session, placedSheets())?.let(::restoreSheetPlacements)
             noteChanged()
         }
     }
@@ -3781,8 +3781,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 showNoteParts(joined.first, joined.second)
                 return
             }
-            sectionBoxHistory().redo(session.undoStamp)?.let(::restoreTextBoxPlaces)
-            sectionPictureHistory().redo(session.undoStamp)?.let(::restoreSheetPlacements)
+            sectionBoxHistory().redo(session.undoStamp, session, noteTextFields.value)?.let(::restoreTextBoxPlaces)
+            sectionPictureHistory().redo(session.undoStamp, session, placedSheets())?.let(::restoreSheetPlacements)
             noteChanged()
         }
     }
@@ -3852,16 +3852,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (!splitSession.canUndo) return
         val stamp = splitSession.undoStamp
         if (!splitSession.undo()) return
-        splitSectionBoxHistory().undo(stamp)?.let(::restoreSplitTextBoxPlaces)
-        splitSectionPictureHistory().undo(stamp)?.let(::restoreSplitSheetPlacements)
+        splitSectionBoxHistory().undo(stamp, splitSession, splitTextFields())?.let(::restoreSplitTextBoxPlaces)
+        splitSectionPictureHistory().undo(stamp, splitSession, splitSheets)?.let(::restoreSplitSheetPlacements)
         splitCanvasToken.value += 1
         splitChanged()
     }
 
     fun redoSplit() {
         if (!splitSession.canRedo || !splitSession.redo()) return
-        splitSectionBoxHistory().redo(splitSession.undoStamp)?.let(::restoreSplitTextBoxPlaces)
-        splitSectionPictureHistory().redo(splitSession.undoStamp)?.let(::restoreSplitSheetPlacements)
+        splitSectionBoxHistory().redo(splitSession.undoStamp, splitSession, splitTextFields())?.let(::restoreSplitTextBoxPlaces)
+        splitSectionPictureHistory().redo(splitSession.undoStamp, splitSession, splitSheets)?.let(::restoreSplitSheetPlacements)
         splitCanvasToken.value += 1
         splitChanged()
     }
@@ -3878,8 +3878,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun restoreSplitSheetPlacements(places: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>) {
-        val changes = places.filter { (id, place) -> splitSheets.any { it.id == id && it.placement.y != place.y } }
-            .mapValues { (id, place) -> splitSheets.first { it.id == id }.placement.copy(y = place.y) }
+        val changes = places.filter { (id, place) -> splitSheets.any { it.id == id && it.placement != place } }
         if (changes.isEmpty()) return
         splitSheets = splitSheets.map { sheet -> changes[sheet.id]?.let { sheet.copy(placement = it) } ?: sheet }
         writeSheetPlacements(changes, splitSheets.associate { it.id to it.aspect })
@@ -3900,13 +3899,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val note = open.value ?: return
         if (note.kind == NoteKind.PDF) return
         val history = sheetImageHistory()
-        val now = placedSheets().associate { it.id to it.placement }
-        for ((id, place) in places) {
-            if (id !in note.worksheets) continue
-            val current = now[id] ?: continue
-            if (current.y != place.y) history.shift(id, place.y - current.y)
-            updateWorksheetPlacement(id, record = false) { it.copy(y = place.y) }
-        }
+        val sheets = placedSheets().filter { it.id in note.worksheets }
+        val changes = places.filter { (id, place) -> sheets.any { it.id == id && it.placement != place } }
+        if (changes.isEmpty()) return
+        for ((id, place) in changes) history.shift(id, place.y - sheets.first { it.id == id }.placement.y)
+        // On show at once: another undo right after reads the places from there.
+        backdrop.value = backdrop.value.map { slice -> changes[slice.worksheetId]?.let { slice.copy(placement = it) } ?: slice }
+        writeSheetPlacements(changes, sheets.associate { it.id to it.aspect })
     }
 
     /** Section edits of the open note that moved text boxes, tied to their ink undo steps (one history per loaded note). */
@@ -3931,6 +3930,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, next))
         noteTextFields.value = next
     }
+
+    private fun splitTextFields() = ch.fasrv.fanotes.desk.parseNoteTextFields(splitNote?.payload?.array("textFields"))
 
     private fun restoreSplitTextBoxPlaces(places: Map<String, ch.fasrv.fanotes.desk.SectionTextBoxHistory.Place>) {
         val note = splitNote ?: return
@@ -4115,11 +4116,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** The split pane's note: the places a fold there gave its text boxes go into its payload (the pane shows no boxes). */
     private fun applySplitSectionTextBoxes(edit: ch.fasrv.fanotes.ink.SectionPicturesEdit) {
         val note = splitNote ?: return
-        if (note.kind == NoteKind.PDF || edit.textBoxMoves.isEmpty()) return
-        val fields = ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
+        if (note.kind == NoteKind.PDF) return
+        val fields = splitTextFields()
+        splitSectionBoxHistory().record(splitSession, fields, edit)
         val moved = ch.fasrv.fanotes.desk.noteTextFieldsAfterSectionMoves(fields, edit.textBoxMoves, edit.document.sourceWidth, edit.document.sourceHeight)
         if (moved === fields) return
-        splitSectionBoxHistory().record(splitSession.undoStamp, fields, moved)
         splitNote = note.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(note.payload, moved))
     }
 
@@ -4132,8 +4133,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (source.kind == NoteKind.PDF) return
         // A box being typed in that the fold takes away: its editor closes (NotePageView stores the text first).
         if (noteTextFieldFocus.value?.let { it in edit.hiddenTextBoxes } == true) noteTextFieldFocus.value = null
-        if (edit.textBoxMoves.isEmpty()) return
         val before = noteTextFields.value
+        sectionBoxHistory().record(session, before, edit)
         val moved = ch.fasrv.fanotes.desk.noteTextFieldsAfterSectionMoves(
             before,
             edit.textBoxMoves,
@@ -4141,7 +4142,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             edit.document.sourceHeight,
         )
         if (moved === before) return
-        sectionBoxHistory().record(session.undoStamp, before, moved)
         open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, moved))
         noteTextFields.value = moved
     }
@@ -4159,17 +4159,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (note.kind == NoteKind.PDF) return
         val history = sheetImageHistory()
         edit.hidden.forEach { history.purge(it) }
-        if (edit.moves.isEmpty()) return
         val current = backdrop.value
         val sheets = placedSheets().filter { it.id in note.worksheets }
+        sectionPictureHistory().record(session, sheets, edit)
         val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(sheets, edit.moves)
         if (changes.isEmpty()) return
         for ((id, next) in changes) sheets.first { it.id == id }.let { history.shift(id, next.y - it.placement.y) }
-        sectionPictureHistory().record(
-            session.undoStamp,
-            changes.keys.associateWith { id -> sheets.first { it.id == id }.placement },
-            changes,
-        )
         backdrop.value = current.map { slice -> changes[slice.worksheetId]?.let { slice.copy(placement = it) } ?: slice }
         writeSheetPlacements(changes, sheets.associate { it.id to it.aspect })
     }
@@ -4217,10 +4212,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun applySplitSectionPictures(edit: ch.fasrv.fanotes.ink.SectionPicturesEdit) {
-        if (edit.moves.isEmpty()) return
+        splitSectionPictureHistory().record(splitSession, splitSheets, edit)
         val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(splitSheets, edit.moves)
         if (changes.isEmpty()) return
-        splitSectionPictureHistory().record(splitSession.undoStamp, changes.keys.associateWith { id -> splitSheets.first { it.id == id }.placement }, changes)
         splitSheets = splitSheets.map { sheet -> changes[sheet.id]?.let { sheet.copy(placement = it) } ?: sheet }
         writeSheetPlacements(changes, splitSheets.associate { it.id to it.aspect })
     }
