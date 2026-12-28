@@ -21,6 +21,11 @@ export const leftLine = ({ path, reason }: FanoteImportLeft): { path: string; re
   }
 }
 
+/** The line for handwriting or side pages of `note` that were put beside it, because another file is at their place. */
+export const apartLine = ({ note, path }: { note: string; path: string }): { path: string; text: string } => (path.startsWith(SIDE_FOLDER)
+  ? { path: note, text: uiFormat('Zusätzliche Seiten dieses PDFs liegen in der Datei „{p1}“, weil an ihrem Platz eine andere Fassung liegt.', 'Extra pages of this PDF are in the file “{p1}”, because another version is at their place.', { p1: path }) }
+  : { path: path.replace(/\.(?:famd|fanote)$/iu, ''), text: uiFormat('Handschrift der Notiz „{p1}“. Sie ist eine eigene Seite, weil unter ihrem Namen eine andere Handschrift liegt.', 'Handwriting of the note “{p1}”. It is a page of its own, because other handwriting has its name.', { p1: note }) })
+
 /** Why a note stays in the old format, in plain words. */
 export const leftReason = (reason: FanoteImportLeft['reason']): string => {
   switch (reason) {

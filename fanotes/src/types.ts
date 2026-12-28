@@ -1527,6 +1527,8 @@ export type FanoteConvertStatus = {
   revertPending?: boolean
   /** Conversion runs that are not converted back yet. */
   runsToRevert?: number
+  /** Handwriting and side pages of a note that is not converted, put beside it because another file is at their place. */
+  apart?: Array<{ note: string; path: string }>
 }
 export type FanoteBatchResult = {
   migrationId: string | null

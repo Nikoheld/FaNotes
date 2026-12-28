@@ -1180,6 +1180,12 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
       bytes, they come from the archive written before. Side pages that were changed after `X.pdf` was gone and lack
       something of the planned ones are kept apart in the same way. The importer keeps no plan: until it has written the
       archive, a note is what its files are now, and what was written over stays in the backup of the run that was cut short.
+      When such a note is not converted after all (given up after 3 tries, converted back before its archive was written, left
+      out because it is in a share by now, or its main file is gone), its own files go from the backup back into the vault, and nothing is
+      written over: to their place when it is free and the handwriting is known as the note's there, else handwriting as a
+      page of its own, `X (Handschrift).famd`, and side pages as `.fanotes/pdf-side/X (andere Fassung).pdf.famd`. Settings lists them.
+      If that is not possible now, the run stays open. The next plan of the note takes its own files again, and a copy
+      nobody changed goes once the archive has it. In a folder that is read-only by now they wait in the backup for that plan.
    5. The rules are the same with the roles swapped: the typed note keeps its own `.famd` when the PDF's ink is written over
       it, and ink a note claims goes into that note, whether its text is still loose or in its archive already, and whatever
       that archive is called.

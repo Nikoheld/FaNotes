@@ -56,9 +56,15 @@ const pdfConverted = (journal, loc, archives = null) => async (dir, stem, isTher
   && !['reverted', 'superseded', 'excluded'].includes(item.state) && splitStem(item.mainPath).dir === dir && splitStem(item.mainPath).stem === stem)
   || (await archivesNamed(loc, dir, stem, 'pdf', archives)).length > 0
 
-/** The old files of an item that are its own in the vault: not the ones it takes from the backup (`fromBackup`), whose place another note's file has by now. */
-const filesOf = (item) => Object.keys(item.legacy).filter((relative) => item.fromBackup?.[relative] === undefined)
-const holdsFile = (item, relative) => item.legacy[relative] !== undefined && item.fromBackup?.[relative] === undefined
+/**
+ * The old files of an item that are its own in the vault: not the ones it takes from the backup (`fromBackup`), whose place another
+ * note's file has by now. `back`: where such a file is in the vault again (`giveBackOwn`): at its place, or beside it under a name of its own.
+ */
+const holdsFile = (item, relative) => item.legacy[relative] !== undefined && (item.fromBackup?.[relative] === undefined || item.back?.[relative] === relative)
+const filesOf = (item) => Object.keys(item.legacy).filter((relative) => holdsFile(item, relative))
+/** The names for what cannot go back to its place: handwriting becomes a page, side pages stay with the internal files. */
+const OWN_PAGE = 'Handschrift'
+const OWN_SIDE = 'andere Fassung'
 
 /**
  * The families of the vault (11.3 step 2), without hashes or targets yet. `claimed` = legacy paths that already
@@ -424,6 +430,9 @@ const createConverter = (config = {}) => {
    */
   const takeOwnInk = async (root, item, before) => {
     item.fromBackup = {}
+    // The copies that lie in the vault under another name go once the archive has their content (`dropCopies`).
+    const copies = Object.entries({ ...before.giving, ...before.back }).filter(([relative]) => [before.ownInk?.path, before.ownSide?.path].includes(relative))
+    if (copies.length) item.giving = Object.fromEntries(copies)
     for (const [entry, own] of [[layout.ENTRY.noteFamd, before.ownInk], [layout.ENTRY.sidePages, before.ownSide]]) {
       if (!own) continue
       const now = item.entries[entry]
@@ -449,6 +458,27 @@ const createConverter = (config = {}) => {
     item.created = [item.created, before.created].sort()[0]
     item.modified = [item.modified, before.modified].sort()[1]
   }
+
+  /**
+   * What the new plan of a note has to take over from its last one (`before`): what `keepOwnInk` found, or, of a note that was
+   * given up or left out, what it had from the backup. Of one converted back only while the copy lies there as it was put there.
+   */
+  const ownOf = async (root, before) => {
+    if (before?.state === 'superseded') return before
+    if (!before?.fromBackup || !['failed', 'excluded', 'reverted'].includes(before.state)) return null
+    const own = {}
+    for (const [name, entry] of [['ownInk', layout.ENTRY.noteFamd], ['ownSide', layout.ENTRY.sidePages]]) {
+      const relative = before.entries[entry]
+      if (!relative || holdsFile(before, relative)) continue
+      const sha = before.legacy[relative]
+      // The user may have deleted that backup: the copy in the vault stays a page of its own then.
+      if (await hashFileStreaming(backupPathOf(root, before, relative)).catch(unlessMissing(null)) !== sha) continue
+      if (before.state === 'reverted' && !await isCopy(root, before, before.back?.[relative], sha)) continue
+      own[name] = { path: relative, sha, size: before.sizes?.[relative] ?? 0, backup: before.fromBackup[relative] }
+    }
+    return own.ownInk || own.ownSide ? { ...before, ...own } : null
+  }
+  const isCopy = async (root, item, place, sha) => Boolean(place) && await hashFileStreaming(await at(root, place, item.mainPath)).catch(unlessMissing(null)) === sha
 
   const planItems = async (root, journal, migrationId, naming, claimed, options = {}) => {
     const loc = await locatorFor(root)
@@ -480,13 +510,22 @@ const createConverter = (config = {}) => {
     const taken = new Set()
     for (const item of journal ? journal.items : []) if (item.state !== 'reverted') taken.add(fold(item.target))
     const items = []
+    /** Copies of handwriting that its note takes in again (`dropCopies`): no pages of their own while the note is there and nobody changed them. */
+    const copies = new Set()
+    for (const last of new Map((journal?.items ?? []).map((item) => [item.mainPath, item])).values()) {
+      const relative = last.entries[layout.ENTRY.noteFamd]
+      const place = last.back?.[relative] ?? last.giving?.[relative]
+      if (!place || place === relative || !scan.files.has(last.mainPath) || last.state === 'removed' || (last.state === 'superseded' && !last.ownInk)) continue
+      // Not known now: it waits like its note.
+      if (await isCopy(root, last, place, last.legacy[relative]).catch((error) => { if (!isFileError(error)) throw error; return true })) copies.add(place)
+    }
     for (const note of notes) {
       let item
+      if (note.kind === 'famd' && copies.has(note.main.path)) continue
       try {
-        const before = journal?.items.findLast((other) => other.mainPath === note.main.path)
-        const own = before?.state === 'superseded' ? before : {}
+        const own = await ownOf(root, journal?.items.findLast((other) => other.mainPath === note.main.path)) ?? {}
         item = await buildItem(root, own.ownInk ? { ...note, famd: null } : note, { worksheets, assets }, migrationId, loc)
-        if (own.ownInk || own.ownSide) await takeOwnInk(root, item, before)
+        if (own.ownInk || own.ownSide) await takeOwnInk(root, item, own)
       } catch (error) {
         skipped.push({ path: note.main.path, reason: String(error?.message || error) })
         continue
@@ -615,7 +654,11 @@ const createConverter = (config = {}) => {
       for (const item of journal.items) {
         if (item.migrationId !== journal.data.id) continue
         // A note under a share created since the plan stays legacy (nothing was written for it yet).
-        if (item.state === 'planned' && underPrefix(item.mainPath, prefixes)) { item.state = 'excluded'; continue }
+        if (item.state === 'planned' && underPrefix(item.mainPath, prefixes)) {
+          // Not possible now: it stays planned, and the next run looks again.
+          if (await givenBack(root, journal, item)) item.state = 'excluded'
+          continue
+        }
         // A note that failed is tried again by the next run, up to MAX_ATTEMPTS; `explicit` (Erneut prüfen) starts over.
         if (item.state === 'failed' && (explicit || (item.attempts || 0) < MAX_ATTEMPTS)) {
           if (explicit) item.attempts = 0
@@ -695,18 +738,97 @@ const createConverter = (config = {}) => {
       const target = await at(root, relative, item.mainPath)
       const backup = backupPathOf(root, item, relative)
       if (await exists(target) || !await exists(backup) || await hashFileStreaming(backup) !== item.legacy[relative]) continue
-      await makeFolders(path.dirname(target))
-      const temporary = temporaryBeside(target)
-      try {
-        // A copy, never a link: what is written into the file later must not reach the backup.
-        await fsp.copyFile(backup, temporary, fs.constants.COPYFILE_EXCL)
-        const info = await fsp.stat(backup)
-        await fsp.utimes(temporary, info.atime, info.mtime).catch(() => {})
-        if (await moveExclusive(temporary, target) === 'moved') removedNow.delete(relative)
-      } finally {
-        await fsp.rm(temporary, { force: true }).catch(() => {})
+      if (await copyBack(backup, target)) removedNow.delete(relative)
+    }
+  }
+  /** False when somebody else has the name by now. */
+  const copyBack = async (backup, target) => {
+    await makeFolders(path.dirname(target))
+    const temporary = temporaryBeside(target)
+    try {
+      // A copy, never a link: what is written into the file later must not reach the backup.
+      await fsp.copyFile(backup, temporary, fs.constants.COPYFILE_EXCL)
+      const info = await fsp.stat(backup)
+      await fsp.utimes(temporary, info.atime, info.mtime).catch(() => {})
+      return await moveExclusive(temporary, target) === 'moved'
+    } finally {
+      await fsp.rm(temporary, { force: true }).catch(() => {})
+    }
+  }
+
+  /** Whether the handwriting `bytes` of `item` would be taken for its own at its old place, and not for that of a PDF or a text of the name. */
+  const knownAsOwn = async (root, journal, item, bytes) => {
+    const text = bytes.toString('utf8')
+    if (item.kind === 'pdf') return !hasTypedText(text)
+    if (claimsInk(text, await fsp.readFile(await at(root, item.mainPath), 'utf8').catch(unlessMissing('')))) return true
+    const { dir, stem } = splitStem(item.mainPath)
+    return !await exists(await at(root, `${dir}${stem}.pdf`, item.mainPath)) && !await pdfConverted(journal, await locatorFor(root))(dir, stem)
+  }
+  /** The names a file of `item` can get in the vault, the best one first. */
+  const placesFor = async function* (root, journal, item, relative, bytes) {
+    const ink = relative === item.entries[layout.ENTRY.noteFamd]
+    if (!ink || await knownAsOwn(root, journal, item, bytes)) yield relative
+    if (!ink && relative !== item.entries[layout.ENTRY.sidePages]) return // a picture is found by its name only
+    const { dir, stem } = splitStem(item.mainPath)
+    const folder = ink ? dir : `${layout.PDF_SIDE_PREFIX}${dir}`
+    // Room for the label, also for the name of the archive it becomes.
+    let short = stem
+    while (Buffer.byteLength(short) > 200) short = [...short].slice(0, -1).join('')
+    for (let number = 1; number < 1000; number += 1) {
+      const name = `${folder}${short} (${ink ? OWN_PAGE : OWN_SIDE}${number === 1 ? '' : ` ${number}`})`
+      const taken = ink ? [...MAIN_EXTENSIONS, layout.FANOTE_EXTENSION].map((extension) => `${name}${extension}`) : []
+      let free = true
+      for (const other of taken) if (await exists(await at(root, other, item.mainPath))) free = false
+      if (free) yield ink ? `${name}.famd` : `${name}.pdf.famd`
+    }
+  }
+  /**
+   * A note that is not converted after all: what it has from the backup only (`fromBackup`) goes back into the vault, to its place, or
+   * under a name of its own when another file is there. Nothing is written over. The journal has the name before the file is there: after a
+   * kill it is known whose copy that is. What was put there once is the user's and is never put there again.
+   */
+  const giveBackOwn = async (root, journal, item) => {
+    for (const relative of Object.keys(item.fromBackup ?? {})) {
+      if (item.back?.[relative] !== undefined) continue
+      const sha = item.legacy[relative]
+      const backup = backupPathOf(root, item, relative)
+      const bytes = await fsp.readFile(backup).catch(unlessMissing(null))
+      if (!bytes || sha256(bytes) !== sha) { cfg.log('fanote conversion: a file of a note is not in its backup any more', { path: item.mainPath, file: relative }); continue }
+      // Killed after it was put there: that copy is it.
+      const begun = item.giving?.[relative]
+      if (await isCopy(root, item, begun, sha)) { item.back = { ...item.back, [relative]: begun }; continue }
+      for await (const place of placesFor(root, journal, item, relative, bytes)) {
+        const target = await at(root, place, item.mainPath)
+        if (await exists(target) && !await isCopy(root, item, place, sha)) continue
+        if (item.giving?.[relative] !== place) {
+          item.giving = { ...item.giving, [relative]: place }
+          await journal.flush()
+        }
+        if (!await exists(target) && !await copyBack(backup, target)) continue
+        removedNow.delete(place)
+        item.back = { ...item.back, [relative]: place }
+        journal.touch()
+        break
       }
     }
+    delete item.giving
+  }
+  const givenBack = async (root, journal, item) => {
+    try { await giveBackOwn(root, journal, item); return true } catch (error) {
+      if (!isFileError(error)) throw error
+      cfg.log('fanote conversion: the handwriting of a note cannot be put back now', { path: item.mainPath, error: String(error.message || error) })
+      return false
+    }
+  }
+  /** The archive has them by now, byte for byte. One that somebody changed since stays. */
+  const dropCopies = async (root, item) => {
+    for (const [relative, place] of Object.entries({ ...item.giving, ...item.back })) {
+      if (holdsFile(item, relative) || !await isCopy(root, item, place, item.legacy[relative])) continue
+      await fsp.unlink(await at(root, place, item.mainPath))
+      removedNow.add(place)
+    }
+    delete item.giving
+    delete item.back
   }
 
   /** False for a damaged archive too. Throws when the drive does not give it out. */
@@ -958,6 +1080,8 @@ const createConverter = (config = {}) => {
         // A legacy file vanished (deleted or moved by the user) before anything was written and it is in no backup:
         // there is nothing left to convert for this plan. The item is retired (not a failure that blocks the run); any
         // legacy file still in the vault is planned again by the run's "new notes" pass.
+        // What it had from the backup only is in no file of the vault: the note may have another name now.
+        await giveBackOwn(root, journal, item)
         item.state = 'superseded'
         item.error = `legacy file missing: ${loaded.missing}`
         journal.touch()
@@ -1104,6 +1228,7 @@ const createConverter = (config = {}) => {
     // A file of the note may have been saved between the check of step 5 and the delete, by a program or a sync that
     // takes no lock: its note comes back from the backup and is converted with it.
     if (keptEdited || (toRemove.length && !notOurs && await arrivedSince(root, journal, item))) return 'replan'
+    await dropCopies(root, item)
     item.state = 'removed'
     delete item.error
     delete item.folder
@@ -1227,7 +1352,7 @@ const createConverter = (config = {}) => {
         if (!isFileError(error)) throw error
         await vaultIsThere(root, path.dirname(await at(root, item.mainPath)))
         cfg.log('fanote conversion failed for a note', { path: item.mainPath, error: String(error.message || error) })
-        await settleFailure(root, item, error)
+        await settleFailure(root, journal, item, error)
         journal.touch()
         continue
       }
@@ -1271,10 +1396,10 @@ const createConverter = (config = {}) => {
 
   /**
    * A note whose conversion threw. Below MAX_ATTEMPTS it is tried again (in this run's next pass); then it stays in
-   * the legacy format: its own archive, a duplicate of the legacy files that stay, goes into the backup. Returns
-   * 'retry' or 'failed'.
+   * the legacy format: its own archive, a duplicate of the legacy files that stay, goes into the backup, and what it had from the
+   * backup only goes into the vault (`giveBackOwn`). Returns 'retry' or 'failed', or 'deferred' when that is not possible now.
    */
-  const settleFailure = async (root, item, error) => {
+  const settleFailure = async (root, journal, item, error) => {
     item.attempts = (item.attempts || 0) + 1
     item.error = String(error?.message || error)
     const removable = filesOf(item).filter((relative) => !item.keep.includes(relative))
@@ -1304,6 +1429,12 @@ const createConverter = (config = {}) => {
           removedNow.add(item.target)
         }
       } catch { /* the archive stays; the legacy files stay too */ }
+    }
+    // The last thing: until it is done the note is not given up, and the next run tries again.
+    if (!partlyRemoved && !await givenBack(root, journal, item)) {
+      item.attempts = MAX_ATTEMPTS - 1
+      item.state = 'planned'
+      return 'deferred'
     }
     item.state = 'failed'
     return 'failed'
@@ -1359,6 +1490,7 @@ const createConverter = (config = {}) => {
               // forever). Nothing was written: the note stays in the old format. An archive already written stays
               // beside its legacy files (failed, tried again by a later run).
               cfg.log('fanote conversion: the linked folder of a note is read-only; it stays in the old format', { path: item.mainPath, state: item.state })
+              // What it has from the backup only waits there, and the next plan takes it (`ownOf`): nothing can be written here.
               if (item.state === 'planned') { item.state = 'excluded'; item.error = 'read-only' } else {
                 item.attempts = (item.attempts || 0) + 1
                 item.error = 'read-only'
@@ -1375,7 +1507,7 @@ const createConverter = (config = {}) => {
             if (error?.code === 'ENOSPC' || error?.code === UNREADABLE) { await journal.flush(); throw error }
             if (error?.code === VAULT_AWAY) throw error
             await vaultIsThere(root, path.dirname(await at(root, item.mainPath)))
-            outcome = await settleFailure(root, item, error)
+            outcome = await settleFailure(root, journal, item, error)
             journal.touch()
           }
           if (outcome === 'deferred') { deferredItems.add(item); deferred += 1 } else if (outcome === 'replan') replans.push(item)
@@ -1498,7 +1630,18 @@ const createConverter = (config = {}) => {
     // An undo that started and did not finish (a note it could not convert back): no automatic run converts again.
     const revertPending = runs.some((run) => run.revertStartedAt && !run.revertedAt)
     const open = runs.filter((run) => !run.revertedAt).length
-    return { ...summary, phase: summary.reverted ? 'reverted' : summary.finished ? 'finished' : 'running', startedAt: journal.migration.startedAt, finishedAt: journal.migration.finishedAt || null, revertPending, runsToRevert: open }
+    // Handwriting and side pages that could not go back to their place, as long as they are there.
+    const apart = []
+    const last = new Map(journal.items.map((item) => [item.mainPath, item]))
+    for (const item of last.values()) {
+      if (!['failed', 'excluded', 'reverted', 'superseded'].includes(item.state)) continue
+      for (const [relative, place] of Object.entries(item.back ?? {})) {
+        if (relative === place) continue
+        const names = relative === item.entries[layout.ENTRY.noteFamd] ? [place, place.replace(/\.famd$/iu, layout.FANOTE_EXTENSION)] : [place]
+        for (const name of names) if (await at(root, name, item.mainPath).then(exists).catch(() => false)) { apart.push({ note: item.mainPath, path: name }); break }
+      }
+    }
+    return { ...summary, apart, phase: summary.reverted ? 'reverted' : summary.finished ? 'finished' : 'running', startedAt: journal.migration.startedAt, finishedAt: journal.migration.finishedAt || null, revertPending, runsToRevert: open }
   }
 
   // Convert back -----------------------------------------------------------------------------------------------------
@@ -1883,7 +2026,9 @@ const createConverter = (config = {}) => {
           const target = await at(root, item.target, item.mainPath)
           const state = await archiveMatchesJournal(target, item)
           // An undo that was killed before it wrote its journal: the archive goes last, so this note is done.
-          if (!state.present && await exists(asidePathOf(root, id, item.target))) return { rewritten: true, removed: item.target }
+          // Of a note that was planned again the archive there is the one of its earlier plan, and this plan wrote none.
+          const replanned = item.fromBackup && item.state !== 'removed' && !item.wroteTarget
+          if (!state.present && !replanned && await exists(asidePathOf(root, id, item.target))) return { rewritten: true, removed: item.target }
           if (state.folderMissing) {
             // A share that is away, or a folder the user deleted or renamed: it cannot be told. So the first time the note stays
             // as it is, and asked again it counts as gone (`takeBackReturned` if its folder comes back after all).
@@ -1914,6 +2059,7 @@ const createConverter = (config = {}) => {
             }
             // Never written, or taken back: only what an interrupted removal took is brought back, and what is there counts.
             await putBackRemoved(root, item)
+            await giveBackOwn(root, journal, item)
             return { restored: true }
           }
           let { archive, all } = state

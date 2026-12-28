@@ -524,6 +524,104 @@ test('killed while the handwriting replaces that of the archive: every stroke st
   assert.ok(kills > 20, `${kills} kills`)
 })
 
+/**
+ * A note that is planned again with its own handwriting (or side pages) from the backup, because another file is at their place, and
+ * is not converted then. `other`: what is written after the kill, `own` and `foreign`: the strokes of the two.
+ */
+const GIVEN_UP = {
+  'handwriting of a typed note': {
+    files: VAULTS['the typed note has the handwriting'], main: 'Mix.md', kind: 'markdown', own: 's42', foreign: 's43', home: 'note',
+    other: async (root) => { if (!await has(root, 'Mix.md')) return false; await write(root, 'Mix.famd', penned('', [43])); await write(root, 'Mix.md', utf8(LATER)); return true },
+  },
+  'handwriting of a PDF': {
+    files: VAULTS[RECORD], main: 'Mix.pdf', kind: 'pdf', own: 's41', foreign: 's43', home: 'pdf',
+    other: async (root) => { await write(root, 'Mix.famd', penned(TEXT, [43])); await write(root, SIDE, sided(51, 52)); return true },
+  },
+  'side pages of a PDF': {
+    files: VAULTS[RECORD], main: 'Mix.pdf', kind: 'pdf', own: 's51', foreign: 's52', home: 'pdfSide',
+    other: async (root) => { await write(root, SIDE, sided(52)); return true },
+  },
+}
+/** A converter that cannot write archives of `kind`. */
+const cannotWrite = (kind, code = 'EIO') => converter({ writeFanote: async (input) => { if (input.kind === kind) throw Object.assign(new Error('not now'), { code }); return store.core.writeFanote(input) } })
+const lastItem = async (root, main) => JSON.parse(await read(root, '.fanotes/fanote-migration.json')).items.findLast((item) => item.mainPath === main)
+const VISIBLE = ['pdf', 'note', 'page', 'pdfSide', 'loose', 'side']
+const ENDS = {
+  // Three times, then the user asks again.
+  'given up after three tries': async (root, { main, kind, own, home }) => {
+    const failing = cannotWrite(kind)
+    await failing.convertVault(root)
+    if ((await lastItem(root, main)).state !== 'failed') return ['it did not fail']
+    const wrong = []
+    const { apart } = await failing.status(root)
+    if (apart?.length !== 1) wrong.push(`reported: ${JSON.stringify(apart)}`)
+    const at = await places(root)
+    if (!inAny(at, own, 'loose', 'side')) wrong.push('its own is not back after it was given up')
+    const before = await contentOf(root)
+    for (let starts = 0; starts < 3; starts += 1) await failing.convertVault(root, { stragglers: true })
+    if (JSON.stringify(await contentOf(root)) !== JSON.stringify(before)) wrong.push('more starts change files')
+    await converter().convertVault(root, { explicit: true })
+    const again = await places(root)
+    if (!again[home].includes(own)) wrong.push(`asked again, its own is not with it: ${JSON.stringify(again)}`)
+    if (VISIBLE.some((name) => name !== home && again[name].includes(own))) wrong.push(`asked again, its own is there twice: ${JSON.stringify(again)}`)
+    if ((await converter().status(root)).apart?.length) wrong.push('still reported')
+    return wrong
+  },
+  'given up, and the importer goes on': async (root, { kind }) => {
+    await cannotWrite(kind).convertVault(root)
+    for (let starts = 0; starts < 2; starts += 1) await importOnce(root)
+    return []
+  },
+  'given up, the copy is edited, and the user asks again': async (root, { kind, own, home }) => {
+    await cannotWrite(kind).convertVault(root)
+    const [{ path: copy } = {}] = (await converter().status(root)).apart ?? []
+    if (!copy) return ['not reported']
+    await write(root, copy, home === 'pdfSide' ? sided(Number(own.slice(1)), 60) : penned('', [Number(own.slice(1)), 60]))
+    await converter().convertVault(root, { explicit: true })
+    const at = await places(root)
+    return [!at[home].includes(own) && 'its own is not with it', !VISIBLE.some((name) => at[name].includes('s60')) && 'the edit of the copy is gone'].filter(Boolean)
+  },
+  'converted back before its archive was written': async (root, { main, kind }) => {
+    await assert.rejects(cannotWrite(kind, 'ENOSPC').convertVault(root))
+    if ((await lastItem(root, main)).state !== 'planned') return ['it is not planned']
+    const { failed } = await converter().revertVault(root)
+    const wrong = failed.map(({ path: file, error }) => `${file}: ${error}`)
+    if ((await converter().status(root)).apart?.length !== 1) wrong.push('not reported')
+    return wrong
+  },
+  'left out, because its folder is shared by now': async (root, { main, kind }) => {
+    await assert.rejects(cannotWrite(kind, 'ENOSPC').convertVault(root))
+    await converter().convertVault(root, { exclude: [main] })
+    return (await lastItem(root, main)).state === 'excluded' ? [] : ['it is not left out']
+  },
+}
+for (const [what, scene] of Object.entries(GIVEN_UP)) {
+  test(`${what} that is in the backup only comes back when the note is not converted after all`, async () => {
+    const wrong = []
+    let met = 0
+    await everyKill('conversion', '', async (killed, label) => {
+      if (!await scene.other(killed)) return
+      // Only where the note takes it from the backup: elsewhere it still has its file, or is an archive already.
+      const probe = await copyOf(killed)
+      await cannotWrite(scene.kind, 'ENOSPC').convertVault(probe).catch(() => {})
+      const item = await lastItem(probe, scene.main).catch(() => null)
+      const taken = item?.state === 'planned' && Object.entries(item.fromBackup ?? {}).some(([file]) => /\.famd$/u.test(file))
+      await fsp.rm(probe, { recursive: true, force: true })
+      if (!taken) return
+      met += 1
+      for (const [end, act] of Object.entries(ENDS)) {
+        const root = await copyOf(killed)
+        for (const problem of await act(root, scene)) wrong.push(`${label}, ${end}: ${problem}`)
+        const at = await places(root)
+        for (const id of [scene.own, scene.foreign]) if (!VISIBLE.some((name) => at[name].includes(id))) wrong.push(`${label}, ${end}: ${id} is not in the vault`)
+        await fsp.rm(root, { recursive: true, force: true })
+      }
+    }, async (root) => { for (const [file, data] of Object.entries(scene.files)) await write(root, file, data, 3) })
+    assert.deepEqual(wrong, [])
+    assert.ok(met > 0, `${met} times from the backup`)
+  })
+}
+
 test('"contains everything" looks at all of the handwriting, not at the strokes alone', () => {
   const { containsHandwriting } = require('../electron/fanote-companion.cjs')
   // As it stands in a file, also what this version does not know and would not write.
