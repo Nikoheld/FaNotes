@@ -1,0 +1,110 @@
+package ch.fasrv.fanotes.ink
+
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.deepCopy
+import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * A fold could make the page shorter than the head of the folded section, when the lowest ink was close to the end of the
+ * page: past one and a half pages no client read the section, and the handwriting folded away in it was not shown.
+ */
+class SectionHeadBelowPageTest {
+    private val width = 900.0
+
+    private fun stroke(x: Double, top: Double, bottom: Double, height: Double) = InkStroke(
+        baseWidth = 3.0,
+        color = "#111111",
+        pressureEnabled = false,
+        points = listOf(
+            StrokePoint(x, top / height, 0.0, 0.5, 0.0, 0.0, "pen"),
+            StrokePoint(x + 0.1, bottom / height, 12.0, 0.5, 0.0, 0.0, "pen"),
+        ),
+    )
+
+    private fun emptyDocument(height: Double) =
+        newInkDocument("Seite", "dots", "2026-01-01T00:00:00.000Z").copy(sourceWidth = width, sourceHeight = height)
+
+    private fun saved(document: InkDocument): InkDocument =
+        parseInkDocument(parseJson(document.toJson().stringify()) as JsonValue.Obj, "Seite", "dots", "2026-01-01T00:00:00.000Z")
+
+    /** Top and bottom of every stroke on the page, in paper px. */
+    private fun places(document: InkDocument): List<Pair<Double, Double>> =
+        document.strokes.map { stroke -> stroke.points.minOf { it.y } * document.sourceHeight to stroke.points.maxOf { it.y } * document.sourceHeight }
+
+    private fun assertSamePlaces(expected: InkDocument, actual: InkDocument) {
+        assertEquals(expected.strokes.size, actual.strokes.size)
+        for ((want, got) in places(expected).zip(places(actual))) {
+            assertTrue(abs(want.first - got.first) < 0.01 && abs(want.second - got.second) < 0.01, "$want became $got")
+        }
+    }
+
+    private fun assertHeadsOnPage(document: InkDocument) {
+        for (section in sectionsOf(document)) {
+            assertTrue(section.bodyTop * document.sourceHeight <= document.sourceHeight + 1e-3, "${section.id}: ${section.bodyTop}")
+        }
+    }
+
+    @Test
+    fun foldingTheLastSectionKeepsItsHeadOnThePage() {
+        // Ink down to the last row of the page, a header near the top of it: the smallest case.
+        val blank = emptyDocument(1273.0).copy(strokes = listOf(stroke(0.2, 600.0, 1270.0, 1273.0)))
+        val open = insertSection(blank, 180 / 1273.0)
+        val id = sectionsOf(open).single().id
+        val folded = saved(toggleSection(open, id))
+        assertHeadsOnPage(folded)
+        val section = sectionsOf(folded).single()
+        assertEquals(1, section.hidden!!.strokes.size)
+        assertTrue(abs(section.top * folded.sourceHeight - 180) < 0.01, "the head stays where it was on the paper")
+        var page = saved(toggleSection(folded, id))
+        // The first fold makes the page as tall as the head needs; from then on it is the same after every turn.
+        val height = page.sourceHeight
+        repeat(10) {
+            val again = saved(toggleSection(page, id))
+            assertEquals(folded.sourceHeight, again.sourceHeight)
+            page = saved(toggleSection(again, id))
+            assertEquals(height, page.sourceHeight)
+        }
+        assertSamePlaces(open, page)
+    }
+
+    @Test
+    fun aSectionMovedBelowTheLastInkStaysOnThePage() {
+        // Two headers at the top, ink under the second down to the end of the page; the first one moves below it all.
+        val one = insertSectionWithPictures(emptyDocument(400.0), 0.0, id = "a").document
+        val two = insertSectionWithPictures(one, 73 / one.sourceHeight, id = "b").document
+        val height = two.sourceHeight
+        val written = two.copy(strokes = listOf(stroke(0.2, height - 100, height - 4, height)))
+        val moved = reorderSectionWithPictures(written, "a", 1)
+        assertTrue(moved.changed)
+        assertTrue(moved.document.sourceHeight > height)
+        assertHeadsOnPage(saved(moved.document))
+        assertEquals(listOf("b", "a"), sectionsOf(saved(moved.document)).map { it.id })
+    }
+
+    @Test
+    fun atTheMaximumHeightThePageStaysAndTheSectionIsStillRead() {
+        val blank = emptyDocument(WRITE_CAP_HEIGHT)
+        val edit = insertSectionWithPictures(blank, 1.0, id = "a")
+        assertEquals(WRITE_CAP_HEIGHT, edit.document.sourceHeight)
+        assertEquals(listOf("a"), sectionsOf(saved(edit.document)).map { it.id })
+        val folded = saved(toggleSection(edit.document, "a"))
+        assertTrue(folded.sourceHeight <= WRITE_CAP_HEIGHT)
+        assertEquals(listOf("a"), sectionsOf(folded).map { it.id })
+    }
+
+    @Test
+    fun aPdfSheetDoesNotGrowForAHead() {
+        val blank = emptyDocument(1273.0).copy(strokes = listOf(stroke(0.2, 600.0, 1270.0, 1273.0)))
+        val open = insertSection(blank, 180 / 1273.0)
+        val extras = open.extras.deepCopy() as JsonValue.Obj
+        extras.put(PDF_INK_LAYOUT_KEY, JsonValue.Obj())
+        val id = sectionsOf(open).single().id
+        val pdf = toggleSection(open.copy(extras = extras), id)
+        assertTrue(pdf.sourceHeight < toggleSection(open, id).sourceHeight)
+    }
+}

@@ -210,6 +210,20 @@ internal class SectionWork(
         if (px > 0) setPageExtent(height + px)
     }
 
+    /**
+     * The page never ends above the head of a section on it (its `bodyTop`). A fold takes the body off the page, and the
+     * body of the last section reaches past the end where the lowest ink is closer to the end than the write margin: the
+     * head was then left below the end, and past one and a half pages no client reads the section. Only the height grows,
+     * no point moves on the paper. A PDF sheet is its pages and does not grow for it. At the maximum height the page
+     * cannot grow either, and the head stays below the end.
+     */
+    private fun keepHeadsOnPage() {
+        if (PDF_INK_LAYOUT_KEY in document.extras.fields) return
+        val lowest = sections.maxOfOrNull { it.bodyTop } ?: return
+        val needed = ceil(lowest * height - 1e-6)
+        if (needed > height) setPageExtent(needed)
+    }
+
     // ── Queries (inkSections.ts) ──
 
     private fun sorted(list: List<WSection> = sections) = list.sortedBy { it.top }
@@ -777,10 +791,11 @@ internal class SectionWork(
 
     // ── Result (DrawingBoard finishSectionPictures + commitSections) ──
 
-    fun finish(changed: Boolean): SectionEdit {
+    fun finish(changed: Boolean, fit: Boolean = true): SectionEdit {
         if (!changed) {
             return SectionEdit(document, emptyMap(), hiddenSectionPictureIds(document), changed = false, hiddenTextBoxes = hiddenSectionTextBoxIds(document))
         }
+        if (fit) keepHeadsOnPage()
         fun settle(list: List<WSection>) {
             for (section in list) {
                 val hidden = section.hidden ?: continue

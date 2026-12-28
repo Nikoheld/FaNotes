@@ -162,23 +162,21 @@ class SectionHeadAboveTopTest {
         listOf(entry) + entries(((entry["hidden"] as? JsonValue.Obj)?.get("sections") as? JsonValue.Arr)?.items.orEmpty())
     }
 
-    /**
-     * No head is above the page or below its own body, and every section is read again. One other way to an unread entry
-     * is older than this and not fixed here: a header left far below the end of the page (`bodyTop` over 1.5).
-     */
+    /** No head is above the page, below its own body or below the end of the page, and every section is read again. */
     private fun assertReadable(document: InkDocument, context: String) {
         for (entry in entries(stored(document))) {
-            assertTrue(entry.number("top") >= 0 && entry.number("bodyTop") > entry.number("top"), "$context: ${entry.stringify()}")
+            val top = entry.number("top")
+            assertTrue(top >= 0 && entry.number("bodyTop") > top && entry.number("bodyTop") <= 1.5, "$context: ${entry.stringify()}")
         }
-        val top = stored(document).map { it as JsonValue.Obj }
-        val near = top.filter { it.number("bodyTop") <= 1.5 }
-        val sections = near.filter { it["parentId"] == null }.map { it.text("id") }.toSet()
-        val expected = near.filter { it["parentId"] == null || it.text("parentId") in sections }.map { it.text("id") }
-        assertEquals(expected.sorted(), sectionsOf(saved(document)).map { it.id }.sorted(), context)
+        for (entry in stored(document)) {
+            val px = (entry as JsonValue.Obj).number("bodyTop") * document.sourceHeight
+            assertTrue(px <= document.sourceHeight + 1e-3, "$context: a head ends ${px - document.sourceHeight} px below the page")
+        }
+        assertEquals(stored(document).map { (it as JsonValue.Obj).text("id") }.sorted(), sectionsOf(saved(document)).map { it.id }.sorted(), context)
     }
 
     @Test
-    fun walksThroughSectionEditsNeverPutAHeadAboveThePage() {
+    fun walksThroughSectionEditsKeepEveryHeadOnThePage() {
         for (seed in 0 until 600) {
             val random = Random(seed)
             var height = 1273.0 + random.nextInt(1500)
