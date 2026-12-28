@@ -571,7 +571,7 @@ class SectionUndoTest {
             repeat(24) { round ->
                 // Some steps back, and the next one takes their place: what it ended must not be taken for a step still there.
                 if (random.nextInt(5) == 0 && pages.size > 3) repeat(1 + random.nextInt(minOf(4, pages.size - 2))) {
-                    editor.undo(); pages.removeLast(); same("back to ${pages.size - 1}", pages.last()); branched++
+                    editor.undo(); pages.removeAt(pages.lastIndex); same("back to ${pages.size - 1}", pages.last()); branched++
                 }
                 val bands = sectionsOf(editor.doc())
                 // Every other run writes only right after steps back: few strokes and many ended section steps.
