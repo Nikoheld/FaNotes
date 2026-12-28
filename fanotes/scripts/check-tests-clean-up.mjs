@@ -13,9 +13,9 @@ try {
   for (const file of ['os-search.test.cjs', 'hyprland-theme.test.cjs']) {
     // Only the start of the file (its own helper `tmp`) with one test that passes and one that fails: the real tests take 12 s.
     const source = readFileSync(join(electron, file), 'utf8')
-    const head = source.slice(0, source.search(/^test\(/mu)).replace(/require\('\.\//gu, `require('${electron.replaceAll('\\', '/')}/`)
+    const head = source.slice(0, source.search(/^test\(/mu)).replace(/require\('(?=\.\.?\/)/gu, `require('${electron.replaceAll('\\', '/')}/`)
     assert.match(head, /const tmp = /u, `${file} makes its folders with tmp()`)
-    assert.equal(source.match(/mkdtemp/gu).length, 1, `${file} makes no folder without tmp()`)
+    assert.equal(source.match(/mkdtemp|tempFolder\(/gu)?.length, 1, `${file} makes no folder without tmp()`)
     const script = join(own, file)
     writeFileSync(script, `${head}
 test('passes', () => { fs.writeFileSync(path.join(tmp(), 'file'), 'x') })

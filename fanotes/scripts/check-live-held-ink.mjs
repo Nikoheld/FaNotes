@@ -5,15 +5,19 @@
 //   erases       the friend erases a stroke in front of the selected ones: only the selected ink changes
 //   mine         the friend erases one of the selected strokes: it leaves the selection, the other one is handled
 //   version      another device's version of the page arrives, with a stroke in front: only the selected ink changes
-//   undo         after an undo nothing is held, a following Delete takes nothing
+//   undo, undone, redone
+//                an undo (and a redo) of a move leaves the same strokes selected, a following Delete takes exactly these. The friend
+//                erases a stroke in front or one of the selected ones, or another device's version arrives: before the undo, after
+//                it, or between undo and redo. No other stroke is ever selected or deleted, also not by the undo itself
 //   pen          a friend's stroke that arrives during a stroke here stays after an undo here
 //   tap          one stroke picked by a tap: while the button is down, or before the Delete, the friend erases a stroke in front or the
 //                picked one, draws, or another device's version arrives: Delete takes the picked stroke or none
-//   (unit)       src/lib/heldInk.ts
+//   (unit)       src/lib/heldInk.ts, selectionAfterStep in src/lib/inkClipboard.ts
 // Skipped with FANOTES_SKIP_BROWSER=1 or without a browser. Run: node scripts/check-live-held-ink.mjs [case,case]
 import { apart, barWhole, finish, ok, run, text, vite, without } from './lib/gesture-board.mjs'
 
 const { holdInk } = await vite.ssrLoadModule('/src/lib/heldInk.ts')
+const { selectionAfterStep } = await vite.ssrLoadModule('/src/lib/inkClipboard.ts')
 {
   const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => ({ id }))
   let list = [a, b, c, d]
@@ -33,6 +37,12 @@ const { holdInk } = await vite.ssrLoadModule('/src/lib/heldInk.ts')
   list = list.map((stroke) => ({ ...stroke }))
   ok('held ink: by the strokes, through an erase, a move, a new stroke and a new page', [erased, followed, added, gone, names()].join() === 'bd,bD,bD,D,', [erased, followed, added, gone, names()].join())
 }
+{
+  const [a, b, c, moved] = ['a', 'b', 'c', 'b2'].map((id) => ({ id }))
+  const kept = (now, next, selected) => JSON.stringify(selectionAfterStep(now, next, selected))
+  const seen = [kept([a, moved, c], [a, b, c], [1]), kept([a, moved, c], [a, b], [1]), kept([a, moved, c], [b, a, c], [1]), kept([a, moved, c], [a, b, c], [0]), kept([a, moved, c], [a, b, c], [])]
+  ok('after a step: the same places only when nothing but the selected strokes changed, else nothing', seen.join(' ') === '[1] null null null null', seen.join(' '))
+}
 
 const cases = {}
 for (const gesture of ['resize', 'turn', 'button', 'delete', 'nudge', 'recolour', 'copy']) for (const heavy of gesture === 'resize' ? [false, true] : [false]) {
@@ -49,9 +59,22 @@ for (const gesture of ['delete', 'nudge']) cases[`version-${gesture}`] = async (
   const [mine, both] = await Promise.all([without(gesture), run(gesture, 'version')])
   ok(`${gesture} after another device's version of the page arrived: only the selected ink changes`, both.saved !== null && barWhole(both) && both.saved.inks === mine.saved.inks && both.saved.strokes === mine.saved.strokes + 1 && (mine.saved.ink === null || apart(both.saved.ink, mine.saved.ink) < 1), JSON.stringify(both.saved))
 }
-cases.undo = async () => {
-  const both = await run('undo', 'erases')
-  ok('after an undo nothing is held, Delete takes nothing', both.box === 0 && barWhole(both) && both.saved.inks === 2, `${both.box} box, ${JSON.stringify(both.saved)}`)
+const steps = { undo: 'undo', turned: 'undo a turn', undone: 'undo, then', redone: 'undo, then redo' }
+const meanwhile = { nothing: 'nothing happens', erases: 'a friend erases a stroke in front', 'erases mine': 'a friend erases a selected stroke', version: "another device's version arrives" }
+for (const [name, gesture] of Object.entries(steps)) for (const [during, words] of Object.entries(meanwhile)) {
+  // Turned by 90 degrees one selected line lies exactly where the other one was: which of the two the friend erases is open.
+  if (name === 'turned' && during !== 'erases') continue
+  cases[`${name}-${during.replace(' ', '-')}`] = async () => {
+    const both = await run(gesture, during)
+    const { saved } = both
+    const mine = during === 'erases mine'
+    // The frame stands around the selected ink: where it was, or where it was moved to; around the lower line when the upper is gone.
+    // A frame that already lies there keeps its size until the next step, as after any lasso.
+    const [left, top, right, bottom] = name === 'redone' ? both.moved : both.lasso
+    const around = [left, mine && name !== 'undone' ? top + 200 : top, right, bottom]
+    const rest = [...(during === 'erases' ? [] : ['#00aa00']), ...(during === 'version' ? ['#00aa00'] : []), '#00ffff'].join(' ')
+    ok(`${gesture}, ${words}: the same strokes are selected, Delete takes exactly these`, both.box === 1 && apart(both.frame, around) < 1 && both.taken.join() === (mine ? 'across' : 'down,across') && saved !== null && barWhole(both) && saved.inks === 0 && saved.colours === rest && !both.errors.length, `frame ${text(both.frame)} for ${text(around)}, taken ${both.taken.join()}, left ${saved?.colours}`)
+  }
 }
 cases.pen = async () => {
   const both = await run('pen', 'draws')

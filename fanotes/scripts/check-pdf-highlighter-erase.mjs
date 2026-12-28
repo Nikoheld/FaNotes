@@ -4,12 +4,12 @@
 // Part 1: logic. Part 2: real Chromium via playwright-core (skipped with
 // FANOTES_SKIP_BROWSER=1 or when no browser exists).
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { chromium, leaveOutBrowser, playwrightEntry, runsBrowser } from './lib/browser-part.mjs'
+import { tempFolder } from './lib/temp-folder.cjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
@@ -104,7 +104,7 @@ const buildPdf = (count) => {
   out += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
   return Buffer.from(out, 'latin1')
 }
-const pdfPath = join(mkdtempSync(join(tmpdir(), 'fanotes-pdf-marker-')), 'Marker.pdf')
+const pdfPath = join(tempFolder('fanotes-pdf-marker-'), 'Marker.pdf')
 writeFileSync(pdfPath, buildPdf(2))
 
 const address = server.httpServer.address()
