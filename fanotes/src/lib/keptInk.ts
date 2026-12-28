@@ -25,7 +25,7 @@ export class KeptInk<Page extends KeptInkPage> {
     pathOf: (page: Page) => string
     /** A page began to wait. */
     onKept: (path: string, reason: KeptInkReason) => void
-    /** It is in the file. */
+    /** Nothing of this note waits any more. */
     onSaved: (path: string) => void
   }
 
@@ -33,11 +33,11 @@ export class KeptInk<Page extends KeptInkPage> {
 
   get size() { return this.entries.length }
 
-  /** `whole` false: the page is no page of the note as it is stored (a PDF with its side pages), so no other board can begin with it. */
+  /** `whole` false: only the strokes beside a PDF, which its board reads and the recovery gets on their own (usePdfSidePages.ts). */
   add(page: Page, reason: KeptInkReason, save: (page: Page) => Promise<unknown>, whole = true) {
     const path = this.host.pathOf(page)
     // The board that failed now began with that page: everything on it is on this one.
-    this.entries = this.entries.filter((entry) => !(entry.shown && this.host.pathOf(entry.page) === path))
+    if (whole) this.entries = this.entries.filter((entry) => !(entry.shown && this.host.pathOf(entry.page) === path))
     this.entries.push({ page, reason, save, shown: false, whole })
     this.tries = 0
     this.plan()
@@ -63,7 +63,13 @@ export class KeptInk<Page extends KeptInkPage> {
     return this.running
   }
 
-  /** What the recovery of unsaved work has to know. `page` null: only that something is missing. */
+  /** The path of a page that no retry can bring into its note: only the recovery takes it. */
+  get stuck(): string | null {
+    const entry = this.entries.find((candidate) => candidate.reason === 'unread')
+    return entry ? this.host.pathOf(entry.page) : null
+  }
+
+  /** What waits. `page` null: strokes beside a PDF. */
   unsaved(): Array<{ path: string; page: Page | null }> {
     return this.entries.map((entry) => ({ path: this.host.pathOf(entry.page), page: entry.whole ? entry.page : null }))
   }
@@ -75,7 +81,8 @@ export class KeptInk<Page extends KeptInkPage> {
       try { await entry.save(entry.page) } catch { continue }
       if (!this.entries.includes(entry)) continue
       this.entries = this.entries.filter((candidate) => candidate !== entry)
-      this.host.onSaved(this.host.pathOf(entry.page))
+      const path = this.host.pathOf(entry.page)
+      if (!this.entries.some((candidate) => this.host.pathOf(candidate.page) === path)) this.host.onSaved(path)
     }
     return this.entries.length === 0
   }

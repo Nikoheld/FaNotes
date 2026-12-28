@@ -17,6 +17,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
+const { composeSidePages, readSidePages } = require('./side-pages-save.cjs')
 
 const BATCH_VERSION = 1
 const BATCH_FILE = 'batch.json'
@@ -241,12 +242,26 @@ async function openParts(note, io) {
   }
   if (note.sidePages) {
     const disk = await orMissing(io.readSidePages(note.path))
-    if (disk !== note.sidePages.data.source) parts.sidePages = { inPlace: note.sidePages.base !== undefined ? (disk === null ? note.sidePages.base === null : digest(disk) === note.sidePages.base) : disk === null }
+    const { source, known } = note.sidePages.data
+    // With the pages they were drawn on they are put together with whatever the file has now.
+    if (known !== undefined) {
+      const adds = addsSidePages(disk, note.sidePages.data)
+      if (adds) parts.sidePages = { inPlace: adds !== 'copy' }
+    }
+    else if (disk !== source) parts.sidePages = { inPlace: note.sidePages.base !== undefined ? (disk === null ? note.sidePages.base === null : digest(disk) === note.sidePages.base) : disk === null }
   }
   // Text boxes merge one by one and the newer edit of a box wins, so they never replace anything newer.
   if (note.textFields) parts.textFields = { inPlace: true }
   return parts
 }
+
+/** Whether the file lacks something of these pages. `copy`: it is damaged and stays as it is. */
+const addsSidePages = (disk, { source, known }) => {
+  if (disk === null) return Boolean(readSidePages(source)?.ink.ink.length)
+  try { return composeSidePages({ existing: disk, source, known }).changed } catch { return 'copy' }
+}
+/** Two boards of one PDF, one after the other, as one: from the pages the first started with to those of the last. */
+const joinSidePages = (first, next) => ({ source: composeSidePages({ existing: first.source, source: next.source, known: next.known }).text, known: first.known })
 
 /** True when the vault already holds everything this batch kept (a later autosave got through before the app ended). */
 async function batchIsSettled(batch, io) {
@@ -259,7 +274,7 @@ async function batchIsSettled(batch, io) {
 
 async function restoreInPlace(note, parts, io) {
   if (parts.text) await io.writeText(note.path, note.text.data.content)
-  if (parts.sidePages) await io.writeSidePages(note.path, note.sidePages.data.source)
+  if (parts.sidePages) await io.writeSidePages(note.path, note.sidePages.data.source, note.sidePages.data.known)
   if (parts.ink) {
     // The file was the page these strokes were drawn on when it was looked at (`inPlace`): the save starts from the name it has
     // now, so what another device writes meanwhile stays, and what was erased does not come back. The name of the last session
@@ -415,4 +430,4 @@ async function exportBatch(items, parent, { folderName, serializeFamd, stripPayl
   return directory
 }
 
-module.exports = { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, groupByNote, inkStampOf, isLaterInk, isSavedInk, restoreBatch, sameText }
+module.exports = { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, groupByNote, inkStampOf, isLaterInk, isSavedInk, joinSidePages, restoreBatch, sameText }

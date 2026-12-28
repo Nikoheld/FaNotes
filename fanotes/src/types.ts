@@ -882,6 +882,8 @@ export type UnsavedReport = {
   notes: Array<{ path: string; content: string; base?: string; unsaved: boolean }>
   /** Handwriting that was never sent because its note is paused. */
   ink?: Array<Record<string, unknown>>
+  /** Pages beside a PDF, oldest first; `known`: the text of the file they come from. */
+  sidePages?: Array<{ path: string; source: string; known: string | null }>
   stories?: Array<{ path: string; content: string }>
   /** Parts that failed, with the message of the error. */
   failed?: Array<{ path: string; message: string }>
@@ -1138,7 +1140,8 @@ export type FaNotesApi = {
   readPdfSidePages?: (relativePath: string) => Promise<string | null>
   /** Ink frame of a PDF note: 'legacy' (pages shown without their own /Rotate) or 'page'. `record` writes the frame into the note when it has none yet. */
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
-  writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
+  /** `known`: the text of the file these pages come from, null for none; what the file has gained since stays. The answer is the text of the file when that is not `source`. */
+  writePdfSidePages?: (relativePath: string, source: string, known?: string | null) => Promise<boolean | string>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
   /** Account statistics files of the vault (`.fanotes/stats/<device>.json`), desktop only. */
   readAccountStats?: () => Promise<Array<{ device: string; text: string; unreadable?: boolean }>>

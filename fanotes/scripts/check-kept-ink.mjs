@@ -54,10 +54,27 @@ try {
     assert.equal(await kept.flush(), false)
     assert.equal(kept.pageFor('a'), null)
     assert.deepEqual(kept.unsaved(), [{ path: 'a', page: strokes }])
-    // A PDF with its side pages: its page belongs to two files, so no board begins with it and it is only named.
-    kept.add(page('b.pdf', 'wide'), 'failed', async () => { throw new Error('EIO') }, false)
+    assert.equal(kept.stuck, 'a', 'and named to whoever cannot go on because of it')
+  }
+  {
+    // A PDF and the strokes beside it wait each on their own: a board begins with the page, the other part is no page of the note.
+    const { kept, told } = make()
+    let works = false
+    const written = []
+    const save = (name) => async () => { if (!works) throw new Error('EIO'); written.push(name) }
+    const sheet = page('b.pdf', 'on the PDF')
+    kept.add(page('b.pdf', 'all'), 'failed', save('beside'), false)
     assert.equal(kept.pageFor('b.pdf'), null)
-    assert.deepEqual(kept.unsaved().at(-1), { path: 'b.pdf', page: null })
+    kept.add(sheet, 'failed', save('page'))
+    assert.equal(kept.pageFor('b.pdf'), sheet)
+    // The board that began with it draws beside the PDF only, and fails as well: the page on the PDF still waits.
+    kept.add(page('b.pdf', 'more'), 'failed', save('more beside'), false)
+    assert.deepEqual(kept.unsaved().map((entry) => entry.page), [null, sheet, null])
+    assert.equal(kept.stuck, null, 'a retry can still help')
+    works = true
+    assert.equal(await kept.flush(), true)
+    assert.deepEqual(written, ['beside', 'page', 'more beside'])
+    assert.deepEqual(told.filter((line) => line.startsWith('saved')), ['saved b.pdf'], 'said once, when all of it is saved')
   }
   console.log('kept ink: ok')
 } finally {

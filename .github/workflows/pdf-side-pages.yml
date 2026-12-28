@@ -10,6 +10,8 @@ on:
       - 'fanotes/src/components/PdfNoteView.tsx'
       - 'fanotes/src/components/usePdfSidePages.ts'
       - 'fanotes/src/lib/pdfSidePages.ts'
+      - 'fanotes/electron/side-pages-save.cjs'
+      - 'fanotes/electron/sidePagesMerge.mjs'
       - 'fanotes/src/lib/noteTextField.ts'
       - 'fanotes/src/components/NoteTextFieldLayer.tsx'
       - 'fanotes/src/components/NoteLinkLayer.tsx'

@@ -173,6 +173,7 @@ const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFil
 const { noteTextFingerprint } = require('./noteTextMark.mjs')
 const { composeInkSave } = require('./ink-arrival.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
+const { composeSidePages } = require('./side-pages-save.cjs')
 const { companionInkNeedsRecord, isUnexplainedEmptyPage, pageOnlyInRecords, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { listLmStudioModels, transformWithLmStudio } = require('./lm-studio.cjs')
@@ -5614,7 +5615,7 @@ function noteLoadedVersion(channel, args, result) {
   if (channel === IPC.readFamdInk) rememberLoadedVersion(versionKey('ink', args[0]), result?.updatedAt ?? null)
   else if (channel === IPC.saveDrawing && typeof args[0]?.noteRelativePath === 'string') rememberLoadedVersion(versionKey('ink', args[0].noteRelativePath), result?.updatedAt ?? null)
   else if (channel === IPC.readPdfSidePages) rememberLoadedVersion(versionKey('sidePages', args[0]), typeof result === 'string' ? unsavedWork.digest(result) : null)
-  else if (channel === IPC.writePdfSidePages) rememberLoadedVersion(versionKey('sidePages', args[0]), unsavedWork.digest(args[1]))
+  else if (channel === IPC.writePdfSidePages) rememberLoadedVersion(versionKey('sidePages', args[0]), unsavedWork.digest(typeof result === 'string' ? result : args[1]))
 }
 
 /** The unsaved item a note write carries. The base of text and the note of a worksheet come with the window's report. */
@@ -5626,7 +5627,7 @@ function describeUnsavedWrite(channel, args) {
     const { imageData: _image, ...payload } = args[0]
     return item('ink', payload.noteRelativePath, payload, loaded('ink', payload.noteRelativePath))
   }
-  if (channel === IPC.writePdfSidePages && typeof args[1] === 'string') return item('sidePages', args[0], { source: args[1] }, loaded('sidePages', args[0]))
+  if (channel === IPC.writePdfSidePages && typeof args[1] === 'string') return item('sidePages', args[0], { source: args[1], ...(args[2] === null || typeof args[2] === 'string' ? { known: args[2] } : {}) }, loaded('sidePages', args[0]))
   if (channel === IPC.mergeNoteTextFields && (args[1]?.upserts?.length || args[1]?.deletes?.length)) return item('textFields', args[0], { ops: args[1] })
   if (channel === IPC.saveWorksheet && typeof args[0]?.id === 'string') return { ...item('worksheet', '', { document: args[0] }), key: `worksheet\0${args[0].id}` }
   // Word counts per day (progress/<device>.json) are statistics, not work anybody has to be asked about.
@@ -5692,6 +5693,15 @@ function collectUnsaved(report, { hung = false } = {}) {
     const known = items.get(item.key)
     if (!known || unsavedWork.isLaterInk(item, known)) items.set(item.key, { ...item, error: known?.error ?? null })
   }
+  // The window knows all pages beside a PDF that wait, a failed write only its own.
+  const beside = new Map()
+  for (const pages of Array.isArray(report?.sidePages) ? report.sidePages : []) {
+    const item = describeUnsavedWrite(IPC.writePdfSidePages, [pages?.path, pages?.source, pages?.known])
+    if (!item || typeof item.path !== 'string' || item.data.known === undefined) continue
+    const earlier = beside.get(item.key)
+    beside.set(item.key, { ...item, data: earlier ? unsavedWork.joinSidePages(earlier.data, item.data) : item.data, error: items.get(item.key)?.error ?? null })
+  }
+  for (const [key, item] of beside) items.set(key, item)
   for (const file of Array.isArray(report?.stories) ? report.stories : []) {
     const item = describeUnsavedWrite(IPC.storyWrite, [file?.path, file?.content])
     if (item) items.set(item.key, { ...item, error: items.get(item.key)?.error ?? null })
@@ -5768,7 +5778,7 @@ function unsavedRestoreIo() {
       return { title, drawingJson }
     },
     readSidePages: (notePath) => call(IPC.readPdfSidePages, notePath),
-    writeSidePages: (notePath, source) => call(IPC.writePdfSidePages, notePath, source),
+    writeSidePages: (notePath, source, known) => call(IPC.writePdfSidePages, notePath, source, known),
     mergeTextFields: (notePath, ops) => call(IPC.mergeNoteTextFields, notePath, ops),
     createNote: async (parent, name) => (await call(IPC.createNote, parent, name)).relativePath,
     readPdf: readUnsavedPdf,
@@ -7883,7 +7893,9 @@ function registerIpcHandlers() {
     return { frame, marked: record === 'legacy' || record === 'page' }
   })
 
-  handle(IPC.writePdfSidePages, async (_event, relativePath, source) => {
+  // `known`: the text of the file these pages come from (null: there was none). What the file has gained since stays (side-pages-save.cjs).
+  // Answers with the text of the file when that is not `source`.
+  handle(IPC.writePdfSidePages, async (_event, relativePath, source, known) => {
     await ensureBootstrap()
     const notePath = assertPdfSideNotePath(relativePath)
     if (typeof source !== 'string' || Buffer.byteLength(source, 'utf8') > MAX_FAMD_BYTES) {
@@ -7903,8 +7915,18 @@ function registerIpcHandlers() {
         await ensurePdfSideDirectory(root, segments.slice(0, -1).join('/'))
       }
       const target = side.target
-      await queueFileWrite(target, async () => atomicWrite(target, source, { encoding: 'utf8', mode: 0o600 }))
-      return true
+      return queueFileWrite(target, async () => {
+        let text = source
+        if (known === null || typeof known === 'string') {
+          const existing = await readRegularFileNoFollow(target, MAX_FAMD_BYTES).then((bytes) => bytes.toString('utf8'), (error) => { if (error?.code === 'ENOENT') return null; throw error })
+          const next = composeSidePages({ existing, source, known })
+          text = next.text
+          if (Buffer.byteLength(text, 'utf8') > MAX_FAMD_BYTES) throw new Error('Die leeren PDF-Seiten sind ungültig oder zu groß.')
+          if (!next.changed) return text === source ? true : text
+        }
+        await atomicWrite(target, text, { encoding: 'utf8', mode: 0o600 })
+        return text === source ? true : text
+      })
     })
   })
 

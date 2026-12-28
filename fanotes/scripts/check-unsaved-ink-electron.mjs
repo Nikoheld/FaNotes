@@ -19,6 +19,15 @@
 //   pane-reset    a stroke in the second pane, the disk refuses, the app data is reset: the reset stops and the stroke is saved later
 //   text-pdf      text-main for a PDF, whose text is in its `.famd` (a guard: it held before as well)
 //   text-lost     the `.md` of a note is gone when its ink is saved: the text in the `.famd`, the last copy, stays
+// A PDF with "Leere Seiten daneben", whose board is saved into two files; A is drawn on both while the disk refuses, then the note is left:
+//   side-away     both strokes are saved by themselves once the disk takes them
+//   side-late     come back to before that, one more stroke on each: all four are there, also after the late retry
+//   side-hang     come back to while the save of A still hangs, which then fails: the same
+//   side-gap      drawn in the moment the board is made again with what was saved late: these strokes are there as well
+//   side-off      the side pages are switched off before the retry: what was beside the PDF is never written onto it
+//   side-turn     the pages are turned before the retry: the strokes are where they were drawn
+//   side-shut     the app is closed while they wait: it asks, and the next start brings both back
+//   side-open     the same with the note still open
 // CASE=pane-quit,text-main runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -52,6 +61,10 @@ const run = async (label, body, { archive = false, famd = false, pdf = false } =
   if (wanted.length && !wanted.includes(label)) return
   const profile = createProfile(`unsaved-ink-${label}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: archive })
   const inVault = (name) => path.join(profile.vault, name)
+  // The text of the next note comes when the check says so (electron-test-stub.cjs).
+  const reads = path.join(profile.configHome, 'read-delay')
+  process.env.FANOTES_TEST_READ_DELAY = reads
+  const holdRead = (order) => fs.writeFileSync(reads, order)
   const orders = path.join(profile.configHome, 'ink-writes.json')
   const disk = (order) => (order ? fs.writeFileSync(orders, JSON.stringify(order)) : fs.rmSync(orders, { force: true }))
   for (const [stem, y] of [['Mathe', 0.2], ['Physik', 0.25], ['Musik', 0.3]]) {
@@ -75,6 +88,9 @@ const run = async (label, body, { archive = false, famd = false, pdf = false } =
     const companion = await bytes('Leer.famd')
     return { text: stripFamdPayload(famd || pdf ? companion : await bytes('Leer.md')), strokes: companion ? parseFamd(companion).payload?.ink?.strokes?.length ?? 0 : 0 }
   }
+  const strokesBeside = (name = 'Leer.pdf') => { try { return parseFamd(fs.readFileSync(inVault(`.fanotes/pdf-side/${name}.famd`), 'utf8')).payload.ink.ink.flatMap((entry) => entry.ink.strokes) } catch { return [] } }
+  const onPdf = () => { try { return parseFamd(fs.readFileSync(inVault('Leer.famd'), 'utf8')).payload.ink?.strokes ?? [] } catch { return [] } }
+  const refusals = () => { try { return fs.readFileSync(path.join(profile.configHome, 'ink-failed.log'), 'utf8').split('\n').length - 1 } catch { return 0 } }
   const strokesIn = (stem) => { try { return parseFamd(fs.readFileSync(inVault(`${stem}.famd`), 'utf8')).payload.ink.strokes.length } catch { return -1 } }
   /** Strokes in every note whose name begins like that (a recovered one can be a copy beside it). */
   const strokesOf = (stem) => fs.readdirSync(profile.vault).filter((name) => name.startsWith(stem) && name.endsWith('.famd')).map((name) => strokesIn(name.slice(0, -5)))
@@ -114,9 +130,9 @@ const run = async (label, body, { archive = false, famd = false, pdf = false } =
   }
   const paneBoard = () => page.locator('.split-pane .lw-drawing-board.is-input-active').first()
   /** A pen stroke in the middle of `area`, `row` lines further down. */
-  const draw = async (area, { row = 0, lift = true } = {}) => {
+  const draw = async (area, { row = 0, lift = true, beside = false } = {}) => {
     const box = await page.locator(area).first().boundingBox()
-    const [x, y] = [box.x + Math.min(200, box.width / 3), box.y + 260 + row * 40]
+    const [x, y] = [beside ? box.x + box.width * 0.6 : box.x + Math.min(200, box.width / 3), box.y + 260 + row * 40]
     const pointer = (type, dx) => cdp.send('Input.dispatchMouseEvent', { type, x: x + dx, y: y + dx / 20, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
     await pointer('mousePressed', 0)
     for (let step = 1; step <= 20; step += 1) { await pointer('mouseMoved', step * 6); await sleep(6) }
@@ -125,7 +141,7 @@ const run = async (label, body, { archive = false, famd = false, pdf = false } =
   const gone = (timeout) => until(() => app.child.exitCode !== null || app.child.signalCode !== null, 'the app is gone', timeout).then(() => true, () => false)
   const close = () => { app.ending = true; return page.evaluate(() => { void window.fanotes.requestClose() }).catch(() => undefined) }
   /** Closing asks for the note `stem`; the app is left without saving, and the next start brings the stroke back. */
-  const asksAndBringsBack = async (stem, strokes) => {
+  const asksAndBringsBack = async (stem, strokes, beside = 0) => {
     await close()
     const asked = await Promise.race([
       page.locator(DIALOG).first().waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false),
@@ -146,11 +162,12 @@ const run = async (label, body, { archive = false, famd = false, pdf = false } =
     if (offered) await page.locator(RECOVERY).first().getByRole('button', { name: 'Wiederherstellen', exact: true }).click()
     const back = await until(() => strokesOf(stem).includes(strokes), 'the stroke is back', offered ? 15_000 : 1).then(() => true, () => false)
     ok(`${label}: after that the stroke is in the note`, back, `strokes: ${strokesOf(stem).join(', ')}`)
+    if (beside) ok(`${label}: and those beside the PDF as well`, await until(() => strokesBeside().length === beside, 'the strokes beside the PDF', 5_000).then(() => true, () => false), `${strokesBeside().length} of ${beside}`)
   }
   const comes = (stem, strokes, timeout = 15_000) => until(() => strokesIn(stem) === strokes, `${strokes} strokes in ${stem}`, timeout).then(() => true, () => false)
   try {
     await start()
-    await body({ label, archive, pdf, inVault, page: () => page, open, inPane, paneBoard, draw, disk, says, said, close, gone, asksAndBringsBack, comes, strokesIn, strokesOf, record, noteNow, historyDir: inVault('.fanotes/history') })
+    await body({ label, archive, pdf, inVault, page: () => page, open, inPane, paneBoard, draw, disk, says, said, close, gone, asksAndBringsBack, comes, strokesIn, strokesOf, record, noteNow, historyDir: inVault('.fanotes/history'), strokesBeside, onPdf, refusals, holdRead })
     if (!archive) ok(`${label}: no other note has changed`, strokesIn('Musik') === 1 && strokesIn('Mathe') === (label === 'picture' ? 2 : 1), `Musik ${strokesIn('Musik')}, Mathe ${strokesIn('Mathe')}`)
     if (app.child.exitCode === null) {
       await quit(app, page)
@@ -165,6 +182,12 @@ const run = async (label, body, { archive = false, famd = false, pdf = false } =
 }
 
 const PANE = '.split-pane'
+const resetApp = async (page) => {
+  await page.locator('button:has-text("Einstellungen")').first().click()
+  await page.locator('.settings-nav nav button', { hasText: 'Erweitert' }).first().click()
+  await page.locator('#settings-reset button').click()
+  await page.getByRole('button', { name: 'Endgültig zurücksetzen', exact: true }).click()
+}
 const penInPane = async ({ inPane, paneBoard }, note) => {
   await inPane('Mathe', note)
   await paneBoard().waitFor()
@@ -254,6 +277,13 @@ await run('late-damaged', async ({ page, open, draw, disk, says, said, asksAndBr
   await page().locator('.lw-drawing-board.is-input-active').first().waitFor()
   await draw('.paper-view')
   ok('late-damaged: a message says that the page cannot be read', await says(/Zeichnung.*nicht gelesen/u, 30_000), JSON.stringify(await said()))
+  // Saving again cannot help here: whoever is refused has to hear what does.
+  await open('Mathe')
+  await resetApp(page())
+  await page().locator('.reset-error').waitFor({ timeout: 30_000 })
+  const refused = await page().locator('.reset-error').innerText()
+  ok('late-damaged: resetting the app stops, names the note and says that quitting helps', /„Kaputt“.*Beende FaNotes/u.test(refused), refused)
+  await page().keyboard.press('Escape')
   await asksAndBringsBack('Kaputt', 1)
   ok('late-damaged: the damaged page is untouched', fs.readFileSync(record, 'utf8') === DAMAGED)
 })
@@ -327,10 +357,7 @@ await run('pane-reset', async (at) => {
   await penInPane(at, 'Physik')
   at.disk({ fail: true })
   await at.draw(PANE)
-  await page.locator('button:has-text("Einstellungen")').first().click()
-  await page.locator('.settings-nav nav button', { hasText: 'Erweitert' }).first().click()
-  await page.locator('#settings-reset button').click()
-  await page.getByRole('button', { name: 'Endgültig zurücksetzen', exact: true }).click()
+  await resetApp(page)
   const stopped = await Promise.race([
     page.locator('.reset-error').waitFor({ timeout: 30_000 }).then(() => true, () => false),
     at.gone(30_000).then(() => false),
@@ -339,6 +366,151 @@ await run('pane-reset', async (at) => {
   at.disk(null)
   ok('pane-reset: the stroke is saved once the disk takes it', await at.comes('Physik', 2, 20_000), `${at.strokesIn('Physik')} of 2`)
 })
+
+const ACTIVE = '.lw-drawing-board.is-input-active'
+/** The board of the PDF takes the pen: it stands, and its page is on it. */
+const penReady = async (page) => {
+  await page.locator('[data-pdf-side-page]').first().waitFor()
+  await page.locator(ACTIVE).first().waitFor()
+  await page.waitForFunction(() => {
+    const surface = document.querySelector('.lw-drawing-board .lw-canvas-surface')
+    return surface && getComputedStyle(surface).visibility === 'visible' && !document.querySelector('.paper-view[data-camera-restoring]')
+  })
+  await sleep(600)
+}
+/** A tool of the PDF, on its bar or in the menu beside it. */
+const pdfTool = async (page, label) => {
+  const tool = page.locator(`.pdf-note-tools button[aria-label="${label}"]`).first()
+  if (!await tool.count()) {
+    await page.locator('.pdf-note-more button, button.pdf-note-more').first().click()
+    await page.locator('.ftb-row', { hasText: label }).first().click()
+  } else await tool.click()
+}
+const drawBoth = async (at, row = 0) => {
+  await at.draw('.paper-view', { row })
+  await at.draw('.paper-view', { row, beside: true })
+}
+/** The PDF with its side pages takes the pen. */
+const openBeside = async (at) => {
+  await at.open('Leer')
+  await pdfTool(at.page(), 'Leere Seiten daneben')
+  await at.page().locator('[data-pdf-side-page]').first().waitFor()
+  if (!await at.page().locator(ACTIVE).count()) await at.page().locator('button[aria-label="Stift"]').first().click()
+  await penReady(at.page())
+}
+/**
+ * A stroke on the PDF and one beside it, made while the next note is on its way, and the disk refuses them (`order`: what it does
+ * instead). A switch waits for the save of the note it leaves; without that wait its board goes with both unsaved.
+ */
+const drawnAndLeft = async (at, order = { fail: true }) => {
+  await openBeside(at)
+  await at.page().evaluate(() => { window.__inkSwitchWithoutWait = true })
+  at.holdRead('hold Physik')
+  await openFile(at.page(), 'Physik')
+  await sleep(500)
+  at.disk(order)
+  await drawBoth(at)
+  at.holdRead('0')
+  await at.page().locator('.note-tab.active').filter({ hasText: 'Physik' }).first().waitFor()
+  await at.page().evaluate(() => { window.__inkSwitchWithoutWait = false })
+  if (order.fail) ok(`${at.label}: a message says that the handwriting is not saved`, await at.says(/noch nicht gespeichert/u), JSON.stringify(await at.said()))
+}
+/** A try to save the page has just failed: the next one is seconds away. */
+const justRefused = async (at) => {
+  const before = at.refusals()
+  await until(() => at.refusals() > before, 'one more try has failed', 40_000, 20)
+  // Both parts of the page have their turn.
+  await sleep(400)
+}
+/** `aside`: two boards of one PDF can have measured its column differently; then both pages are kept, one as a file of its own. */
+const allThere = async (at, pdf, beside, what, { aside = false } = {}) => {
+  const onPdf = () => (aside ? at.strokesOf('Leer').reduce((sum, strokes) => sum + strokes, 0) : at.onPdf().length)
+  const there = () => onPdf() === pdf && at.strokesBeside().length === beside
+  await until(there, what, 40_000).catch(() => undefined)
+  // The late retry, or a board that writes what it began with, would come now.
+  await sleep(5000)
+  ok(`${at.label}: ${what}`, there(), `on the PDF ${onPdf()} of ${pdf}, beside it ${at.strokesBeside().length} of ${beside}`)
+  const files = fs.readdirSync(at.inVault('.')).filter((name) => name.startsWith('Leer')).sort()
+  if (!aside) ok(`${at.label}: no version was put aside`, files.join() === 'Leer.famd,Leer.pdf', files.join())
+  const lies = (stroke) => Math.max(...stroke.points.map((point) => point.x)) - Math.min(...stroke.points.map((point) => point.x)) > 0.05
+  ok(`${at.label}: each lies on its page as it was drawn`, [...at.onPdf(), ...at.strokesBeside()].every((stroke) => lies(stroke) && stroke.points.every((point) => point.x > 0 && point.x < 1 && point.y > 0 && point.y < 1)))
+}
+await run('side-away', async (at) => {
+  await drawnAndLeft(at)
+  ok('side-away: the disk refused both strokes', at.onPdf().length + at.strokesBeside().length === 0)
+  at.disk(null)
+  await allThere(at, 1, 1, 'both strokes are saved by themselves')
+}, { pdf: true })
+const SECOND = { pdf: { beside: false }, beside: { beside: true } }
+for (const [where, option] of Object.entries(SECOND)) await run(`side-late-${where}`, async (at) => {
+  await drawnAndLeft(at)
+  await at.open('Leer')
+  await penReady(at.page())
+  await justRefused(at)
+  at.disk(null)
+  await at.draw('.paper-view', { row: 2, ...option })
+  await allThere(at, option.beside ? 1 : 2, option.beside ? 2 : 1, 'the strokes from before and the new one are there')
+}, { pdf: true })
+await run('side-hang', async (at) => {
+  await drawnAndLeft(at, { delay: true })
+  await at.open('Leer')
+  await penReady(at.page())
+  at.disk({ fail: true })
+  await at.says(/noch nicht gespeichert/u)
+  at.disk(null)
+  await drawBoth(at, 2)
+  await allThere(at, 2, 2, 'the strokes from before and the new ones are kept', { aside: true })
+}, { pdf: true })
+await run('side-gap', async (at) => {
+  await drawnAndLeft(at)
+  await at.open('Leer')
+  await penReady(at.page())
+  await justRefused(at)
+  // Saved now, and the page is brought to the open board; reading it takes long.
+  at.disk({ read: 1500 })
+  const board = at.page().locator(ACTIVE).first()
+  await board.evaluate((node) => { node.dataset.before = '1' })
+  const taken = await at.page().locator('.lw-drawing-board[data-before]').waitFor({ state: 'detached', timeout: 15_000 }).then(() => true, () => false)
+  await at.draw('.paper-view', { row: 2 })
+  await at.draw('.paper-view', { row: 2, beside: true })
+  at.disk(null)
+  ok('side-gap: the board has been made again', taken)
+  await allThere(at, 2, 2, 'strokes made just as the board is made again are there')
+}, { pdf: true })
+await run('side-off', async (at) => {
+  await drawnAndLeft(at)
+  await at.open('Leer')
+  await penReady(at.page())
+  await justRefused(at)
+  await at.page().locator('button[aria-label="Tastatur"]').first().click()
+  await pdfTool(at.page(), 'Leere Seiten daneben')
+  await at.page().locator('[data-pdf-side-page]').first().waitFor({ state: 'detached' })
+  at.disk(null)
+  await allThere(at, 1, 1, 'what was beside the PDF is saved there, not on the PDF')
+}, { pdf: true })
+await run('side-turn', async (at) => {
+  await drawnAndLeft(at)
+  await at.open('Leer')
+  await penReady(at.page())
+  await justRefused(at)
+  await at.page().locator('button[aria-label="Tastatur"]').first().click()
+  await pdfTool(at.page(), 'Seite drehen')
+  await at.page().locator('button[aria-label="Stift"]').first().click()
+  await penReady(at.page())
+  at.disk(null)
+  await allThere(at, 1, 1, 'both strokes are saved')
+}, { pdf: true })
+await run('side-shut', async (at) => {
+  await drawnAndLeft(at)
+  await at.asksAndBringsBack('Leer', 1, 1)
+}, { pdf: true })
+await run('side-open', async (at) => {
+  await openBeside(at)
+  at.disk({ fail: true })
+  await drawBoth(at)
+  await sleep(1200)
+  await at.asksAndBringsBack('Leer', 1, 1)
+}, { pdf: true })
 
 const versionKept = (note) => async (at) => {
   const page = at.page()

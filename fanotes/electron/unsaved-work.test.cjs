@@ -7,7 +7,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
-const { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, isLaterInk, isSavedInk, restoreBatch } = require('./unsaved-work.cjs')
+const { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, isLaterInk, isSavedInk, joinSidePages, restoreBatch } = require('./unsaved-work.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
 
 const temporary = (t) => {
@@ -20,6 +20,8 @@ const text = (notePath, content, base, extra = {}) => ({ kind: 'text', key: `tex
 const ink = (notePath, stamp, base) => ({ kind: 'ink', key: `ink\0${notePath}`, path: notePath, data: { id: 'ink-1', title: 'T', drawingJson: JSON.stringify({ updatedAt: stamp, strokes: [1] }) }, ...(base !== undefined ? { base } : {}) })
 
 /** A vault in memory with the handlers a restore uses. */
+const { serializeFamd } = require('./famd.cjs')
+const { composeSidePages, readSidePages } = require('./side-pages-save.cjs')
 const fakeVault = (files = {}, { readOnly = [] } = {}) => {
   const vault = { files: { ...files }, ink: {}, side: {}, fields: [], worksheets: {} }
   const io = {
@@ -31,7 +33,7 @@ const fakeVault = (files = {}, { readOnly = [] } = {}) => {
     saveInk: async (payload) => { vault.ink[payload.noteRelativePath] = { id: payload.id, updatedAt: JSON.parse(payload.drawingJson).updatedAt }; return { id: payload.id } },
     readInkRecord: async () => ({ title: 'T', drawingJson: JSON.stringify({ updatedAt: '2026-01-01T00:00:00.000Z', strokes: ['old'] }) }),
     readSidePages: async (notePath) => vault.side[notePath] ?? null,
-    writeSidePages: async (notePath, source) => { vault.side[notePath] = source },
+    writeSidePages: async (notePath, source, known) => { vault.side[notePath] = known === undefined ? source : composeSidePages({ existing: vault.side[notePath] ?? null, source, known }).text },
     mergeTextFields: async (notePath, ops) => { vault.fields.push({ notePath, ops }) },
     createNote: async (folder, name) => { const created = [folder, name].filter(Boolean).join('/'); assert.ok(!(created in vault.files)); vault.files[created] = ''; return created },
     readPdf: async () => Buffer.from('%PDF'),
@@ -255,4 +257,38 @@ test('a copy is written as ordinary files and never replaces anything', async (t
   assert.equal(fs.readFileSync(path.join(directory, 'Buch.story', 'story.json'), 'utf8'), 'eins')
   assert.equal(fs.readFileSync(path.join(directory, 'Buch 2.story', 'story.json'), 'utf8'), 'zwei')
   assert.deepEqual(fs.readdirSync(parent).sort(), ['FaNotes', 'FaNotes 2'])
+})
+
+const beside = (...names) => serializeFamd('', { updatedAt: '2026-12-01T08:00:00.000Z', ink: { schemaVersion: 1, kind: 'fanotes-pdf-side-pages', pdf: 'b.pdf', updatedAt: '2026-12-01T08:00:00.000Z', ink: names.length ? [{ page: 1, width: 595, height: 842, ink: { sourceWidth: 820, sourceHeight: 1160, strokes: names.map((id) => ({ id, points: [0, 1, 2].map((at) => ({ x: 0.1 + at / 50, y: id.charCodeAt(0) / 200, t: at })) })) } }] : [] }, worksheets: [] }, 'v1')
+const strokesBeside = (text) => readSidePages(text).ink.ink.flatMap((entry) => entry.ink.strokes.map((stroke) => stroke.id)).sort().join('')
+const besidePdf = (source, known, base) => ({ kind: 'sidePages', key: 'sidePages\0b.pdf', path: 'b.pdf', data: { source, known }, base })
+
+test('pages beside a PDF come back together with whatever the file has by then', async () => {
+  const batch = { id: 'x', items: [besidePdf(beside('A', 'B'), beside('A'), digest('another version'))] }
+  const { io, vault } = fakeVault({ 'b.pdf': 'pdf' })
+  vault.side['b.pdf'] = beside('A', 'C')
+  assert.equal(await batchIsSettled(batch, io), false)
+  assert.deepEqual((await restoreBatch(batch, io)).notes, [{ path: 'b.pdf', outcome: 'restored' }])
+  assert.equal(strokesBeside(vault.side['b.pdf']), 'ABC')
+  assert.equal(await batchIsSettled(batch, io), true, 'nothing is offered twice')
+  assert.deepEqual((await restoreBatch(batch, io)).notes, [{ path: 'b.pdf', outcome: 'unchanged' }])
+  // The file is gone: it comes back.
+  delete vault.side['b.pdf']
+  assert.equal((await restoreBatch(batch, io)).notes[0].outcome, 'restored')
+  assert.equal(strokesBeside(vault.side['b.pdf']), 'AB')
+})
+
+test('pages beside a PDF whose file is damaged go into a copy, and the file stays', async () => {
+  const { io, vault } = fakeVault({ 'b.pdf': 'pdf' })
+  vault.side['b.pdf'] = 'kaputt'
+  const [note] = (await restoreBatch({ id: 'x', items: [besidePdf(beside('A'), null)] }, io)).notes
+  assert.equal(note.outcome, 'copy')
+  assert.equal(vault.side['b.pdf'], 'kaputt')
+  assert.equal(strokesBeside(vault.side[note.copyPath]), 'A')
+})
+
+test('two boards of one PDF that both wait are one: from what the first started with to what the last has', () => {
+  // The second began with what the first had, took A away and drew D; C came into the file in between.
+  const joined = joinSidePages({ source: beside('A', 'B'), known: beside('A') }, { source: beside('B', 'C', 'D'), known: beside('A', 'B', 'C') })
+  assert.equal(strokesBeside(composeSidePages({ existing: beside('A', 'C'), ...joined }).text), 'BCD')
 })

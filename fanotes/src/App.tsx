@@ -1938,7 +1938,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const bringInkRef = useRef<(path: string, options?: { savedJson?: string; remake?: boolean }) => void>(() => undefined)
   /** Side pages shown beside a PDF: that board is made from the file and the side pages, a page handed to it changes nothing. */
   const pdfSideShownRef = useRef(false)
-  const pdfSideRef = useRef<{ follow: (follow: <P extends string | null>(path: P) => P) => void } | null>(null)
+  const pdfSideRef = useRef<Pick<ReturnType<typeof usePdfSidePages>, 'follow' | 'unsaved'> | null>(null)
   useEffect(() => watchSheetHands(), [])
   /** Something on the board is not in the file yet, or is just being made. A board made again now would lose it. */
   const carriedInkRef = useRef<{ path: string; ink: CarriedInk<InkStroke> } | null>(null)
@@ -4414,6 +4414,8 @@ export default function App({ startupBootstrap }: AppProps) {
       toastRef.current(uiFormat('Die Handschrift in „{p1}“ ist jetzt gespeichert.', 'The handwriting in “{p1}” is saved now.', { p1: stripExtension(fileName(path)) }), 'success')
     },
   }))
+  /** Why nothing may be left behind or restarted, when saving again cannot help: these strokes are for the recovery, which quitting starts. */
+  const keptInkStuck = useCallback(() => (keptInk.stuck === null ? null : uiFormat('Was du auf „{p1}“ gezeichnet hast, kann nicht auf diese Seite gespeichert werden. Beende FaNotes und öffne es wieder: Dann kannst du es wiederherstellen.', 'What you drew on “{p1}” cannot be saved onto this page. Quit FaNotes and open it again: then you can restore it.', { p1: stripExtension(fileName(keptInk.stuck)) })), [keptInk])
   useEffect(() => {
     keptInkPage = (path) => keptInk.pageFor(path)
     return () => { keptInkPage = () => null }
@@ -4546,7 +4548,7 @@ export default function App({ startupBootstrap }: AppProps) {
     settingsTimer.current = null
     const layersSaved = await flushDocumentLayers() && await flushSplitInk() && await keptInk.flush()
     const notesSaved = layersSaved && await flushPendingWrites()
-    if (!notesSaved) throw new Error('Offene Änderungen konnten nicht gespeichert werden. Der Reset wurde abgebrochen.')
+    if (!notesSaved) throw new Error(keptInkStuck() ?? 'Offene Änderungen konnten nicht gespeichert werden. Der Reset wurde abgebrochen.')
     await window.fanotes.resetAppData()
   }, [flushDocumentLayers, flushPendingWrites, flushSplitInk, keptInk])
 
@@ -8963,7 +8965,7 @@ export default function App({ startupBootstrap }: AppProps) {
         ? await Promise.all([flushPendingWrites(), flushSettings()])
         : [false, false]
       if (!notesSaved || !settingsSaved || !documentLayersSaved) {
-        toast('Vault-Wechsel abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
+        toast(keptInkStuck() ?? 'Vault-Wechsel abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
         return
       }
       // Activity not written yet belongs to the vault being left.
@@ -9072,7 +9074,7 @@ export default function App({ startupBootstrap }: AppProps) {
         ? await Promise.all([flushPendingWrites(), flushSettings()])
         : [false, false]
       if (!notesSaved || !settingsSaved || !documentLayersSaved) {
-        toast('Update abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
+        toast(keptInkStuck() ?? 'Update abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
         return
       }
       // Main closes the window through the normal save path, then the helper swaps the file and starts the new version.
@@ -9229,11 +9231,13 @@ export default function App({ startupBootstrap }: AppProps) {
     holdBlockedInk()
     const ink = new Map(heldInkRef.current)
     // The app closes while a save of the open page hangs or fails: what was drawn since is only on the board.
-    const page = closeInProgressRef.current && drawingDirtyRef.current ? drawingBoardRef.current?.unsavedInk(true) : null
+    const board = closeInProgressRef.current && drawingDirtyRef.current ? drawingBoardRef.current?.unsavedInk(true) ?? null : null
+    // That of a PDF with its side pages is a page of neither of its two files.
+    const { page, sidePages } = pdfSideRef.current?.unsaved(board) ?? { page: board, sidePages: [] }
     const pageOf = boardNoteNow(page)
     if (page && pageOf) ink.set(pageOf, unsentInk(page, pageOf))
     for (const [path, unsent] of otherUnsavedInk()) ink.set(path, unsent)
-    return { activePath: activePathRef.current, notes, ink: [...ink.values()], stories: unsavedStoryFiles() }
+    return { activePath: activePathRef.current, notes, ink: [...ink.values()], sidePages, stories: unsavedStoryFiles() }
   }, [asideCopies, holdBlockedInk, otherUnsavedInk, tabHoldsRef])
 
   // A paused tab (its file is gone or changed outside) is not written, so the main process never sees its text. It gets a
@@ -9961,16 +9965,14 @@ export default function App({ startupBootstrap }: AppProps) {
     title: activeTab?.title ?? '',
     readPdfInk: (path) => readNoteInk(path, latestNoteContent(path) ?? ''),
     flushBoard: async () => { await drawingBoardRef.current?.flush() },
+    boardInUse,
     reloadNoteInk,
     saveDrawing: saveDrawingAsset,
     onError: (message) => toast(message, 'error'),
+    keepPage: keepUnsavedInk,
+    keepSide: (payload, save) => keptInk.add(payload, 'failed', save, false),
   })
   pdfSideShownRef.current = pdfSide.shown
-  /** The same for the board of the open note. That of a PDF with its side pages is split into two files by its own save. */
-  const keepOpenBoardInk = useCallback((payload: DrawingSavePayload, reason: 'failed' | 'unread') => {
-    if (payload.boardKey === undefined) keptInk.add(payload, reason, pdfSide.onSaveDrawing, false)
-    else keepUnsavedInk(payload, reason)
-  }, [keepUnsavedInk, keptInk, pdfSide.onSaveDrawing])
   pdfSideRef.current = pdfSide
   const inkBoard = pdfSide.board ?? noteDrawingSession
   // Text boxes and note links of a typed note are laid out once its sheet has its handwriting page (a PDF
@@ -12780,8 +12782,8 @@ export default function App({ startupBootstrap }: AppProps) {
                         inputActive={drawingOpen}
                         paneActive={focusedPane === 'main' || !loadSplitInk}
                         onClose={closeDrawing}
-                        onSaveDrawing={pdfSide.board ? pdfSide.onSaveDrawing : saveDrawingAsset}
-                        onUnsavedInk={keepOpenBoardInk}
+                        onSaveDrawing={pdfSide.board?.onSaveDrawing ?? saveDrawingAsset}
+                        onUnsavedInk={pdfSide.board?.onUnsavedInk ?? keepUnsavedInk}
                         onInsertMarkdown={insertIntoNote}
                         pagePaperStyle={activePaper}
                         sectionsEnabled={!isPdfActive}
