@@ -9,6 +9,7 @@ on:
       - 'fanotes/src/writing/**'
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/scripts/check-sync*.mjs'
+      - 'fanotes/scripts/lib/local-http.mjs'
       - 'fanotes/scripts/check-managed-notes.mjs'
       - 'fanotes/scripts/check-first-ink.mjs'
       - 'fanotes/scripts/fixtures/first-ink-cases.json'
