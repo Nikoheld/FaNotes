@@ -149,8 +149,20 @@ const exists = (target) => fsp.lstat(target).then(() => true, () => false)
 // (fs-retry.cjs; tests set `platform` to exercise the retries on Linux).
 const RETRY = { platform: process.platform, delays: DEFAULT_DELAYS_MS }
 const withRetry = (operation) => retryWhileBusy(operation, { platform: RETRY.platform, delays: RETRY.delays })
-// `.trash/` and `.staging/` go once empty (a concurrent user recreates them).
+// `.trash/` and `.staging/` go once empty (a concurrent user makes them again: despiteRemoval).
 const removeIfEmpty = (directory) => fsp.rmdir(directory).catch(() => {})
+/**
+ * `operation` makes one of these two folders and puts something into it. Another note that is cleared away at the same time can
+ * remove the folder while it is still empty (each note has a lock of its own), even within `mkdir` with `recursive`, which finds it,
+ * looks at it once more and then says ENOENT. Then again, as long as `wanted()`.
+ */
+const despiteRemoval = async (operation, wanted = async () => true) => {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await operation() } catch (error) {
+      if (error?.code !== 'ENOENT' || attempt === 20 || !await wanted()) throw error
+    }
+  }
+}
 const removeTree = (target) => withRetry(() => fsp.rm(target, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 }))
 const renameWithRetry = (from, to) => withRetry(() => fsp.rename(from, to))
 
@@ -460,8 +472,10 @@ class FanoteSessions {
   /** Moves a directory into `.trash/` (one rename, so it disappears from its place at once). */
   async moveToTrash(directory) {
     const target = path.join(this.workRoot, TRASH_DIR, `${path.basename(directory)}-${crypto.randomBytes(6).toString('hex')}`)
-    await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
-    await renameWithRetry(directory, target)
+    await despiteRemoval(async () => {
+      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      await renameWithRetry(directory, target)
+    }, () => exists(directory))
     return target
   }
 
@@ -511,7 +525,7 @@ class FanoteSessions {
     try {
       const stagedEntries = path.join(staging, 'entries')
       const stagedBase = path.join(staging, 'base')
-      await fsp.mkdir(stagedEntries, { recursive: true, mode: 0o700 })
+      await despiteRemoval(() => fsp.mkdir(stagedEntries, { recursive: true, mode: 0o700 }))
       await fsp.mkdir(stagedBase, { recursive: true, mode: 0o700 })
       const baseEntries = {}
       for (const name of archive.names) {

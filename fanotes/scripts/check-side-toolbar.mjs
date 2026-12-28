@@ -17,13 +17,13 @@
 //        FANOTES_SIDE_FULL=1    run the full size x scale matrix for every state (default: popovers on a subset)
 //        FANOTES_PLAYWRIGHT / FANOTES_CHROMIUM  playwright-core entry and browser binary
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer as createNetServer } from 'node:net'
 import { createServer } from 'vite'
+import { tempFolder } from './lib/temp-folder.cjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const shotDir = process.env.FANOTES_SHOT_DIR
@@ -68,7 +68,7 @@ const buildPdf = (count) => {
   out += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
   return Buffer.from(out, 'latin1')
 }
-const tmp = mkdtempSync(join(tmpdir(), 'fanotes-side-toolbar-'))
+const tmp = tempFolder('fanotes-side-toolbar-')
 const pdfPath = join(tmp, 'Sheet.pdf')
 writeFileSync(pdfPath, buildPdf(3))
 const pngPath = join(tmp, 'Sheet.png')

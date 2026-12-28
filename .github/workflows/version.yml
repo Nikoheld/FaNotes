@@ -32,6 +32,10 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        # A download that stands still for 60 s ends, and actions/checkout tries it again.
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+          GIT_HTTP_LOW_SPEED_TIME: '60'
         with:
           ref: main
           fetch-depth: 0

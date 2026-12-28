@@ -9,14 +9,14 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import fsp from 'node:fs/promises'
-import { createServer as createHttpServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { tempFolder } from './lib/temp-folder.cjs'
+import { listenLocal } from './lib/local-http.mjs'
 
 // Four processes side by side, each with a server and accounts of its own.
 if (process.argv[2] !== '--child' && !process.env.PART && !process.env.ONLY) {
@@ -37,7 +37,7 @@ globalThis.window = Object.assign(Object.create(null), {
   location: { origin: 'http://127.0.0.1' },
 })
 const child = process.argv[2] === '--child' ? JSON.parse(process.argv[3]) : null
-const base = child?.base ?? mkdtempSync(join(tmpdir(), 'fanotes-lost-answer-'))
+const base = child?.base ?? tempFolder('fanotes-lost-answer-')
 let origin = child?.origin ?? ''
 /** Called with the request once the server has written an upload, before the answer goes out. True: no answer. */
 let onUploaded = null
@@ -55,14 +55,10 @@ if (!child) {
   const quiet = (...args) => { if (!(typeof args[0] === 'string' && args[0].startsWith('{"time"'))) print(...args) }
   console.log = quiet
   console.warn = quiet
-  const probe = createHttpServer()
-  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve))
-  const { port } = probe.address()
-  await new Promise((resolve) => probe.close(resolve))
-  origin = `http://127.0.0.1:${port}`
+  ;({ httpServer, origin } = await listenLocal())
   process.env.FANOTES_PUBLIC_ORIGIN = origin
   const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-  httpServer = createHttpServer(async (request, response) => {
+  httpServer.on('request', async (request, response) => {
     if (onUploaded && isUpload(request.method, request.url)) {
       const { end } = response
       response.end = (...args) => {
@@ -74,7 +70,6 @@ if (!child) {
     response.writeHead(404)
     response.end()
   })
-  await new Promise((resolve) => httpServer.listen(port, '127.0.0.1', resolve))
 }
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', cacheDir: join(base, child ? 'vite-child' : 'vite'), optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')

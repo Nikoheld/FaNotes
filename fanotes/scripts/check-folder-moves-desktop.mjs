@@ -190,6 +190,31 @@ try {
   await sleep(800)
   ok('a swipe over the list does not move anything', fs.readdirSync(vault).sort().join(',') === before)
 
+  // 13e. The note of the last time opens a little after the list is there, and its folder with it. Not while a row is dragged:
+  // the rows below it moved, and the dragged note landed in another folder. (Here the quick switcher opens the note.)
+  fs.mkdirSync(path.join(vault, 'B0')); fs.writeFileSync(path.join(vault, 'B0', 'Zuletzt.md'), '# zuletzt\n')
+  await row('B0').waitFor()
+  await sleep(1000)
+  ok('its folder is closed', await expandedOf('B0') === 'false')
+  const centre = async (p) => { const { x, y, width, height } = await row(p).boundingBox(); return [x + width / 2, y + height / 2] }
+  await page.mouse.move(...await centre('Loose2.md'))
+  await page.mouse.down()
+  await page.mouse.move(...await centre('K'), { steps: 4 })
+  const dropAt = await centre('K')
+  // No real key reaches the window during a drag.
+  const press = (selector, init) => page.evaluate(([selector, init]) => (selector ? document.querySelector(selector) : window).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })), [selector, init])
+  await press('', { key: 'o', code: 'KeyO', ctrlKey: true })
+  await page.locator('.command-palette input').fill('Zuletzt')
+  await page.locator('.command-palette').getByText('Zuletzt', { exact: true }).first().waitFor()
+  await press('.command-palette input', { key: 'Enter', code: 'Enter' })
+  await page.waitForFunction(() => document.querySelector('.note-tab.active')?.title === 'B0/Zuletzt.md')
+  await sleep(500)
+  ok('a note that opens during a drag moves no row', String(await centre('K')) === String(dropAt) && !await rowsHave('B0/Zuletzt.md'), `${dropAt} ${await centre('K')}`)
+  await page.mouse.move(...dropAt, { steps: 2 })
+  await page.mouse.up()
+  ok('the dragged note lands in the folder under the pointer', await settled(() => onDisk('K/Loose2.md')))
+  ok('after the drag the folder of the opened note opens', await settled(() => rowsHave('B0/Zuletzt.md')))
+
   // 14c. Linked folders: a folder dropped on a linked folder, and folders two levels inside one, stay visible.
   await ensureOpen('A')
   fs.mkdirSync(path.join(vault, 'M'))

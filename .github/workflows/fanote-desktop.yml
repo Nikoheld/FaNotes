@@ -16,6 +16,7 @@ on:
       - 'fanotes/src/components/BackupBrowser.tsx'
       - 'fanotes/scripts/check-note-versions-app.mjs'
       - 'fanotes/scripts/fixtures/text-version-cases.json'
+      - 'fanotes/scripts/fixtures/famd-owner-cases.json'
       - 'fanotes/scripts/check-new-notes-app.mjs'
       - 'fanotes/scripts/check-onenote-*.cjs'
       - 'fanotes/scripts/check-local-mcp.mjs'
@@ -39,6 +40,7 @@ on:
       - 'fanotes/scripts/lib/old-format-vault.mjs'
       - 'fanotes/scripts/lib/local-http.mjs'
       - 'fanotes/electron/exclusive-publish.cjs'
+      - 'fanotes/electron/replace-read*.cjs'
       - 'fanotes/scripts/build-fanote-icon.mjs'
       - 'fanotes/electron/protocol-handler.cjs'
       - 'fanotes/packaging/**'
@@ -61,6 +63,11 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   check:
@@ -104,6 +111,8 @@ jobs:
         run: node scripts/check-fanote-aliases.mjs
       - name: Handwriting of typed notes (found in the archive, loose files of earlier versions go in, a kill at every point)
         run: node scripts/check-fanote-companion.mjs
+      - name: Whose handwriting file is, when a PDF and a note have one name (shared cases, today's differences listed)
+        run: node scripts/check-fanote-owner.mjs
       - name: Importer with sync (two devices in every order, an account that is not ready stays untouched)
         run: node scripts/check-fanote-import-two-devices.mjs
       - name: Sync engine (.fanote as one note, capability header, server limit, 426)

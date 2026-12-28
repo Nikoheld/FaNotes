@@ -9,7 +9,8 @@
  *
  * Only typing in flight waits: keys that reach the text of a note, the page body, a note tab or the control the note was
  * chosen with. A field or a dialog the person goes to keeps its keys, shortcuts work as always, and whoever walks the list
- * with the keyboard is not typing into a note. A PDF has no text: its keys are only kept away from the old note.
+ * with the keyboard is not typing into a note. A PDF, a web page or a story has no text editor here: its keys are only kept away
+ * from the old note, until that one is really gone from the screen.
  */
 const WAIT_MS = 15_000
 /** An editor that lost the focus this recently (a click on a tab, a folder, a note in the list) is still the one the person types in. */
@@ -22,7 +23,7 @@ export type HeldKey = string | KeyboardEvent
 
 interface Opening {
   path: string
-  /** False for a PDF. */
+  /** False for a PDF and everything else without a text editor. */
   text: boolean
   keys: HeldKey[]
   /** The control outside the notes that has the focus because the note was chosen with it (a row of the list). */
@@ -244,14 +245,28 @@ export const chosenNoteMoved = (from: string, to: string) => {
 export const noteNotOpened = (path: string) => { if (opening?.path === path) typingNotTaken(endOpening()) }
 
 /**
- * The note at `path` goes on the screen now. `text` is false when it has no text editor (a PDF): nothing waits any longer. A
- * note the person chose waits since then or not at all; only one that the app opens is looked at here.
+ * The file at `path` opens without a note editor of its own (a web page, a story). The old note stays for a moment and can still get
+ * the keyboard back: it gets no key until it is gone or something else has the keyboard.
+ */
+export const openedWithoutEditor = (path: string) => {
+  const old = [...document.querySelectorAll('.cm-content')]
+  const watch = () => {
+    if (opening?.path !== path) return
+    if (old.some((editor) => editor.isConnected) && placeOf(document.activeElement) !== null) window.setTimeout(watch, 16)
+    else typingNotTaken(endOpening())
+  }
+  watch()
+}
+
+/**
+ * The note at `path` goes on the screen with the next drawing. A note the person chose waits since then or not at all; only one
+ * that the app opens is looked at here. `text` is false when it has no text editor (a PDF): the old one keeps the keyboard until
+ * that drawing is done, so its keys are kept away until then (`noteNotOpened`).
  */
 export const expectTextEditor = (path: string, text: boolean, writing = true) => {
   const chosen = chosenPath === path
   chosenPath = null
-  if (!text) { if (!opening?.made) endOpening() }
-  else if (!chosen) startWaiting(path, true, writing)
+  if (!text || !chosen) startWaiting(path, text, writing)
 }
 
 /**

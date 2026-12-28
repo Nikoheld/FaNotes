@@ -60,7 +60,7 @@ import { markSegmentsForQuotes, type PdfQuoteRef, type PdfTextMark } from '../li
 import { paintPdfMarks, pdfTextLeafSpans } from '../lib/pdfMarkErase'
 import { drawPdfMarkLayers, pdfHostTones } from '../lib/pdfMarkLayer'
 import type { PdfPageTones } from '../lib/pdfMarkPaint'
-import type { PdfNoteMarkEdit } from '../lib/pdfMarkEdit'
+import type { PdfNoteMarkRequest } from '../lib/pdfMarkHistory'
 import { usePdfMarkTools } from './usePdfMarkTools'
 import { bindPdfTextSelection, releasePdfTextSelection } from '../lib/pdfTextSelection'
 import {
@@ -119,8 +119,6 @@ type PdfNoteViewProps = {
   noteName?: string
   title: string
   inputDisabled?: boolean
-  /** First open fits the page column to the viewport (camera hosts only). */
-  autoFit?: boolean
   onLayoutChange?: () => void
   toolbarSlotId?: string
   initialPage?: number
@@ -129,8 +127,9 @@ type PdfNoteViewProps = {
   /**
    * Marks the user made: the exact selected characters in a colour, a mark taken off, or a mark recoloured.
    * "Markieren" on text that is already marked in the chosen colour takes the mark off.
+   * Undo and redo of these edits come the same way; false means there was no step to take.
    */
-  onEditMarks?: (edit: PdfNoteMarkEdit) => void
+  onEditMarks?: (edit: PdfNoteMarkRequest) => boolean | void
   /** Blank writing pages beside every PDF page ("Leere Seiten daneben"). */
   sidePages?: boolean
   /** Shows the toolbar toggle; desktop only. */
@@ -809,7 +808,6 @@ export function PdfNoteView({
   onLayoutChange,
   toolbarSlotId = PDF_TOOLBAR_SLOT_ID,
   recordFrame = true,
-  autoFit = true,
   initialPage,
   onPageChange,
   quotes = [],
@@ -948,6 +946,7 @@ export function PdfNoteView({
   const currentPageRef = useRef(1)
   const jumpHistoryRef = useRef<PdfJumpHistory>(EMPTY_PDF_JUMP_HISTORY)
   const markSelectionRef = useRef<() => void>(() => {})
+  const markStepRef = useRef<(direction: 'undo' | 'redo') => boolean>(() => false)
   const zoomKeyRef = useRef<(action: 'in' | 'out' | 'reset') => void>(() => {})
   const [zoomMenu, setZoomMenu] = useState<{ left: number; top: number } | null>(null)
 
@@ -1217,7 +1216,8 @@ export function PdfNoteView({
     // A remembered fit ("Breite"/"Seite") is fitted again to the pages as they are now: its zoom was the fit
     // of the layout the pages had when it was saved, which on a slow open with side pages was the layout
     // before the side pages came (136 % instead of 68 %).
-    const remembered = recallPaperView(loadPaperViewMemory(), path)
+    // The pane's own camera: the second pane and a window of its own do not take over the main pane's fit.
+    const remembered = recallPaperView(loadPaperViewMemory(), cam ? cam.memoryKey : path)
     if ((cam ? cam.recalled : remembered) && !(cam && remembered?.fit)) {
       if (cam) setCameraMode('custom')
       return
@@ -1233,7 +1233,7 @@ export function PdfNoteView({
       }
       return
     }
-    if (cam && autoFit) {
+    if (cam) {
       // First open: the page column fills the viewport width, the start page
       // sits at the top — no empty stage beside a 900px column on a wide window.
       const measured = measureFit()
@@ -1283,7 +1283,7 @@ export function PdfNoteView({
     }
     // The path only names the remembered place: a renamed note is where it is.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applyCameraZoom, autoFit, measureFit, noteName, pdf, setCameraMode])
+  }, [applyCameraZoom, measureFit, noteName, pdf, setCameraMode])
 
   // Book pane (no sheet camera): remember page + offset inside the page.
   useEffect(() => {
@@ -1346,10 +1346,17 @@ export function PdfNoteView({
 
   // The user zoomed the sheet themselves (wheel, pinch, HUD): the toolbar
   // shows that zoom and stops re-fitting on resize.
+  const seenZoomRef = useRef(cameraZoom)
   useEffect(() => {
+    const zoomed = seenZoomRef.current !== cameraZoom
+    seenZoomRef.current = cameraZoom
     if (!cameraHosted || !fit.measured) return
     const expected = expectedZoomRef.current
     if (expected !== null && Math.abs(cameraZoom - expected) <= 0.006) return
+    // Not the user's zoom: only the pane has another width now (the fit follows below), or this is still the picture from
+    // before the fit, which the camera already has. Taken for the user's, the page kept the width of the pane before.
+    if (cameraModeRef.current !== 'custom' && !zoomed) return
+    if (expected !== null && Math.abs((cameraRef.current?.liveZoom() ?? cameraZoom) - expected) <= 0.006) return
     expectedZoomRef.current = null
     const derived = pdfZoomModeForZoom(cameraZoom, fit)
     // A remembered zoom that happens to match "Breite" or "Seite" must stay
@@ -1587,23 +1594,34 @@ export function PdfNoteView({
 
   // Right after a PDF is opened from the file list the focus is still in the list: Ctrl+F means the PDF on screen there
   // too. A text field, a dialog or a second PDF beside this one keeps the key.
+  // Page up / down and Strg+G (page number) the same; a list whose focus stands on another entry keeps its own paging.
   const openFindRef = useRef(find.openBar)
   openFindRef.current = find.openBar
   useEffect(() => {
     if (inputDisabled) return undefined
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || keyOf(event).toLowerCase() !== 'f') return
+      if (event.defaultPrevented || event.shiftKey || event.altKey) return
+      const mod = event.ctrlKey || event.metaKey
+      const letter = mod ? keyOf(event).toLowerCase() : ''
+      const paging = !mod && (event.key === 'PageDown' || event.key === 'PageUp')
+      if (letter !== 'f' && letter !== 'g' && !paging) return
       const view = viewRef.current
       const target = event.target instanceof Element ? event.target : null
       if (!view?.getClientRects().length || (target && view.contains(target))) return
       if (target?.closest('input, textarea, select, [contenteditable="true"], .modal-backdrop, [role="dialog"], [role="menu"]') || document.querySelector('.modal-backdrop')) return
       if ([...document.querySelectorAll('.pdf-note-view')].filter((other) => other.getClientRects().length).length !== 1) return
+      if (paging && target?.closest('.sidebar, .pdf-note-sidebar') && target.closest<HTMLElement>('[data-path]')?.dataset.path !== path) return
       event.preventDefault()
-      openFindRef.current()
+      if (letter === 'f') openFindRef.current()
+      else if (letter === 'g') pageInputRef.current?.focus()
+      else {
+        scrollToPageRef.current(currentPageRef.current + (event.key === 'PageDown' ? 1 : -1))
+        view.focus({ preventScroll: true })
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [inputDisabled])
+  }, [inputDisabled, path])
 
   const handleChromeKey = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
     if (inputDisabled) return
@@ -1612,6 +1630,11 @@ export function PdfNoteView({
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'f') {
       event.preventDefault()
       find.openBar()
+      return
+    }
+    if (event.key === 'F3' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault()
+      find.step(event.shiftKey ? -1 : 1)
       return
     }
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && keyOf(event).toLowerCase() === 'g') {
@@ -1627,6 +1650,11 @@ export function PdfNoteView({
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'h') {
       event.preventDefault()
       markSelectionRef.current()
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && ['z', 'y'].includes(keyOf(event).toLowerCase())) {
+      const direction = keyOf(event).toLowerCase() === 'y' || event.shiftKey ? 'redo' : 'undo'
+      if (markStepRef.current(direction)) event.preventDefault()
       return
     }
     if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
@@ -1764,9 +1792,16 @@ export function PdfNoteView({
       window.removeEventListener('blur', close)
     }
   }, [zoomMenu])
-  const markTools = usePdfMarkTools({ rootRef: viewRef, quotes, onEditMarks, enabled: !inputDisabled })
+  const markTools = usePdfMarkTools({
+    rootRef: viewRef,
+    quotes,
+    onEditMarks,
+    enabled: !inputDisabled,
+    onShowPage: (page) => { if (page !== currentPageRef.current) scrollToPage(page) },
+  })
   const markSelection = () => markTools.markSelection()
   markSelectionRef.current = markSelection
+  markStepRef.current = markTools.step
   zoomKeyRef.current = (action) => { if (action === 'in') zoomIn(); else if (action === 'out') zoomOut(); else fitWidth() }
   const zoomPresets = pdfZoomPresetsWithin(cameraHosted ? VIEW_ZOOM_MIN : MIN_SCALE, cameraHosted ? readSharedZoomMax() : MAX_SCALE)
   const currentZoomValue = cameraHosted ? cameraZoom : appliedScale

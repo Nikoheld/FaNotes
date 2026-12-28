@@ -48,7 +48,6 @@ try {
   await part('search', async () => {
     // The quick search answers first, the full index once every note was read.
     await page.locator('.sidebar-search input').first().fill('Fuchs')
-    await page.keyboard.press('Enter')
     const hit = page.locator('.search-panel p', { hasText: 'Satz' }).first()
     await hit.waitFor()
     check('search, first answer: no "# " in front of the words', !(await hit.textContent()).startsWith('#'), await hit.textContent())

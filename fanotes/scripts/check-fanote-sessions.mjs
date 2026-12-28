@@ -878,23 +878,27 @@ await test('an archive replaced while a busy rename is retried (Windows) is not 
   const read = await store.readFanoteFile(file)
   const ours = (await core.writeFanote({ kind: 'markdown', title: 'Belegt', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z', generator: GENERATOR, entries: new Map([['note.md', utf8('lokal')]]) })).bytes
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
-  const realRename = fsp.rename
+  const theirs = path.join(path.dirname(vault), 'Belegt.fremd')
+  await makeArchive(theirs, { entries: { 'note.md': utf8('von aussen') } })
+  const files = require('node:fs')
+  const realRename = files.renameSync
   let attempts = 0
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
-  require('node:fs/promises').rename = async (from, to) => {
-    if (to !== file) return realRename(from, to)
+  files.renameSync = (from, to) => {
+    if (from !== file && to !== file) return realRename(from, to)
     attempts += 1
     if (attempts > 1) return realRename(from, to)
     // Busy because the other program is just putting its own version there.
-    await makeArchive(file, { entries: { 'note.md': utf8('von aussen') } })
+    realRename(theirs, file)
     throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
   }
   try {
     await assert.rejects(store.writeFanoteFile(file, ours, { replaces: read }), { code: 'fanote-archive-changed' })
   } finally {
-    require('node:fs/promises').rename = realRename
+    files.renameSync = realRename
     Object.defineProperty(process, 'platform', platform)
   }
+  assert.ok(attempts > 0)
   assert.equal(await (await readArchive(file)).readText('note.md'), 'von aussen')
   assert.deepEqual(await fsp.readdir(vault), ['Belegt.fanote'])
 })
@@ -1730,6 +1734,74 @@ await test('L1: moving the working copies of a moved vault is crash-safe (a fail
     assert.equal(await (await readArchive(path.join(moved, 'Zelle.fanote'))).readText('note.md'), `ungepackt (${failing})`)
     next.stop()
   }
+})
+
+/** `slow` moves the working copy `directory` into `.trash/`; after that folder was made, and before the move, `other` runs to its end. */
+const whileMovedToTrash = async (directory, slow, other) => {
+  const files = require('node:fs/promises')
+  const rename = files.rename
+  let came = false
+  files.rename = async (from, to) => {
+    if (!came && from === directory && path.basename(path.dirname(to)) === '.trash') { came = true; await other() }
+    return rename(from, to)
+  }
+  try { return await slow() } finally { files.rename = rename; assert.ok(came, 'the other note came in between') }
+}
+const twoOpen = async () => {
+  const { vault, work } = await fresh()
+  const [file, other] = ['Eins.fanote', 'Zwei.fanote'].map((name) => path.join(vault, name))
+  for (const target of [file, other]) await makeArchive(target, { entries: { 'note.md': utf8('alt') } })
+  const sessions = manager(work)
+  const session = await sessions.open(file)
+  await sessions.open(other)
+  return { work, file, other, sessions, session }
+}
+
+await test('a note reloads after a sync while another one is closed: the new version is shown at once', async () => {
+  const { work, file, other, sessions, session } = await twoOpen()
+  await makeArchive(file, { entries: { 'note.md': utf8('vom Tablet') } })
+  assert.deepEqual(await whileMovedToTrash(session.directory, () => sessions.archiveChanged(file), () => sessions.close(other)), { action: 'reloaded' })
+  assert.equal(await fsp.readFile(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'vom Tablet')
+  assert.deepEqual(await fsp.readdir(work), [path.basename(session.directory)])
+  sessions.stop()
+})
+
+await test('two notes are closed at the same time: no working copy is left behind', async () => {
+  const { work, file, other, sessions, session } = await twoOpen()
+  assert.deepEqual(await whileMovedToTrash(session.directory, () => sessions.close(file), () => sessions.close(other)), { closed: true })
+  assert.deepEqual(await fsp.readdir(work), [])
+  sessions.stop()
+})
+
+/** The next `mkdir` that makes `name` finds it there, and another note removes it before `mkdir` has looked at it: ENOENT, as Node says it. */
+const removedWithinMkdir = async (name, action) => {
+  const files = require('node:fs/promises')
+  const { mkdir } = files
+  let times = 0
+  files.mkdir = async (target, options) => {
+    if (!times && String(target).split(path.sep).includes(name)) { times += 1; throw Object.assign(new Error(`ENOENT: no such file or directory, mkdir '${target}'`), { code: 'ENOENT' }) }
+    return mkdir(target, options)
+  }
+  try { return await action() } finally { files.mkdir = mkdir; assert.equal(times, 1, `${name} was removed once`) }
+}
+
+await test('the folder for old or new working copies goes away within mkdir: a note is closed, opened and reloaded all the same', async () => {
+  const { work, file, other, sessions } = await twoOpen()
+  assert.deepEqual(await removedWithinMkdir('.trash', () => sessions.close(file)), { closed: true })
+  assert.deepEqual(await fsp.readdir(work), [path.basename(sessions.get(other).directory)])
+  const again = await removedWithinMkdir('.staging', () => sessions.open(file))
+  assert.equal(await fsp.readFile(sessions.entryPath(again, 'note.md'), 'utf8'), 'alt')
+  await makeArchive(file, { entries: { 'note.md': utf8('vom Tablet') } })
+  assert.deepEqual(await removedWithinMkdir('.trash', () => sessions.archiveChanged(file)), { action: 'reloaded' })
+  assert.equal(await fsp.readFile(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'vom Tablet')
+  sessions.stop()
+})
+
+await test('a working copy that is gone already is not waited for', async () => {
+  const { sessions, session } = await twoOpen()
+  await fsp.rm(session.directory, { recursive: true })
+  await assert.rejects(sessions.moveToTrash(session.directory), { code: 'ENOENT' })
+  sessions.stop()
 })
 
 await test('L2: open() never returns the recovered working copy of another file whose name folds to the same key', async () => {

@@ -6,7 +6,7 @@
 
 import { companionNotePath, isPdfNotePath } from './famd'
 import { isExternalNotePath } from './externalNote'
-import type { PdfNoteMarkEdit } from './pdfMarkEdit'
+import type { PdfNoteMarkRequest } from './pdfMarkHistory'
 import type { AppSettings, NoteTab, PaperStyle } from '../types'
 import type { TabHold } from './useExternalTabChanges'
 
@@ -37,7 +37,7 @@ export type NotePopoutRequest =
   | { type: 'edit' }
   | { type: 'link'; href: string }
   | { type: 'open'; path: string }
-  | { type: 'mark-pdf'; edit: PdfNoteMarkEdit }
+  | { type: 'mark-pdf'; edit: PdfNoteMarkRequest }
   | { type: 'mark-text'; changes: TextChangeSpec[]; seq: number }
 
 export type NotePopoutIncoming = (NotePopoutRequest | { type: 'closed' }) & { id: string }
