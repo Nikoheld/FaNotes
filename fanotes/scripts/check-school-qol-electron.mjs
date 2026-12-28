@@ -3,8 +3,10 @@
 //   newevent  a new event is on the day that is shown
 //   search    Enter in the calendar's search goes to a match outside the days shown
 //   planner   in the week of the tasks a task opens with a click, and a click on a day leads to the title field
+//   hidden    a done task, and one with another task's form still open that cannot be saved: what opens is always in sight
 //   edit      type and priority of a task can be changed later, Ctrl+Enter in its notes saves
-//   story     Ctrl+F takes the marked word, works again while the search is open, and the first Enter goes to the first match
+//   story     Ctrl+F takes the marked word, works again while the search is open, the match at the caret is
+//             the current one from the start, and "Ersetzen" changes that one
 // One part alone: node scripts/check-school-qol-electron.mjs newevent      SCHOOL_QOL_SHOTS=<directory> keeps pictures
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
@@ -32,13 +34,14 @@ fs.writeFileSync(path.join(profile.vault, 'Kalender.md'), `# Kalender\n\n<!-- fa
 const task = (id, title, extra) => ({ id, title, notes: '', subject: 'Deutsch', dueDate: null, dueTime: null, done: false, kind: 'homework', priority: 'normal', createdAt: '2026-12-01T08:00:00.000Z', updatedAt: '2026-12-01T08:00:00.000Z', ...extra })
 fs.writeFileSync(path.join(profile.vault, 'Hausaufgaben.md'), `# Hausaufgaben\n\n<!-- fanotes-homework-v1\n${JSON.stringify({ version: 1, tasks: [
   task('t-1', 'Aufsatz lesen', { dueDate: day(0) }), task('t-2', 'Gedicht lernen', {}),
+  task('t-3', 'Vokabeln', { dueDate: day(0), done: true }), task('t-4', 'Plakat malen', { dueDate: day(0) }),
 ] }, null, 2)}\n-->\n`)
 const list = (file, key) => { const text = fs.readFileSync(path.join(profile.vault, file), 'utf8'); return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))[key] }
 
 const app = launch(profile)
 let browser = null
 const end = async () => { await stop(app, browser).catch(() => undefined); profile.dispose() }
-setTimeout(async () => { console.error('school steps: timed out'); await end(); process.exit(1) }, 150_000).unref()
+setTimeout(async () => { console.error('school steps: timed out'); await end(); process.exit(1) }, 240_000).unref()
 let broken = false
 try {
   const opened = await connect(app)
@@ -132,6 +135,41 @@ try {
     await page.locator('.homework-views button', { hasText: 'Liste' }).click()
   })
 
+  await part('hidden', async () => {
+    await openTasks()
+    const filter = (name) => page.locator('.homework-filters button', { hasText: name }).click()
+    const inWeek = (name) => page.locator('.homework-day li', { hasText: name })
+    const formOf = (name) => page.evaluate((wanted) => { const node = document.activeElement; const box = node.getBoundingClientRect(); return node.matches('.homework-edit-title') && node.value === wanted && box.top >= 0 && box.bottom <= innerHeight ? true : `${node.className} ${node.value} ${Math.round(box.top)}` }, name)
+    await page.locator('.homework-views button', { hasText: 'Woche' }).click()
+    await filter('Alle')
+    const fold = page.locator('.homework-bucket.is-done .homework-linkish')
+    await fold.click()
+    await inWeek('Vokabeln').click()
+    await settled('hidden: a done task opens in sight, after a click on "einklappen" too', () => formOf('Vokabeln'))
+    await page.keyboard.press('Escape')
+    await filter('Erledigt')
+    await inWeek('Vokabeln').click()
+    await settled('hidden: and under "Erledigt"', () => formOf('Vokabeln'))
+    await page.keyboard.press('Escape')
+    await filter('Offen')
+    await inWeek('Plakat malen').click()
+    await settled('hidden: a form is open', () => formOf('Plakat malen'))
+    await page.keyboard.press('Control+a')
+    await page.keyboard.press('Delete')
+    await filter('Erledigt')
+    await page.locator('.homework-board').evaluate((node) => { node.scrollTop = 0 })
+    await inWeek('Vokabeln').click()
+    await settled('hidden: without a title it cannot be saved: it stays, in sight, though its task is not in this list', () => formOf(''))
+    ok('hidden: and only this one is open', await edit.count() === 1, String(await edit.count()))
+    await page.keyboard.type('Plakat fertig')
+    await inWeek('Vokabeln').click()
+    await settled('hidden: with a title it is saved and the clicked task opens', () => formOf('Vokabeln'))
+    await settled('hidden: what was typed is kept', () => list('Hausaufgaben.md', 'tasks').some((entry) => entry.id === 't-4' && entry.title === 'Plakat fertig'))
+    await page.keyboard.press('Escape')
+    await filter('Offen')
+    await page.locator('.homework-views button', { hasText: 'Liste' }).click()
+  })
+
   await part('edit', async () => {
     await openTasks()
     await page.locator('.homework-views button', { hasText: 'Liste' }).click()
@@ -180,15 +218,60 @@ try {
     await page.keyboard.press('Control+f')
     await sleep(200)
     ok('story: Ctrl+F takes the marked word', await query.inputValue() === 'der', await query.inputValue())
+    ok('story: and it is the current match at once', await counter.innerText() === '3 von 3', await counter.innerText())
     await shot('story-find')
     await page.keyboard.press('Enter')
     await sleep(200)
-    ok('story: and Enter starts at that place', await counter.innerText() === '3 von 3', await counter.innerText())
+    ok('story: Enter goes on from there, round to the first', await counter.innerText() === '1 von 3', await counter.innerText())
     await page.keyboard.press('Control+h')
     await page.locator('.wm-find input:not([type=checkbox])').nth(1).click()
     await page.keyboard.press('Escape')
     await sleep(200)
     ok('story: Escape closes it from the field "Ersetzen durch", too', await page.locator('.wm-find').count() === 0 && await page.locator('.wm-root').count() === 1)
+
+    // "Ersetzen" changes the highlighted match, which is the one at the caret.
+    const has = (name, wanted) => settled(name, async () => { const text = (await page.locator('.wm-page').allInnerTexts()).join(' ').replace(/\s+/gu, ' '); return text.includes(wanted) || text.slice(0, 300) })
+    const replacement = page.getByPlaceholder('Ersetzen durch')
+    const replace = page.locator('.wm-find').getByRole('button', { name: 'Ersetzen', exact: true }).last()
+    const left = async (times) => { for (let step = 0; step < times; step += 1) await page.keyboard.press('ArrowLeft') }
+    const count = (name, wanted) => settled(name, async () => await counter.innerText() === wanted || await counter.innerText())
+    await page.keyboard.press('Control+End')
+    await left(24)
+    await page.keyboard.down('Shift'); await left(4); await page.keyboard.up('Shift')
+    await page.keyboard.press('Control+h')
+    ok('replace: the marked word is taken', await query.inputValue() === 'Hund', await query.inputValue())
+    await count('replace: it is the current one, not the first of the story', '2 von 3')
+    await replacement.fill('Kater')
+    await replace.click()
+    await has('replace: "Ersetzen" changes the marked word', 'Der Hund schläft. Der Kater bellt. Ein Hund und der')
+    await count('replace: the next one is the current one then', '2 von 2')
+    await page.keyboard.press('Escape')
+    await sleep(200)
+    await page.locator('.wm-page').first().click({ position: { x: 200, y: 320 } })
+    await page.keyboard.press('Control+End')
+    await left(20)
+    await page.keyboard.press('Control+h')
+    await query.fill('')
+    await query.pressSequentially('der')
+    await count('replace: with a plain caret the typed word is looked for from there', '3 von 3')
+    await query.fill('')
+    await query.pressSequentially('Hund')
+    await count('replace: other words typed: again from the caret', '2 von 2')
+    await replacement.fill('Hundchen')
+    await replace.click()
+    await has('replace: the one behind the caret is changed', 'Der Hund schläft. Der Kater bellt. Ein Hundchen und der')
+    await count('replace: behind the last one it goes on at the first', '1 von 2')
+    await page.locator('.wm-page').first().click({ position: { x: 200, y: 320 } })
+    await page.keyboard.press('Control+End')
+    for (let line = 0; line < 70; line += 1) await page.keyboard.press('Enter')
+    await sleep(300)
+    await page.keyboard.press('Control+h')
+    await replacement.fill('Wolf')
+    await replace.click()
+    await settled('replace: a match on another page is shown first', () => page.evaluate(() => { const box = document.querySelector('.wm-highlight.is-current')?.getBoundingClientRect(); return Boolean(box) && box.bottom > 0 && box.top < innerHeight }))
+    await has('replace: and not yet changed', 'Der Hund schläft.')
+    await replace.click()
+    await has('replace: the next click changes it', 'Der Wolf schläft.')
   })
 } catch (error) {
   broken = true

@@ -434,10 +434,10 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     setEditing({ id: task.id, opened: values, draft: values, ownId: crypto.randomUUID() })
   }
 
-  /** A task in the week or month: opens its form in the list below and brings it into sight. */
+  /** A task in the week or month: opens its form in the list below and brings it into sight. The same for the form that could not be saved and is still open. */
   const openPlanned = async (task: HomeworkTask) => {
     await startEdit(task)
-    if (editingRef.current?.id === task.id) window.requestAnimationFrame(() => { editTitleRef.current?.scrollIntoView({ block: 'center' }); editTitleRef.current?.focus() })
+    window.requestAnimationFrame(() => { editTitleRef.current?.scrollIntoView({ block: 'center' }); editTitleRef.current?.focus() })
   }
 
   /** True when nothing typed is left behind: it is saved, or there was nothing to save. Otherwise the form stays as it is. */

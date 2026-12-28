@@ -59,7 +59,7 @@ type Props = {
   onSaved?: (paths: string[]) => void
 }
 
-type FindState = { open: boolean; replace: boolean; query: string; replacement: string; caseSensitive: boolean; wholeWord: boolean; regex: boolean; current: number }
+type FindState = { open: boolean; replace: boolean; query: string; replacement: string; caseSensitive: boolean; wholeWord: boolean; regex: boolean }
 
 const NO_HIGHLIGHTS: Highlight[] = []
 /** How long the first layout of a story waits for its hyphenation patterns; past that it is laid out without and once more when they arrive. */
@@ -125,9 +125,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   /** The small in-app dialog for footnote and comment text (window.prompt does not exist in Electron). */
   const [noteDialog, setNoteDialog] = useState<{ kind: 'footnote' | 'comment'; text: string; selection: commands.EditorState['selection'] } | null>(null)
   const findInput = useRef<HTMLInputElement>(null)
-  /** A step was made with the present search words. */
-  const findStarted = useRef(false)
-  const [find, setFind] = useState<FindState>({ open: false, replace: false, query: '', replacement: '', caseSensitive: false, wholeWord: false, regex: false, current: 0 })
+  const [find, setFind] = useState<FindState>({ open: false, replace: false, query: '', replacement: '', caseSensitive: false, wholeWord: false, regex: false })
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved')
   const [caretOn, setCaretOn] = useState(true)
   const [focused, setFocused] = useState(false)
@@ -615,8 +613,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   const openFind = (replace: boolean) => {
     const marked = controller && !isCollapsed(controller.state.selection) ? commands.selectedText(controller.state) : ''
     const query = marked.trim() && marked.length <= 200 && !marked.includes('\n') ? marked : null
-    findStarted.current = false
-    setFind((value) => ({ ...value, open: true, replace, ...(query && query !== value.query ? { query, current: 0, regex: false } : {}) }))
+    setFind((value) => ({ ...value, open: true, replace, ...(query && query !== value.query ? { query, regex: false } : {}) }))
     window.requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select() })
   }
   const closeFind = () => { setFind((value) => ({ ...value, open: false })); refocus() }
@@ -899,24 +896,24 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     }
     return out
   }, [doc, find.open, find.query, find.regex, find.wholeWord, find.caseSensitive])
-  const currentMatch = matches.length ? Math.min(find.current, matches.length - 1) : -1
-  // Closed and opened again: the next step starts at the caret.
-  useEffect(() => { findStarted.current = false }, [find.open])
+  /** The current match is the one at or after the caret from the start, and wraps round behind the last one: what is highlighted is what "Ersetzen" changes. */
+  const currentMatch = useMemo(() => {
+    if (!matches.length || !state) return -1
+    const { from } = ordered(state.doc, state.selection)
+    return Math.max(0, matches.findIndex((match) => comparePos(state.doc, { block: match.block, offset: match.from }, from) >= 0))
+  }, [matches, state])
   const highlights = useMemo(() => matches.map((match, index) => (index === currentMatch ? { ...match, current: true } : match)), [matches, currentMatch])
-  /** The first step of a search goes to the match at or after the caret (backwards: before it), every further one to its neighbour. */
-  const stepMatch = (direction: 1 | -1) => {
-    if (findStarted.current || !controller) { goToMatch(currentMatch + direction); return }
-    const { doc: shown, selection } = controller.state
-    const { from } = ordered(shown, selection)
-    const at = matches.findIndex((match) => comparePos(shown, { block: match.block, offset: match.from }, from) >= 0)
-    goToMatch(direction > 0 ? Math.max(0, at) : at < 0 ? matches.length - 1 : at - 1)
+  const matchSelected = () => {
+    const match = matches[currentMatch]
+    if (!match || !controller) return false
+    const { from, to } = ordered(controller.state.doc, controller.state.selection)
+    return from.block === match.block && to.block === match.block && from.offset === match.from && to.offset === match.to
   }
+  /** Forwards: to the current match, and once it is selected to the next one. Backwards: to the one before. */
+  const stepMatch = (direction: 1 | -1) => goToMatch(direction > 0 && !matchSelected() ? currentMatch : currentMatch + direction)
   const goToMatch = (index: number) => {
     if (!controller || !matches.length) return
-    findStarted.current = true
-    const wrapped = (index + matches.length) % matches.length
-    const match = matches[wrapped]
-    setFind((value) => ({ ...value, current: wrapped }))
+    const match = matches[(index + matches.length) % matches.length]
     controller.select({ anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } })
   }
   const replacementFor = (match: Highlight) => {
@@ -932,6 +929,10 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   const replaceOne = () => {
     if (!controller || currentMatch < 0) return
     const match = matches[currentMatch]
+    // Nothing is changed unseen: a match on another page is shown first, the next click replaces it.
+    const shown = scroller.current?.querySelector('.wm-highlight.is-current')?.getBoundingClientRect()
+    const view = scroller.current?.getBoundingClientRect()
+    if (!shown || !view || shown.bottom <= view.top || shown.top >= view.bottom) { goToMatch(currentMatch); return }
     const st = { ...controller.state, selection: { anchor: { block: match.block, offset: match.from }, head: { block: match.block, offset: match.to } } }
     run(commands.insertText(st, replacementFor(match)) ?? commands.deleteSelection(st), 'paste')
   }
@@ -1327,7 +1328,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
           }}
         >
           <Search size={14} />
-          <input ref={findInput} autoFocus placeholder={L('Suchen', 'Find')} value={find.query} data-i18n-ignore onChange={(event) => { findStarted.current = false; setFind((value) => ({ ...value, query: event.target.value, current: 0 })) }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); stepMatch(event.shiftKey ? -1 : 1) } if (event.key === 'Escape') closeFind() }} />
+          <input ref={findInput} autoFocus placeholder={L('Suchen', 'Find')} value={find.query} data-i18n-ignore onChange={(event) => { setFind((value) => ({ ...value, query: event.target.value })) }} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); stepMatch(event.shiftKey ? -1 : 1) } if (event.key === 'Escape') closeFind() }} />
           <span className="wm-find-count">{find.query ? (matches.length ? L(`${currentMatch + 1} von ${matches.length}`, `${currentMatch + 1} of ${matches.length}`) : L('Keine Treffer', 'No matches')) : ''}</span>
           <button type="button" className="wm-icon" title={L('Vorheriger Treffer (Umschalt+Enter)', 'Previous (Shift+Enter)')} onClick={() => stepMatch(-1)}><ChevronDown size={14} style={{ transform: 'rotate(180deg)' }} /></button>
           <button type="button" className="wm-icon" title={L('Nächster Treffer (Enter)', 'Next (Enter)')} onClick={() => stepMatch(1)}><ChevronDown size={14} /></button>
