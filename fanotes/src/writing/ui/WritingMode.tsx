@@ -3,10 +3,12 @@ import {
   ArrowLeft, ChevronDown, ChevronRight, FilePlus2, LoaderCircle, MessageSquare, MoreHorizontal, Plus, Replace, Search, StickyNote, Trash2, X,
 } from 'lucide-react'
 import { colorSwatchName } from '../../lib/colorNames'
+import { flushSync } from 'react-dom'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import * as commands from '../editor/commands'
 import { WritingController, type EditKind } from '../editor/controller'
-import { blockAt, blockLength, caret, clampPos, isCollapsed, makeDoc, ordered, updateBinder, withScene, type Pos } from '../editor/doc'
+import { ViewFeed } from '../editor/viewFeed'
+import { blockAt, blockLength, caret, clampPos, isCollapsed, makeDoc, ordered, updateBinder, withScene, type Doc, type Pos } from '../editor/doc'
 import { CanvasMeasurer, loadHyphenator, loadWritingFonts, type Hyphenator } from '../layout/measure'
 import { hyphenationLanguages, LayoutCache, layoutManuscript, type ManuscriptLayout } from '../layout/paginate'
 import { LANGUAGE_TYPOGRAPHY } from '../model/defaults'
@@ -113,6 +115,8 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
     try { return { ...defaultAutocorrectSettings(), ...JSON.parse(localStorage.getItem('fanotes.writing.autocorrect.v1') ?? '{}') } } catch { return defaultAutocorrectSettings() }
   })
   const [popover, setPopover] = useState<PopoverTarget | null>(null)
+  const popoverOpen = useRef(false)
+  popoverOpen.current = popover !== null
   const [popoverFocus, setPopoverFocus] = useState(0)
   const [lexiconReady, setLexiconReady] = useState(false)
   /** The spelling worker engine (Rust wasm off the main thread); null until it is ready. */
@@ -184,9 +188,24 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
     return () => { alive = false }
   }, [host, path, measurer])
 
-  const subscribe = useCallback((listener: () => void) => controller?.subscribe(listener) ?? (() => undefined), [controller])
-  const state = useSyncExternalStore(subscribe, () => controller?.state ?? null)
+  // `controller.state` is always the newest text; `state` and `doc` are what the window shows, which while typing is
+  // up to a frame older. Whatever changes the text on a key therefore reads the controller (see viewFeed.ts).
+  const feed = useMemo(() => (controller ? new ViewFeed(controller) : null), [controller])
+  const subscribe = useCallback((listener: () => void) => feed?.subscribe(listener) ?? (() => undefined), [feed])
+  const state = useSyncExternalStore(subscribe, () => feed?.snapshot() ?? null)
   const doc = state?.doc ?? null
+  // A click, or a key in another field, works on what the window shows: it is brought up to date first.
+  useEffect(() => {
+    if (!feed) return
+    const catchUp = (event: Event) => {
+      if (!feed.waiting) return
+      if (event.target === input.current && !(event instanceof KeyboardEvent && event.key === 'F7')) return
+      flushSync(() => feed.flush())
+    }
+    const kinds = ['keydown', 'beforeinput', 'pointerdown', 'mousedown', 'click', 'contextmenu', 'focusin', 'drop']
+    for (const kind of kinds) window.addEventListener(kind, catchUp, true)
+    return () => { for (const kind of kinds) window.removeEventListener(kind, catchUp, true) }
+  }, [feed])
   // Word counts, the binder and the inspector follow the document with a short delay while typing.
   const slowDoc = useBurstThrottled(doc)
 
@@ -209,15 +228,18 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
 
   // ── Layout ─────────────────────────────────────────────────────────────
   // The previous layout lets pagination restart at the changed page (see paginate.ts).
-  const previousLayout = useRef<ReturnType<typeof layoutManuscript> | null>(null)
-  const layout = useMemo(() => {
+  const laidOut = useRef<{ doc: Doc; hyphenators: typeof hyphenators; layout: ManuscriptLayout } | null>(null)
+  const layoutOf = useCallback((doc: Doc | null) => {
     if (!doc || !measurer || !fontsReady) return null
+    const last = laidOut.current
+    if (last && last.doc === doc && last.hyphenators === hyphenators) return last.layout
     const footnotes = new Map<string, { runs: import('../model/types').Run[] }>()
     for (const scene of doc.scenes.values()) for (const [id, note] of Object.entries(scene.footnotes ?? {})) footnotes.set(id, note)
-    const next = layoutManuscript(doc.manifest, doc.flow, cache, { measurer, hyphenators, footnoteRuns: (id) => footnotes.get(id)?.runs ?? null }, previousLayout.current)
-    previousLayout.current = next
+    const next = layoutManuscript(doc.manifest, doc.flow, cache, { measurer, hyphenators, footnoteRuns: (id) => footnotes.get(id)?.runs ?? null }, last?.layout ?? null)
+    laidOut.current = { doc, hyphenators, layout: next }
     return next
-  }, [doc, measurer, fontsReady, cache, hyphenators])
+  }, [measurer, fontsReady, cache, hyphenators])
+  const layout = useMemo(() => layoutOf(doc), [layoutOf, doc])
   useEffect(() => {
     if (!layout) return
     const target = window as unknown as { __fanotesWriting?: unknown }
@@ -495,6 +517,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   }, [controller])
 
   const titles = () => {
+    const doc = controller?.state.doc
     const scenes = doc ? [...doc.scenes.keys()].length : 0
     const chapters = doc ? doc.manifest.binder.filter((node) => node.kind === 'chapter').length : 0
     return { scene: L(`Szene ${scenes + 1}`, `Scene ${scenes + 1}`), chapter: L(`Kapitel ${chapters + 1}`, `Chapter ${chapters + 1}`) }
@@ -502,8 +525,10 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
 
   const insertTyped = useCallback((text: string) => {
     if (!controller) return
-    setPopover(null)
-    if (!run(commands.insertText(controller.state, text), 'typing', text) || !autocorrect.enabled) return
+    // The text first: nothing the window does may come between a key and its letter.
+    const typed = run(commands.insertText(controller.state, text), 'typing', text)
+    if (popoverOpen.current) { popoverOpen.current = false; setPopover(null) }
+    if (!typed || !autocorrect.enabled) return
     const st = controller.state
     const head = st.selection.head
     const block = blockAt(st.doc, head.block)
@@ -593,7 +618,10 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   }, [assistant, assistSettings, lexiconReady, dictionaryWords, ignoredIssues, storyLanguage, listsVersion.n])
 
   const moveCaret = (motion: Motion, extend: boolean) => {
-    if (!controller || !layout || !measurer) return
+    if (!controller || !measurer) return
+    // The lines of the newest text, which the window may not show yet.
+    const layout = layoutOf(controller.state.doc)
+    if (!layout) return
     const current = controller.state.selection
     let head = current.head
     if (!extend && !isCollapsed(current) && (motion === 'left' || motion === 'right')) {
@@ -609,6 +637,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   }
 
   // ── Keyboard ───────────────────────────────────────────────────────────
+  const typing = <R,>(work: () => R) => (feed ? feed.typing(work) : work())
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (!controller) return
     if (event.nativeEvent.isComposing || composing.current) return
@@ -726,7 +755,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
   useEffect(() => {
     const element = input.current
     if (!element) return
-    const handler = (event: Event) => onBeforeInput(event as InputEvent)
+    const handler = (event: Event) => typing(() => onBeforeInput(event as InputEvent))
     element.addEventListener('beforeinput', handler)
     return () => element.removeEventListener('beforeinput', handler)
   })
@@ -1382,14 +1411,14 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
             autoCorrect="off"
             spellCheck={false}
             lang={language}
-            onKeyDown={onKeyDown}
-            onCompositionStart={onCompositionStart}
-            onCompositionUpdate={onCompositionUpdate}
-            onCompositionEnd={onCompositionEnd}
+            onKeyDown={(event) => typing(() => onKeyDown(event))}
+            onCompositionStart={() => typing(onCompositionStart)}
+            onCompositionUpdate={(event) => typing(() => onCompositionUpdate(event))}
+            onCompositionEnd={(event) => typing(() => onCompositionEnd(event))}
             onInput={(event) => { if (!composing.current) event.currentTarget.value = '' }}
             onCopy={(event) => onCopy(event)}
-            onCut={(event) => onCopy(event, true)}
-            onPaste={onPaste}
+            onCut={(event) => typing(() => onCopy(event, true))}
+            onPaste={(event) => typing(() => onPaste(event))}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             data-i18n-ignore
