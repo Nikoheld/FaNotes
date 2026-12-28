@@ -16,6 +16,7 @@ import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop } from './lib/desktop-flow.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -178,6 +179,7 @@ try {
 
   // ---- Part 2: pen latency on a large page.
   await open('Gross')
+  await page.evaluate(pauseMeter)
   await page.evaluate(() => {
     window.__gaps = []
     window.__long = []
@@ -185,7 +187,7 @@ try {
     const tick = (now) => { window.__gaps.push(now - last); last = now; if (!window.__stopGaps) requestAnimationFrame(tick) }
     window.__stopGaps = false
     requestAnimationFrame(tick)
-    try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__long.push(entry.duration) }).observe({ entryTypes: ['longtask'] }) } catch { /* not supported */ }
+    window.__onPause((entry) => { window.__long.push(entry.duration) })
   })
   const view = await geometry()
   const line = []

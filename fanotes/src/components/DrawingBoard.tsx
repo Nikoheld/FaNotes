@@ -215,6 +215,7 @@ import { translateUiText, uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
 import { publishSectionPictures, publishSectionTextFields, readSheetPictures, SHEET_ORIGIN_GROW_EVENT, sheetMayGrowLeft, sheetPictureUnitPx } from '../lib/sheetImage'
 import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/inkDragProxy'
+import { isTap, strokeAtTap, tapReach, type TapView } from '../lib/inkTap'
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
 import { inkStampExtent, stampFactorRange } from '../lib/inkStamp'
 import { MarginTranscript } from './MarginTranscript'
@@ -4936,6 +4937,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return { left: rect.left, top: rect.top, width: rect.width, height: rect.height, offsetWidth, offsetHeight }
   }, [])
 
+  /** The page on screen, for a tap that is measured in screen px. A turned page has a wider box around it than it is wide. */
+  const tapView = useCallback((): TapView | null => {
+    const canvas = canvasRef.current
+    const sheet = (inline ? canvas?.closest<HTMLElement>('.unified-paper') ?? surfaceRef.current : null) ?? canvas
+    if (!sheet?.offsetWidth || !sheet.offsetHeight) return null
+    const turn = viewRotationRef.current * Math.PI / 180
+    const shown = sheet.getBoundingClientRect().width / (sheet.offsetWidth * Math.abs(Math.cos(turn)) + sheet.offsetHeight * Math.abs(Math.sin(turn)))
+    const width = sheet.offsetWidth * shown
+    return { width, height: sheet.offsetHeight * shown, scale: width / Math.max(1, sourceWidthRef.current) }
+  }, [inline])
+
   const pointFromEvent = useCallback((event: PointerEvent, preview = false): StrokePoint | null => {
     const canvas = canvasRef.current
     const originEl = (inline
@@ -8999,14 +9011,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       selectionStartRef.current = null
       setSelectionLoop([])
       endInteraction()
-      if (event.type === 'pointercancel' || !loopIsDrawable(editLoop)) {
+      const view = tapView()
+      const reach = tapReach(pointerType)
+      const tapped = selectionPurpose === 'edit' && event.type !== 'pointercancel' && view !== null && isTap(finalPoint ? [...editLoop, finalPoint] : editLoop, view, reach.travel)
+      const hit = tapped
+        ? strokeAtTap(strokesRef.current, editLoop[0], view, reach.beside, inkExtentOf, (index) => !strokeIsLayerProtected(strokesRef.current[index]))
+        : null
+      if (event.type === 'pointercancel' || (hit === null && (tapped || !loopIsDrawable(editLoop)))) {
         setSelectionMode(selectionPurpose === 'edit')
         setSelectionRect(null)
         selectedStrokeIndexesRef.current = []
         if (selectionPurpose === 'math-correction') setMathCorrectorEnabled(false)
         return
       }
-      const touched = strokesTouchingLasso(strokesRef.current, editLoop)
+      const touched = hit === null ? strokesTouchingLasso(strokesRef.current, editLoop) : [hit]
       const loopIndexes = constructionProtects()
         ? selectableIndexes(strokesRef.current, touched, layersRef.current, draftingSettingsRef.current.showConstruction)
         : touched
@@ -12007,15 +12025,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     fitPageToInk()
   }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, inkExtentOf, keepInkTurnSession, releaseInkDragProxy, scheduleRedraw, showInkTurn])
 
-  // Both keep places of the page as it was at pen-down: the page grown in between, the ink was saved beside where the screen
+  // All three (the lasso too) keep places of the page as it was at pen-down: the page grown in between, the ink was saved beside where the screen
   // showed it, and the eraser cut lines it never touched. A drag that lost its pointer, or one of over a minute, ends here.
   const gestureHeldSinceRef = useRef(0)
   gestureHoldsPageRef.current = () => {
     const drag = inkDragRef.current
     const dragging = Boolean(drag?.box?.isConnected && drag.box.hasPointerCapture(drag.pointerId))
     const erasing = activePointerRef.current !== null && gestureToolRef.current === 'eraser'
+    const looping = activePointerRef.current !== null && selectionLoopRef.current !== null
     const now = performance.now()
-    if (dragging || erasing) {
+    if (dragging || erasing || looping) {
       gestureHeldSinceRef.current ||= now
       if (now - gestureHeldSinceRef.current < GESTURE_HOLDS_PAGE_MS) return true
     }
