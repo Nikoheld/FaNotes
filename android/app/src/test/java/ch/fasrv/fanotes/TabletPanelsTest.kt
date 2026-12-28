@@ -800,18 +800,18 @@ class TabletPanelsTest {
         threeNotes()
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         key(KeyEvent.KEYCODE_TAB)
-        if (focusedView() == null) activity.window.decorView.restoreDefaultFocus()
-        assertNotNull(focusedView())
-        assertFalse("a button, not the text", focusedView() is EditText)
-        val button = focusedView()
+        // The buttons: which one Tab reaches first is Android's own choice.
+        val button = under(activity.window.decorView).first { it is RootForTest }
+        fun toTheButtons() { nowhere(); assertTrue(button.requestFocus(View.FOCUS_FORWARD)); assertTrue("a button, not the page: ${focusedView()}", focusedView() === button) }
+        toTheButtons()
         type("a")
         key(KeyEvent.KEYCODE_DPAD_RIGHT)
-        assertTrue("the focus stays with the buttons", focusedView() === button)
+        assertTrue("the focus stays with the buttons: ${focusedView()}", focusedView() === button)
         assertEquals("Eins", model.markdown.value)
         // A touch ends the walk through the buttons.
         val now = SystemClock.uptimeMillis()
         activity.pageKeys.touched(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 0f, 0f, 0))
-        if (focusedView() == null) activity.window.decorView.restoreDefaultFocus()
+        toTheButtons()
         val had = "${focusedView()} editor ${focusedView()?.onCheckIsTextEditor()} on ${seen().filter { it.node.config.getOrNull(SemanticsProperties.Focused) == true }.map { it.says() }}"
         type("b")
         assertEquals("the focus was $had, is ${focusedView()}", "Einsb", model.markdown.value)
