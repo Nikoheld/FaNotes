@@ -10,10 +10,10 @@ import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import zlib from 'node:zlib'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { convertFixtureVault } = await import('./lib/fanote-fixture.mjs')
@@ -36,7 +36,7 @@ const chromium = playwright.chromium ?? playwright.default.chromium
 const shots = process.env.NOTE_SCROLL_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-note-scroll-'))
+const temporary = tempFolder('fanotes-note-scroll-')
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const until = async (check, timeout = 20_000) => {
   const end = Date.now() + timeout
@@ -259,7 +259,7 @@ try {
   if (shots && lastPage) await lastPage.screenshot({ path: path.join(shots, 'failure.png') }).catch(() => {})
 } finally {
   stopAll()
-  try { fs.rmSync(temporary, { recursive: true, force: true }) } catch { /* swept later */ }
+  removeFolder(temporary)
 }
 const failed = results.filter((pass) => !pass).length
 console.log(failed ? `note scroll: ${failed} FAILED of ${results.length}` : `note scroll: all ${results.length} checks passed`)

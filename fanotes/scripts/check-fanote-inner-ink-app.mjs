@@ -11,6 +11,7 @@ import path from 'node:path'
 import { build } from 'esbuild'
 import { connect, createProfile, createReporter, dismissNotices, launch, openFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 import { writeArchive } from './lib/note-insert-host.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const { emptyFamdPayload, parseFamd, serializeFamd } = require('../electron/famd.cjs')
@@ -76,9 +77,9 @@ const inside = async ({ name, loose }) => {
 const inHistory = (name) => {
   let most = 0
   const root = at('.fanotes', 'history')
-  for (const file of fs.existsSync(root) ? fs.readdirSync(root, { recursive: true }) : []) {
-    if (!String(file).endsWith('.famd')) continue
-    const parsed = parseFamd(fs.readFileSync(path.join(root, String(file)), 'utf8'))
+  for (const file of fs.existsSync(root) ? vaultFiles(root, { hidden: true }) : []) {
+    if (!file.endsWith('.famd')) continue
+    const parsed = parseFamd(fs.readFileSync(path.join(root, file), 'utf8'))
     if (parsed.markdown.includes(`${name}-ink`)) most = Math.max(most, own(parsed.payload?.ink?.strokes) ?? 0)
   }
   return most

@@ -10,10 +10,10 @@
 import './lib/test-run.cjs'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectCdp } from './bench-desktop/lib/drivers.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const args = Object.fromEntries(process.argv.slice(2).flatMap((value, index, values) => (value.startsWith('--') ? [[value.slice(2), (values[index + 1] ?? '--').startsWith('--') ? 'true' : values[index + 1]]] : [])))
 const root = path.resolve(args.root || path.join(path.dirname(fileURLToPath(import.meta.url)), '..'))
@@ -56,7 +56,7 @@ function treeCpuMs(pid, breakdown) {
 }
 
 async function once(index, reuse) {
-  const work = reuse?.work ?? fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-start-'))
+  const work = reuse?.work ?? tempFolder('fanotes-start-')
   const home = path.join(work, 'home')
   const config = path.join(work, 'config', 'FaNotes')
   const vault = path.join(home, 'Notizen')
@@ -119,7 +119,7 @@ async function once(index, reuse) {
     killGroup('SIGTERM')
     await exited()
     killGroup('SIGKILL')
-    if (!reuse?.keep) { await wait(300); fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
+    if (!reuse?.keep) { await wait(300); removeFolder(work) }
   }
   if (result.editor === undefined) result.stderr = stderr.slice(-400)
   return result
@@ -130,10 +130,10 @@ for (let index = 0; index < runs; index += 1) {
   let row
   if (args.warm) {
     // Warm start: the same profile and vault for a first (unmeasured) launch that writes the caches, then the measured one.
-    const work = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-start-'))
+    const work = tempFolder('fanotes-start-')
     await once(index, { work, keep: true, seed: true }).catch(() => {})
     row = await once(index, { work, reuse: true })
-    fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    removeFolder(work)
   } else row = await once(index)
   rows.push(row)
   console.log(JSON.stringify(row))

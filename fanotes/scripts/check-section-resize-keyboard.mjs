@@ -21,11 +21,11 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -161,7 +161,7 @@ const secs = [
 ]
 const inkPage = { schemaVersion: 1, title: 'Seite', paperStyle: 'grid', sourceWidth: SHEET.width, sourceHeight: SHEET.height, createdAt: at, updatedAt: at, strokes: [ink(400), ink(1000)], sections: secs }
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-section-resize-'))
+const temporary = tempFolder('fanotes-section-resize-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -416,7 +416,7 @@ try {
 } finally {
   try { process.kill(-child.pid) } catch { /* gone */ }
   await sleep(300)
-  fs.rmSync(temporary, { recursive: true, force: true })
+  removeFolder(temporary)
 }
 if (failures.length) {
   console.error(failures.map((failure) => `FAIL ${failure}`).join('\n'))

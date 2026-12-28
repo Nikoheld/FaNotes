@@ -167,6 +167,7 @@ import ch.fasrv.fanotes.ink.importGlyphArchive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
@@ -463,7 +464,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }.invokeOnCompletion { startupFinished = true }
         viewModelScope.launch {
             // Only a changed note or a changed set of picture sources reloads the pictures: typing text decodes nothing (A-29).
-            combine(open, markdown) { note, text -> note to paperImageSourceKey(text) }
+            // The search for them reads the whole text: for a large note not on the main thread, and not once for every key.
+            combine(open, markdown) { note, text -> note to text }
+                .conflate()
+                .map { (note, text) ->
+                    note to if (ch.fasrv.fanotes.desk.isLargeNote(text.length)) withContext(Dispatchers.Default) { paperImageSourceKey(text) } else paperImageSourceKey(text)
+                }
                 .distinctUntilChanged { old, new -> old.first === new.first && old.second == new.second }
                 .collect { reloadPaperImages() }
         }
@@ -507,9 +513,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (touches(written, current.path)) openPath(current.path, force = true, replacesChangedFile = true)
     }
 
-    private fun paperImageSourceKey(text: String): List<String> =
-        if (text.isEmpty()) emptyList()
-        else (ch.fasrv.fanotes.text.paperImageSources(text) + ch.fasrv.fanotes.study.studyImageRefs(text)).distinct()
+    private fun paperImageSourceKey(text: String): List<String> {
+        imageSearch?.invoke(text)
+        return if (text.isEmpty()) emptyList() else (ch.fasrv.fanotes.text.paperImageSources(text) + ch.fasrv.fanotes.study.studyImageRefs(text)).distinct()
+    }
+
+    /** For tests: hears of every search for pictures, on the thread that searches. */
+    @Volatile internal var imageSearch: ((String) -> Unit)? = null
 
     private fun reloadPaperImages() {
         val ticket = ++paperImageTicket
