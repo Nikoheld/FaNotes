@@ -10,7 +10,8 @@
 
 use std::{
     env,
-    io::{self, BufReader, BufWriter},
+    io::{self, BufReader, BufWriter, Write},
+    panic::{catch_unwind, AssertUnwindSafe},
     path::PathBuf,
     process::ExitCode,
 };
@@ -139,9 +140,16 @@ fn main() -> ExitCode {
         options,
         session: None,
     };
-    let code = serve(&mut recognizer);
+    // A panic must not end in a regular exit either: with a session created, that crashes (see
+    // `exit_process`). The default hook has printed the message by then.
+    let code = catch_unwind(AssertUnwindSafe(|| serve(&mut recognizer))).unwrap_or(70);
     drop(recognizer);
     exit_process(code)
+}
+
+/// The app may have died and closed stderr together with stdin and stdout; `eprintln!` would panic.
+fn report(error: &dyn std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "fanotes-ocr: {error}");
 }
 
 /// Answers frames until stdin closes (0), the stream breaks (65) or stdout fails (74). Replies are
@@ -154,13 +162,13 @@ fn serve(recognizer: &mut Recognizer) -> u8 {
             Ok(Some(frame)) => frame,
             Ok(None) => return 0,
             Err(error) => {
-                eprintln!("fanotes-ocr: {error}");
+                report(&error);
                 return 65;
             }
         };
         let reply = recognizer.reply(&frame);
         if let Err(error) = write_frame(&mut output, &reply.header, &reply.payload) {
-            eprintln!("fanotes-ocr: {error}");
+            report(&error);
             return 74;
         }
     }
