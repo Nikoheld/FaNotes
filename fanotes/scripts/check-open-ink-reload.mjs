@@ -1,4 +1,4 @@
-// An open handwritten note of 120k points and another device that keeps changing it: the window's long tasks (50 ms and more)
+// An open handwritten note of 120k points and another device that keeps changing it: the window's pauses (50 ms and more)
 // at the open and per applied change, and the ink after 50 changes against the file, point by point. Real Electron under
 // Xvfb, temp profile, signed in to fanotes-site/server.mjs on a local port; the other device is the sync engine in this
 // process. The history side (a change while the pen is down, undo, redo, removal) is check-ink-history-external.mjs.
@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { createServer } from 'vite'
+import { takePauses, watchPauses } from './lib/window-pauses.mjs'
 import { connect, createProfile, dismissNotices, electronBinary, launch, openFile, root, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
@@ -124,9 +125,8 @@ try {
   await page.evaluate(() => {
     window.__beautifyTest = true
     window.__inkExternalTrace = []
-    window.__tasks = []
-    new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' })
   })
+  await watchPauses(page)
   if (PROFILE) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 1000 }) }
   const topFunctions = (data, limit = 8) => {
     const nodes = new Map(data.nodes.map((node) => [node.id, node]))
@@ -136,12 +136,12 @@ try {
   }
   /** Runs `work`; the long tasks of the window while it runs and `settle` ms after. */
   const measure = async (name, work, settle = 1500) => {
-    await page.evaluate(() => { window.__tasks.splice(0) })
+    await takePauses(page)
     if (PROFILE) await cdp.send('Profiler.start')
     const started = Date.now()
     await work()
     await sleep(settle)
-    const tasks = await page.evaluate(() => window.__tasks.splice(0))
+    const tasks = await takePauses(page)
     if (PROFILE) {
       const captured = (await cdp.send('Profiler.stop')).profile
       fs.mkdirSync(PROFILE, { recursive: true })

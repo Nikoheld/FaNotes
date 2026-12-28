@@ -2,7 +2,7 @@
 // reports describe. Real Electron under Xvfb, temp profile, signed in to the real fanotes-site/server.mjs on a local port
 // (never production); a second device (the sync engine in this process) keeps changing notes.
 // Vault (all `.fanote` archives): ~250 notes (Markdown, some with pictures), 8 handwritten notes of 20k-120k points,
-// 20 PDFs of 5-60 MB with ink on their side pages and a preview.pdf. Phases, each with the window's long tasks (50 ms and
+// 20 PDFs of 5-60 MB with ink on their side pages and a preview.pdf. Phases, each with the window's pauses (50 ms and
 // more) and the main process's slowest loop turn:
 //   download      the whole vault arrives (pull, hash, unzip, tree reload)
 //   index         nothing is touched: search index and previews settle
@@ -32,6 +32,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { famdV1, markdownNote, pdf, png, prng } from './bench-desktop/lib/fixture-formats.mjs'
 import { connect, createProfile, dismissNotices, electronBinary, launch, openFile, root, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
+import { takePauses, watchPauses } from './lib/window-pauses.mjs'
 import { descendants, memory as processMemory } from './bench-desktop/lib/procs.mjs'
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
@@ -217,11 +218,11 @@ try {
   const mainEval = (expression) => new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } })) }).then((answer) => answer.result?.result?.value)
   await mainEval(`globalThis.__loop = process.mainModule.require('perf_hooks').monitorEventLoopDelay({ resolution: 5 }); __loop.enable(); 1`)
   await page.evaluate(() => {
-    window.__tasks = []
     window.__keys = []
-    new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' })
     new PerformanceObserver((list) => { for (const entry of list.getEntries()) if (entry.name === 'keydown') window.__keys.push(Math.round(entry.duration)) }).observe({ type: 'event', durationThreshold: 16 })
   })
+
+  await watchPauses(page)
 
   const topFunctions = (profileData, limit = 12) => {
     const nodes = new Map(profileData.nodes.map((node) => [node.id, node]))
@@ -230,14 +231,16 @@ try {
     return [...self.entries()].filter(([key]) => !/^\(idle\)|^\(program\)/u.test(key)).sort((a, b) => b[1] - a[1]).slice(0, limit).map(([key, ms]) => `${Math.round(ms)} ms ${key}`)
   }
   const phase = async (name, work, { settle = 4000 } = {}) => {
-    await page.evaluate(() => { window.__tasks.splice(0); window.__keys.splice(0) })
+    await page.evaluate(() => { window.__keys.splice(0) })
+    await takePauses(page)
     await mainEval(`__loop.reset(); 1`)
     if (PROFILE) await cdp.send('Profiler.start')
     const started = Date.now()
     await work()
     const seconds = (Date.now() - started) / 1000
     await sleep(settle)
-    const { tasks, keys } = await page.evaluate(() => ({ tasks: window.__tasks.splice(0), keys: window.__keys.splice(0) }))
+    const tasks = await takePauses(page)
+    const keys = await page.evaluate(() => window.__keys.splice(0))
     const loop = await mainEval(`({ max: Math.round(__loop.max / 1e6), p99: Math.round(__loop.percentile(99) / 1e6) })`)
     if (PROFILE) {
       const captured = (await cdp.send('Profiler.stop')).profile
