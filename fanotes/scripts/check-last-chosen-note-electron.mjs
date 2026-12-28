@@ -258,6 +258,7 @@ try {
       await page.locator('.tabs-close-all').first().click()
       await until(async () => await page.locator('.note-tab').count() === 0, 'every tab is closed')
       fs.writeFileSync(process.env.FANOTES_TEST_READ_DELAY, 'hold')
+      await shown()
       await page.keyboard.press('Control+Shift+T')
       await sleep(300)
       ok('tabs brought back while another note is chosen: none was there yet at that click', await page.locator('.note-tab').count() === 0)
@@ -268,7 +269,43 @@ try {
       await until(async () => (await page.locator('.note-tab').allInnerTexts()).filter((name) => /Mathe|Physik|Musik/u.test(name)).length === 3, 'the tabs are back', 15_000).catch(() => undefined)
       await sleep(1000)
       const tabs = (await page.locator('.note-tab').allInnerTexts()).map((name) => name.trim())
-      ok('tabs brought back while another note is chosen: that note stays, and every tab is there', (await active()).includes('Bio') && ['Mathe', 'Physik', 'Musik'].every((name) => tabs.some((tab) => tab.includes(name))), `${await active()}; ${tabs.join(', ')}`)
+      const names = await page.evaluate(() => window.__shown)
+      ok('tabs brought back while another note is chosen: that note stays, and every tab is there', names.slice(names.findIndex((name) => name.includes('Bio'))).length === 1 && (await active()).includes('Bio') && ['Mathe', 'Physik', 'Musik'].every((name) => tabs.some((tab) => tab.includes(name))), `${names.join(' > ')}; ${tabs.join(', ')}`)
+    }
+    if (only('made')) {
+      // A new note is asked for and takes a moment; another note is chosen meanwhile. It is made all the same, in a tab behind.
+      await open(home)
+      await page.locator('button[aria-label="Tastatur"]').first().click()
+      await page.waitForFunction((wanted) => !document.querySelector(wanted), ACTIVE)
+      const before = (await page.locator('.note-tab').allInnerTexts()).length
+      const [held, hold] = [`${profile.dialogs}.held-call`, `${profile.dialogs}.hold-call`]
+      fs.writeFileSync(hold, 'create-note')
+      await page.keyboard.press('Control+n')
+      await until(() => fs.existsSync(held), 'the new note is asked for')
+      await page.keyboard.type('Weg', { delay: 20 })
+      await openFile(page, 'Bio')
+      await isActive('Bio.famd')
+      await shown()
+      fs.rmSync(held)
+      const tabs = () => page.locator('.note-tab').allInnerTexts()
+      await until(async () => (await tabs()).length > before, 'the new note has its tab').catch(() => undefined)
+      await sleep(1000)
+      const names = await page.evaluate(() => window.__shown)
+      const made = (await tabs()).map((name) => name.trim()).at(-1)
+      ok('a new note that takes a moment, another one clicked meanwhile: that one stays, the new one has a tab', names.length === 1 && names[0].includes('Bio') && (await tabs()).length > before, `${names.join(' > ')}; ${(await tabs()).join(', ')}`)
+      ok('and what was typed for the new note is not in the clicked one', !fs.readFileSync(inVault('Bio.famd'), 'utf8').includes('Weg') && !(await page.locator('.cm-content').first().innerText()).includes('Weg'))
+      await page.locator('.note-tab').filter({ hasText: made }).first().click()
+      await isActive(`${made}.md`)
+      ok('and the new note opens with a click on its tab', await page.locator('.cm-content').first().waitFor().then(() => true, () => false), made)
+      // Two new notes, the second asked for while the first is being made: the second is the one on the screen, with the typing.
+      fs.writeFileSync(hold, 'create-note')
+      await page.keyboard.press('Control+n')
+      await until(() => fs.existsSync(held), 'the first of two is asked for')
+      await page.keyboard.press('Control+n')
+      await page.keyboard.type('Zweite', { delay: 20 })
+      fs.rmSync(held)
+      const typed = await until(() => fs.readdirSync(profile.vault).some((name) => /\.(?:md|famd)$/u.test(name) && fs.readFileSync(inVault(name), 'utf8').includes('Zweite')), 'the typing', 8000).then(() => true, () => false)
+      ok('two new notes asked for at once: what is typed is in one of them', typed && (await page.locator('.cm-content').first().innerText()).includes('Zweite'), await active())
     }
     for (const how of ['closed', 'killed'].filter(only)) {
       const { had, otherHad } = await ready(home, other)

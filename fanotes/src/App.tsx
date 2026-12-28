@@ -3582,6 +3582,19 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [openNoteNow])
 
+  /**
+   * A note that was just made or imported opens, but never over one chosen since: it only gets its tab. Asking for it is a choice
+   * itself, counted when the work on it begins (`since`). True when it is on the screen.
+   */
+  const madeLastRef = useRef(0)
+  const openMade = useCallback(async (path: string, since: number) => {
+    if (choicesRef.current.count === since) return openNoteRef.current(path)
+    const session = vaultSessionGenerationRef.current
+    const tab = isOpenableNotePath(path) ? await readNoteTab(path).catch(() => null) : null
+    if (tab && session === vaultSessionGenerationRef.current) setTabs((current) => addTab(current, tab))
+    return false
+  }, [readNoteTab])
+
   const closeHtmlTab = useCallback((path: string) => {
     setHtmlTabs((current) => current.filter((tab) => tab.path !== path))
     // The note area comes back; another web page tab stays one click away.
@@ -3590,6 +3603,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** "Als Notiz übernehmen": the page as a Markdown note next to it (a free name, never over another file), then opened. */
   const convertHtmlToNote = useCallback(async (path: string, html: string, remote: Map<string, HtmlRemoteResult> | null) => {
+    const since = ++choicesRef.current.count
     const api = window.fanotes.htmlFile
     if (!api) return
     const session = vaultSessionGenerationRef.current
@@ -3605,7 +3619,7 @@ export default function App({ startupBootstrap }: AppProps) {
       await refreshTree().catch(() => undefined)
       if (session !== vaultSessionGenerationRef.current) return
       toast(uiFormat('Als Notiz „{p1}“ übernommen. Die Webseite bleibt unverändert.', 'Saved as note “{p1}”. The web page stays unchanged.', { p1: fileName(created.relativePath) }), 'success')
-      await openNote(created.relativePath)
+      await openMade(created.relativePath, since)
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error && error.message ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Die Seite konnte nicht als Notiz übernommen werden.', 'error')
     }
@@ -3613,6 +3627,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** "Original geändert": converts again into a new PDF note. The earlier one keeps its ink and is never overwritten. */
   const reconvertOffice = useCallback(async (sourcePath: string) => {
+    const since = ++choicesRef.current.count
     const convert = window.fanotes.importOfficeDocument
     if (!convert || officeBusyRef.current) return
     const session = vaultSessionGenerationRef.current
@@ -3625,7 +3640,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!result || session !== vaultSessionGenerationRef.current) return
       vaultStructureRevisionRef.current += 1
       try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach der Umwandlung nicht aktualisiert werden:', error) }
-      await openNote(result.pdfPath)
+      await openMade(result.pdfPath, since)
       toast('Neue PDF-Notiz aus dem geänderten Original erstellt. Die frühere Notiz bleibt mit deiner Handschrift erhalten.', 'success')
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error && error.message ? error.message : 'Das Dokument konnte nicht umgewandelt werden.', 'error')
@@ -3661,6 +3676,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Files dragged from the file manager onto the tree (or a folder in it). */
   const importDroppedFilesRef = useRef<(files: File[], destFolder: string) => Promise<void>>(async () => undefined)
   const importDroppedFiles = useCallback(async (droppedFiles: File[], destFolder: string) => {
+    const since = ++choicesRef.current.count
     const importFile = window.fanotes.importDroppedFile
     let files = droppedFiles
     if (!importFile || !files.length) return
@@ -3717,7 +3733,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (singlePictureNote) toast(uiFormat('Notiz „{p1}“ mit dem Bild angelegt.', 'Created note “{p1}” with the picture.', { p1: fileName(imageNotes[0]) }), 'success')
     else {
-      if (imported.length === 1 && imported[0].kind !== 'office' && !imageNotes.length) await openNote(imported[0].relativePath)
+      if (imported.length === 1 && imported[0].kind !== 'office' && !imageNotes.length) await openMade(imported[0].relativePath, since)
       else if (imported.length) revealInTree(imported[0].relativePath)
     }
     if (imported.length && !singlePictureNote) toast(imported.length === 1 ? uiFormat('„{p1}“ importiert.', 'Imported “{p1}”.', { p1: fileName(imported[0].relativePath) }) : uiFormat('{p1} Dateien importiert.', '{p1} files imported.', { p1: imported.length }), 'success')
@@ -5176,20 +5192,19 @@ export default function App({ startupBootstrap }: AppProps) {
    */
   const openInTurn = useCallback(async (paths: readonly string[]) => {
     const session = vaultSessionGenerationRef.current
-    let count: number | null = null
-    const free = () => count === null || choicesRef.current.count === count
+    let since = choicesRef.current.count
+    const free = () => choicesRef.current.count === since
     for (const path of paths) {
       if (free()) {
         const opening = openNoteRef.current(path)
-        count = choicesRef.current.count
+        since = choicesRef.current.count
         if (await opening.catch(() => false) || free()) continue
       }
       if (session !== vaultSessionGenerationRef.current) return false
-      const tab = isOpenableNotePath(path) ? await readNoteTab(path).catch(() => null) : null
-      if (tab && session === vaultSessionGenerationRef.current) setTabs((current) => addTab(current, tab))
+      await openMade(path, since)
     }
     return free()
-  }, [readNoteTab])
+  }, [openMade])
 
   /** Ctrl+Shift+T: the most recently closed tab that still exists. */
   const reopenClosedTab = useCallback(async () => {
@@ -5342,6 +5357,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
 
   const makeNote = useCallback(async (parent?: string, startRename = false) => {
+    const since = madeLastRef.current = ++choicesRef.current.count
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
     const home = parent === undefined ? defaultFolderIn(tree) : null
@@ -5384,6 +5400,13 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (session !== vaultSessionGenerationRef.current) return
     try {
+      if (choicesRef.current.count !== since) {
+        // Another note was chosen meanwhile: what was typed for this one goes into neither. Made after this one: it is that one's.
+        if (madeLastRef.current === since) noNewNote()
+        await openMade(result.relativePath, since)
+        toast('Neue Notiz erstellt.', 'success')
+        return true
+      }
       freshNoteRef.current = { path: result.relativePath, stem: stripExtension(fileName(result.relativePath)) }
       // An active tag filter hides the new note, and with it the field for its name.
       if (startRename) clearTagFilter()
@@ -5585,6 +5608,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * each worksheet is copied so answers on the original stay put.
    */
   const duplicateNote = useCallback(async (path: string) => {
+    const since = ++choicesRef.current.count
     if (refuseOutsideNote(path, 'Duplizieren gibt es für Notizen im Vault. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     if (!path || isPdfNotePath(path)) {
       toast('Eine PDF-Notiz bleibt die Datei selbst.', 'info')
@@ -5699,8 +5723,8 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (session !== vaultSessionGenerationRef.current) return
       createdPath = null
-      const opened = await openNote(created.relativePath)
-      if (!opened) {
+      const opened = await openMade(created.relativePath, since)
+      if (!opened && choicesRef.current.count === since + 1) {
         toast('Die Notiz wurde dupliziert, konnte aber nicht geöffnet werden.', 'info')
         return
       }
@@ -6714,6 +6738,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [openNote])
 
   const importPdfNote = useCallback(async (parent?: string) => {
+    const since = ++choicesRef.current.count
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
     const requestedParent = normalizePath(parent ?? settings.defaultFolder ?? '')
@@ -6731,7 +6756,7 @@ export default function App({ startupBootstrap }: AppProps) {
         console.warn('FaNotes-Dateibaum konnte nach dem PDF-Import nicht aktualisiert werden:', error)
       }
       if (session !== vaultSessionGenerationRef.current) return
-      await openNote(result.relativePath)
+      await openMade(result.relativePath, since)
       toast(`PDF „${stripExtension(fileName(result.relativePath))}“ ist jetzt eine Notiz.`, 'success')
       if (parent === undefined && requestedParent && !targetParent) tellMissingFolder(requestedParent)
     } catch (error) {
@@ -6921,6 +6946,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * guessed or new folder is stored there so every device and Kanti+ keep using it.
    */
   const openSchoolNoteNow = useCallback(async (input: { kind: 'lesson' | 'exam', subject: string, when: string, courseId?: string, room?: string }) => {
+    const since = ++choicesRef.current.count
     const session = vaultSessionGenerationRef.current
     const courseId = input.courseId ?? ''
     try {
@@ -6958,7 +6984,7 @@ export default function App({ startupBootstrap }: AppProps) {
       vaultStructureRevisionRef.current += 1
       await refreshTree()
       if (session !== vaultSessionGenerationRef.current) return
-      await openNote(result.relativePath)
+      await openMade(result.relativePath, since)
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Die Notiz zur Stunde konnte nicht geöffnet werden.', 'error')
     }
@@ -9814,6 +9840,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [closeMainViews])
 
   const importWorksheet = useCallback(async (target: 'current' | 'new') => {
+    const since = ++choicesRef.current.count
     if (worksheetImportBusy) return
     if (target === 'current' && !activeTab) {
       toast('Öffne zuerst eine Notiz oder wähle „Neue Notiz“.', 'info')
@@ -9838,8 +9865,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const nextContent = attachWorksheet(initialContent, document.id)
         await window.fanotes.writeFile(created.relativePath, nextContent)
         await refreshTree()
-        await openNote(created.relativePath)
-        setWorksheetSession((current) => ({ key: current.key + 1, documents: [document] }))
+        if (await openMade(created.relativePath, since)) setWorksheetSession((current) => ({ key: current.key + 1, documents: [document] }))
         toast(`Arbeitsblatt „${document.title}“ wurde als neue Notiz angelegt.`, 'success')
         return
       }
@@ -10885,12 +10911,13 @@ export default function App({ startupBootstrap }: AppProps) {
       icon: <FilePlus2 size={15} />,
       run: () => {
         const home = activePathRef.current ? { folder: parentPath(activePathRef.current), missing: '' } : defaultFolderIn(treeRef.current)
+        const since = madeLastRef.current = ++choicesRef.current.count
         if (!drawingOpenRef.current) holdTypingForNewNote()
         void window.fanotes.createNote(home.folder || undefined, template.fileName).then(async (created) => {
           tellMissingFolder(home.missing)
           await window.fanotes.writeFile(created.relativePath, template.markdown)
-          await openNoteRef.current(created.relativePath)
-          writeInNewNote(created.relativePath)
+          if (await openMade(created.relativePath, since)) writeInNewNote(created.relativePath)
+          else if (madeLastRef.current === since) noNewNote()
         }).catch((error) => { noNewNote(); toast(error instanceof Error ? error.message : 'Vorlage konnte nicht angelegt werden.', 'error') })
       },
     }
