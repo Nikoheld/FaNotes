@@ -2723,11 +2723,79 @@ private fun FillingMonth(
     }
 }
 
-/** The nearest day outside [shown] with one of [events]: the first one after it, else the last one before it. Two years each way. */
+/** The first day from [from] to [to] with [event], or the last one ([forward] false). [occurrencesOn] has the word; only days that can be meant are asked. */
+internal fun nearestDayOf(event: CalendarEvent, from: LocalDate, to: LocalDate, forward: Boolean): LocalDate? {
+    fun parsed(text: String) = runCatching { LocalDate.parse(text) }.getOrNull()
+    val start = parsed(event.start.take(10)) ?: return null
+    val lo = maxOf(from, start)
+    val hi = event.recurrenceUntil?.let(::parsed)?.let { minOf(to, it) } ?: to
+    if (lo > hi) return null
+    val every = event.recurrenceInterval.coerceAtLeast(1).toLong()
+    val days = java.time.temporal.ChronoUnit.DAYS
+    /** The days [step] apart, from [origin] on, nearest first. */
+    fun regular(origin: LocalDate, step: Long): Sequence<LocalDate> {
+        val first = if (forward) Math.floorDiv(days.between(origin, lo) + step - 1, step) else Math.floorDiv(days.between(origin, hi), step)
+        return generateSequence(origin.plusDays(first * step)) { it.plusDays(if (forward) step else -step) }
+    }
+    /** Every day of the months the series meets, nearest first. */
+    fun monthly(step: Long, dayNumbers: (YearMonth) -> List<Int>): Sequence<LocalDate> {
+        val origin = YearMonth.from(start)
+        val months = java.time.temporal.ChronoUnit.MONTHS
+        val first = if (forward) Math.floorDiv(months.between(origin, YearMonth.from(lo)) + step - 1, step) else Math.floorDiv(months.between(origin, YearMonth.from(hi)), step)
+        return generateSequence(origin.plusMonths(first * step)) { it.plusMonths(if (forward) step else -step) }.flatMap { month ->
+            val dates = dayNumbers(month).map { month.atDay(minOf(it, month.lengthOfMonth())) }.sorted()
+            (if (forward) dates else dates.reversed()).asSequence()
+        }
+    }
+    val candidates = when (event.recurrence) {
+        "daily" -> listOf(regular(start, every))
+        "weekly" -> if (event.recurrenceDays.isEmpty()) listOf(regular(start, 7 * every)) else {
+            val monday = start.minusDays(start.dayOfWeek.value - 1L)
+            event.recurrenceDays.map { regular(monday.plusDays((it + 6) % 7L), 7 * every) }
+        }
+        "monthly" -> listOf(monthly(every) { month ->
+            event.recurrenceNthWeekdays.map { ch.fasrv.fanotes.desk.nthWeekdayDay(month.year, month.monthValue, it) }.ifEmpty { event.recurrenceMonthDays.ifEmpty { listOf(start.dayOfMonth) } }
+        })
+        "yearly" -> listOf(monthly(12 * every) { listOf(start.dayOfMonth) })
+        else -> listOf(sequenceOf(start))
+    }
+    val found = candidates.mapNotNull { row ->
+        // Before the near edge (the first month) is no end yet, past the far one is.
+        row.takeWhile { if (forward) it <= hi else it >= lo }.firstOrNull { it in lo..hi && ch.fasrv.fanotes.desk.occurrencesOn(event, it) }
+    }
+    return if (forward) found.minOrNull() else found.maxOrNull()
+}
+
+/**
+ * The nearest day outside [shown] with one of [events]: the first one after it, else the last one before it. Asked with every
+ * letter of a search, so it goes from event to event and never through the days in between.
+ */
 internal fun nextCalendarMatch(events: List<CalendarEvent>, shown: List<LocalDate>): Pair<LocalDate, CalendarEvent>? {
-    if (events.isEmpty()) return null
-    fun on(date: LocalDate) = events.filter { ch.fasrv.fanotes.desk.occurrencesOn(it, date) }.minByOrNull { it.start.substringAfter('T', "") }?.let { date to it }
-    return (1L..730L).firstNotNullOfOrNull { on(shown.last().plusDays(it)) } ?: (1L..730L).firstNotNullOfOrNull { on(shown.first().minusDays(it)) }
+    fun nearest(from: LocalDate, to: LocalDate, forward: Boolean): Pair<LocalDate, CalendarEvent>? {
+        var best: Pair<LocalDate, CalendarEvent>? = null
+        val low = from.toString()
+        val high = to.toString()
+        var bestDay = ""
+        var bestTime = ""
+        for (event in events) {
+            // Days as text sort like days: what is over, on the other side or farther away than the best one so far needs no calculation.
+            val first = event.start.take(10)
+            val last = if (event.recurrence in listOf("daily", "weekly", "monthly", "yearly")) event.recurrenceUntil?.takeIf { it.length == 10 } ?: high else first
+            if (last < low || first > high || (bestDay.isNotEmpty() && if (forward) first > bestDay else last < bestDay)) continue
+            val time = event.start.substringAfter('T', "")
+            // At the best it is on the same day, and not earlier.
+            if ((if (forward) first else last) == bestDay && time >= bestTime) continue
+            val day = nearestDayOf(event, from, to, forward) ?: continue
+            val old = best
+            if (old == null || (if (forward) day < old.first else day > old.first) || (day == old.first && time < bestTime)) {
+                best = day to event
+                bestDay = day.toString()
+                bestTime = time
+            }
+        }
+        return best
+    }
+    return nearest(shown.last().plusDays(1), LocalDate.of(9999, 12, 31), true) ?: nearest(LocalDate.of(1, 1, 1), shown.first().minusDays(1), false)
 }
 
 @Composable
@@ -2739,9 +2807,8 @@ private fun CalendarRangeEmpty(
     onNextMatch: () -> Unit,
 ) {
     val range = ch.fasrv.fanotes.desk.calendarRange(view, anchor)
-    val occupied = range.count { date -> document.events.any { ch.fasrv.fanotes.desk.occurrencesOn(it, date) } }
     if (query.isNotBlank()) {
-        if (occupied > 0) return
+        if (remember(document.events, range) { document.events.any { nearestDayOf(it, range.first(), range.last(), true) != null } }) return
         val elsewhere = remember(document.events, range) { nextCalendarMatch(document.events, range) != null }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(ui(if (elsewhere) "Keine Treffer in diesem Zeitraum." else "Keine Treffer."), fontSize = 12.sp, color = LocalStatusInk.current.muted)
@@ -2749,6 +2816,7 @@ private fun CalendarRangeEmpty(
         }
         return
     }
+    val occupied = range.count { date -> document.events.any { ch.fasrv.fanotes.desk.occurrencesOn(it, date) } }
     if (ch.fasrv.fanotes.desk.calendarRangeIsEmpty(view, occupied)) {
         Text(
             ui(ch.fasrv.fanotes.desk.CAL_EMPTY),

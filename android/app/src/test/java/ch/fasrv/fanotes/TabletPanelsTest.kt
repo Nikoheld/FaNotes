@@ -1488,6 +1488,43 @@ class TabletPanelsTest {
         assertFalse("the day of a new task is not touched", model.typedTask().due.value == today)
     }
 
+    /** Under the filter [list]: the done task opens in sight, with the form of the other one open that cannot be saved. */
+    private fun aDoneTaskOpensInSight(list: String, fold: Boolean) {
+        val today = java.time.LocalDate.now().toString()
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz", "Vokabeln").let { all -> all.copy(tasks = all.tasks.map { it.copy(dueDate = today, done = it.title == "Vokabeln") }) }))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        settle("the tasks") { shownTasks() == setOf("Aufsatz", "Vokabeln") }
+        model.editTask(model.homework.value.tasks.first { it.title == "Aufsatz" })
+        model.editedTask("id-Aufsatz")!!.due.value = "Unsinn"
+        press("Woche")
+        press(list)
+        if (fold) {
+            press(ch.fasrv.fanotes.desk.HOMEWORK_COLLAPSE)
+            repeat(8) { drag(Offset(900f, 400f), Offset(900f, 650f), MotionEvent.TOOL_TYPE_FINGER) }
+            rest(300)
+        }
+        val screen = activity.window.decorView.height
+        fun chip() = seen().filter { "Vokabeln" in it.says() && it.box.height > 6 && it.box.bottom < screen - 20 }.minByOrNull { it.box.top }
+        for (i in 1..6) {
+            if (chip() != null) break
+            drag(Offset(900f, 600f), Offset(900f, 450f), MotionEvent.TOOL_TYPE_FINGER)
+            rest(300)
+        }
+        chip()!!.box.let { tap(it.center.x, it.center.y) }
+        rest(1500); println("MEASURED $list " + seen().filter { typed(it) != null }.map { "${typed(it)}@${it.box}" })
+        settle("the form of the done task in sight") { seen().any { typed(it) == "Vokabeln" && it.box.top >= 0 && it.box.bottom <= screen && it.box.height > 6 } }
+        assertEquals("the other form keeps what was typed", "Unsinn", model.editedTask("id-Aufsatz")?.due?.value)
+        assertTrue("and is on the page", seen().any { typed(it) == "Unsinn" })
+    }
+
+    @Test
+    fun aDoneTaskTappedInTheWeekOpensInSightUnderAll() = aDoneTaskOpensInSight("Alle", fold = true)
+
+    @Test
+    fun aDoneTaskTappedInTheWeekOpensInSightUnderDone() = aDoneTaskOpensInSight("Erledigt", fold = false)
+
     @Test
     fun theViewOfTheCalendarAndTheListOfTheTasksAreRemembered() {
         put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz")))
