@@ -10,8 +10,9 @@ import java.util.Locale
 /**
  * What a link takes from a loose note: [files] (archive entry -> vault path) are the only ones it reads. [inkLeftOut]: there is
  * handwriting of the name that may be this note's or another one's, so it stays out and the owner is told.
+ * [shared]: other notes have the name too.
  */
-data class ShareFiles(val files: Map<String, String>, val inkLeftOut: Boolean = false, internal val shared: Boolean = false) {
+data class ShareFiles(val files: Map<String, String>, val inkLeftOut: Boolean = false, val shared: Boolean = false) {
     val withInk get() = ENTRY_NOTE_FAMD in files
 }
 
