@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,8 +24,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ch.fasrv.fanotes.desk.CalendarDef
+import ch.fasrv.fanotes.desk.CalendarDocument
 import ch.fasrv.fanotes.desk.CalendarEvent
+import ch.fasrv.fanotes.desk.HomeworkDocument
 import ch.fasrv.fanotes.desk.HomeworkTask
+import ch.fasrv.fanotes.desk.parseCalendarMarkdown
+import ch.fasrv.fanotes.desk.parseHomeworkMarkdown
+import ch.fasrv.fanotes.desk.serializeCalendarMarkdown
+import ch.fasrv.fanotes.desk.serializeHomeworkMarkdown
 import java.time.*
 import java.util.UUID
 
@@ -112,6 +120,24 @@ fun TimeControl(label: String, value: String, allowClear: Boolean = false, onTim
     }
 }
 
+/** Opens the form of a task or event. The root holds it, so it stays over a rotation, a tab change and a notification link. */
+internal class EntryForms(val task: (HomeworkTask) -> Unit, val event: (CalendarEvent) -> Unit)
+
+// A screen shown without the root (as a test does) only fails once a form is asked for.
+internal val LocalEntryForms = staticCompositionLocalOf { EntryForms({ error("No root holds the forms") }, { error("No root holds the forms") }) }
+
+/** An open entry is saved with the screen state as the note text it would be stored as: it survives the app being killed. */
+internal val OpenTaskSaver = Saver<HomeworkTask?, String>(
+    save = { task -> task?.let { serializeHomeworkMarkdown(HomeworkDocument(listOf(it))) } },
+    restore = { parseHomeworkMarkdown(it).tasks.firstOrNull() },
+)
+
+internal val OpenEventSaver = Saver<CalendarEvent?, String>(
+    // With its calendar: an event of an unknown calendar is dropped on reading.
+    save = { event -> event?.let { serializeCalendarMarkdown(CalendarDocument(listOf(CalendarDef(it.calendarId, it.calendarId, "#000000")), listOf(it))) } },
+    restore = { parseCalendarMarkdown(it).events.firstOrNull() },
+)
+
 @Composable
 fun TaskForm(model: CompanionModel, task: HomeworkTask? = null, onDismiss: () -> Unit) {
     val id = rememberSaveable(task?.id) { task?.id ?: UUID.randomUUID().toString() }
@@ -139,18 +165,22 @@ fun TaskForm(model: CompanionModel, task: HomeworkTask? = null, onDismiss: () ->
         notes,
         important,
         appointment,
-        task?.title.orEmpty(),
-        task?.subject.orEmpty(),
-        task?.dueDate.orEmpty(),
-        task?.dueTime.orEmpty(),
-        task?.notes.orEmpty(),
-        task?.priority == "high",
-        task?.kind == "appointment",
+        opened[0],
+        opened[1],
+        opened[2],
+        opened[3],
+        opened[4],
+        opened[5].toBoolean(),
+        opened[6].toBoolean(),
     )
+    var shownAgain by remember { mutableIntStateOf(0) }
     fun requestClose() {
-        if (dirty) discard = true else onDismiss()
+        // A running save keeps the form: if it fails, the text is still there.
+        if (!dirty && !saving) return onDismiss()
+        shownAgain++
+        if (!saving) discard = true
     }
-    KantiSheet(onDismiss = { requestClose() }, full = true) {
+    KantiSheet(onDismiss = { requestClose() }, full = true, shownAgain = shownAgain) {
         SheetTitle(if (task == null) t(R.string.new_task) else t(R.string.task_details)) { requestClose() }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(title, { title = it.take(240) }, label = { Text(t(R.string.what_needs_doing)) }, modifier = Modifier.fillMaxWidth(), minLines = 2, shape = MaterialTheme.shapes.medium, textStyle = MaterialTheme.typography.titleMedium)
@@ -195,15 +225,26 @@ fun EventForm(model: CompanionModel, event: CalendarEvent? = null, onDismiss: ()
     var notes by rememberSaveable(id) { mutableStateOf(event?.notes.orEmpty()) }
     var calendar by rememberSaveable(id) { mutableStateOf(event?.calendarId ?: defaultCalendarId(model.calendar)) }
     val opened = rememberSaveable(id) { arrayListOf(title, start, end, allDay.toString(), startTime, endTime, location, notes, calendar) }
+    // The id a due task's event gets if its task is gone: the same one however often Save is pressed.
+    val ownId = rememberSaveable(id) { UUID.randomUUID().toString() }
     var gone by rememberSaveable(id) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
+    var discard by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val startValue = if (allDay) start else "${start}T$startTime"
     val endValue = if (allDay) end else "${end}T$endTime"
     val valid = title.isNotBlank() && endValue >= startValue
-    KantiSheet(onDismiss = onDismiss, full = true) {
-            SheetTitle(if (event == null) t(R.string.new_event) else t(R.string.edit_event), onDismiss)
+    val dirty = listOf(title, start, end, allDay.toString(), startTime, endTime, location, notes, calendar) != opened
+    var shownAgain by remember { mutableIntStateOf(0) }
+    fun requestClose() {
+        // As in [TaskForm].
+        if (!dirty && !saving) return onDismiss()
+        shownAgain++
+        if (!saving) discard = true
+    }
+    KantiSheet(onDismiss = { requestClose() }, full = true, shownAgain = shownAgain) {
+            SheetTitle(if (event == null) t(R.string.new_event) else t(R.string.edit_event)) { requestClose() }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(title, { title = it.take(240) }, label = { Text(t(R.string.event_title)) }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, textStyle = MaterialTheme.typography.titleMedium)
                 ChoiceRow(model.calendar.calendars.map { it.id to it.name }, calendar, { calendar = it })
@@ -227,11 +268,12 @@ fun EventForm(model: CompanionModel, event: CalendarEvent? = null, onDismiss: ()
                     base.copy(title = title.trim(), calendarId = calendar, start = if (allDay) start else "${start}T$startTime", end = if (allDay) end else "${end}T$endTime", allDay = allDay, location = location, notes = notes)
                 val edited = draft(title, start, end, allDay, startTime, endTime, location, notes, calendar)
                 val before = if (event == null || gone) null else draft(opened[0], opened[1], opened[2], opened[3].toBoolean(), opened[4], opened[5], opened[6], opened[7], opened[8])
-                model.saveEvent(edited, onDismiss, { formError = it; saving = false }, before, { formError = it; gone = true; saving = false })
+                model.saveEvent(edited, onDismiss, { formError = it; saving = false }, before, { formError = it; gone = true; saving = false }, ownId)
             },
                 Modifier.fillMaxWidth().padding(vertical = 16.dp), enabled = valid && !saving)
     }
     if (confirm && event != null) ConfirmDialog(t(R.string.delete_3, if (event.recurrence != "none") t(R.string.this_series) else t(R.string.this_event)), t(R.string.this_removes_it_from_your_kanti_calendar), t(R.string.delete), { confirm = false }) { model.deleteEvent(event); onDismiss() }
+    if (discard) ConfirmDialog(t(R.string.discard_event_title), t(R.string.discard_task_body), t(R.string.discard), { discard = false }) { discard = false; onDismiss() }
 }
 
 /** A tappable value that looks like a form field: date and time pickers. */

@@ -345,10 +345,11 @@ fun CourseScreen(model: CompanionModel) {
     val outlook = remember(course.marks, course.courseId) { if (course in belowFour(listOf(course))) outlookFor(course) else null }
     var calculator by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
-    var addingOwn by remember { mutableStateOf(false) }
-    var editingOwn by remember { mutableStateOf<OwnGrade?>(null) }
-    var addingCollective by remember { mutableStateOf(false) }
-    var editingCollective by remember { mutableStateOf<CollectiveGrade?>(null) }
+    // Saved with the screen: the dialog and what is typed in it survive a rotation.
+    var addingOwn by rememberSaveable { mutableStateOf(false) }
+    var editingOwnId by rememberSaveable { mutableStateOf<String?>(null) }
+    var addingCollective by rememberSaveable { mutableStateOf(false) }
+    var editingCollectiveId by rememberSaveable { mutableStateOf<String?>(null) }
     var adjusting by remember { mutableStateOf<WeightedMark?>(null) }
     var customize by remember { mutableStateOf(false) }
     var confirmArchive by remember { mutableStateOf(false) }
@@ -415,16 +416,16 @@ fun CourseScreen(model: CompanionModel) {
         }
         item(key = "scenarios") {
             Group {
-                ScenarioRow(Icons.Outlined.Edit, KitTone.Accent, t(R.string.your_marks), t(R.string.grades_own_sub), t(R.string.grades_add_short)) { editingOwn = null; addingOwn = true }
+                ScenarioRow(Icons.Outlined.Edit, KitTone.Accent, t(R.string.your_marks), t(R.string.grades_own_sub), t(R.string.grades_add_short)) { editingOwnId = null; addingOwn = true }
                 ownGrades.forEach { grade ->
                     FineDivider()
-                    OwnMarkRow(grade, decimals, onEdit = { editingOwn = grade; addingOwn = true }, onDelete = { model.deleteOwnGrade(grade.id) })
+                    OwnMarkRow(grade, decimals, onEdit = { editingOwnId = grade.id; addingOwn = true }, onDelete = { model.deleteOwnGrade(grade.id) })
                 }
                 FineDivider()
-                ScenarioRow(Icons.Outlined.Checklist, KitTone.Accent, t(R.string.collective_grades), t(R.string.grades_collective_sub), t(R.string.grades_add_short)) { editingCollective = null; addingCollective = true }
+                ScenarioRow(Icons.Outlined.Checklist, KitTone.Accent, t(R.string.collective_grades), t(R.string.grades_collective_sub), t(R.string.grades_add_short)) { editingCollectiveId = null; addingCollective = true }
                 collectiveGrades.forEach { grade ->
                     FineDivider()
-                    CollectiveMarkRow(grade, decimals, onEdit = { editingCollective = grade; addingCollective = true }, onDelete = { model.deleteCollectiveGrade(grade.id) })
+                    CollectiveMarkRow(grade, decimals, onEdit = { editingCollectiveId = grade.id; addingCollective = true }, onDelete = { model.deleteCollectiveGrade(grade.id) })
                 }
                 FineDivider()
                 ScenarioRow(Icons.Outlined.TrendingUp, KitTone.Warning, t(R.string.what_if), t(R.string.grades_whatif_sub), t(R.string.grades_add_short)) { adding = true }
@@ -485,11 +486,14 @@ fun CourseScreen(model: CompanionModel) {
     // Each dialog keeps the school it was opened for: another one may be chosen while it is open.
     if (addingOwn) {
         val school = remember { model.listView }
-        OwnGradeDialog(course.courseId, editingOwn, { addingOwn = false; editingOwn = null }) { grade -> model.saveOwnGrade(grade, school); addingOwn = false; editingOwn = null }
+        // Kept as it was when the dialog opened, also if another device removes it meanwhile.
+        val existing = remember(editingOwnId) { model.gradeBook.own.firstOrNull { it.id == editingOwnId } }
+        OwnGradeDialog(course.courseId, existing, { addingOwn = false; editingOwnId = null }) { grade -> model.saveOwnGrade(grade, school); addingOwn = false; editingOwnId = null }
     }
     if (addingCollective) {
         val school = remember { model.listView }
-        CollectiveGradeDialog(course.courseId, editingCollective, { addingCollective = false; editingCollective = null }) { grade -> model.saveCollectiveGrade(grade, school); addingCollective = false; editingCollective = null }
+        val existing = remember(editingCollectiveId) { model.gradeBook.collective.firstOrNull { it.id == editingCollectiveId } }
+        CollectiveGradeDialog(course.courseId, existing, { addingCollective = false; editingCollectiveId = null }) { grade -> model.saveCollectiveGrade(grade, school); addingCollective = false; editingCollectiveId = null }
     }
     adjusting?.let { mark ->
         val school = remember { model.listView }

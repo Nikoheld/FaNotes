@@ -16,6 +16,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -176,11 +178,14 @@ fun OwnGradeDialog(courseId: String, existing: OwnGrade?, onDismiss: () -> Unit,
     var mark by rememberSaveable { mutableStateOf(existing?.mark?.let { uiMark(it, 3) }.orEmpty()) }
     var weight by rememberSaveable { mutableStateOf(existing?.weight?.let { uiMark(it, 3) } ?: "1") }
     var date by rememberSaveable { mutableStateOf(existing?.date?.ifBlank { LocalDate.now().toString() } ?: LocalDate.now().toString()) }
+    val opened = rememberSaveable { arrayListOf(title, mark, weight, date) }
+    var discard by remember { mutableStateOf(false) }
+    fun requestClose() { if (listOf(title, mark, weight, date) != opened) discard = true else onDismiss() }
     val number = parseMarkField(mark)
     val factor = parseWeightField(weight)
     val iso = parseGradeDate(date)
     val ready = number != null && factor != null && iso != null
-    AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.add_your_mark) else t(R.string.edit_your_mark)) }, text = {
+    AlertDialog(onDismissRequest = ::requestClose, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.add_your_mark) else t(R.string.edit_your_mark)) }, text = {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(t(R.string.counted_in_this_subject_your_promotion_points_an), style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(title, { title = it }, label = { Text(t(R.string.name)) }, singleLine = true, shape = MaterialTheme.shapes.small)
@@ -192,7 +197,8 @@ fun OwnGradeDialog(courseId: String, existing: OwnGrade?, onDismiss: () -> Unit,
         TextButton(onClick = {
             onSave(OwnGrade(existing?.id ?: UUID.randomUUID().toString(), courseId, title.trim().ifBlank { t(R.string.own_mark) }, number!!, factor!!, iso!!))
         }, enabled = ready) { Text(t(R.string.save)) }
-    }, dismissButton = { TextButton(onClick = onDismiss) { Text(t(R.string.cancel)) } })
+    }, dismissButton = { TextButton(onClick = ::requestClose) { Text(t(R.string.cancel)) } })
+    if (discard) ConfirmDialog(t(R.string.discard_mark_title), t(R.string.discard_task_body), t(R.string.discard), { discard = false }) { discard = false; onDismiss() }
 }
 
 private data class PartDraft(val id: String, val title: String, val mark: String, val weight: String)
@@ -202,7 +208,10 @@ fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismis
     var title by rememberSaveable { mutableStateOf(existing?.title.orEmpty()) }
     var weight by rememberSaveable { mutableStateOf(existing?.weight?.let { uiMark(it, 3) } ?: "1") }
     var date by rememberSaveable { mutableStateOf(existing?.date?.ifBlank { LocalDate.now().toString() } ?: LocalDate.now().toString()) }
-    val drafts = remember {
+    val drafts = rememberSaveable(saver = listSaver<SnapshotStateList<PartDraft>, String>(
+        save = { list -> list.flatMap { listOf(it.id, it.title, it.mark, it.weight) } },
+        restore = { saved -> saved.chunked(4).map { PartDraft(it[0], it[1], it[2], it[3]) }.toMutableStateList() },
+    )) {
         mutableStateListOf<PartDraft>().apply {
             val seed = existing?.parts?.takeIf { it.isNotEmpty() }
             if (seed == null) {
@@ -213,6 +222,10 @@ fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismis
             }
         }
     }
+    fun typed() = arrayListOf(title, weight, date).apply { drafts.forEach { add(it.title); add(it.mark); add(it.weight) } }
+    val opened = rememberSaveable { typed() }
+    var discard by remember { mutableStateOf(false) }
+    fun requestClose() { if (typed() != opened) discard = true else onDismiss() }
     val parts = drafts.mapNotNull { draft ->
         val mark = parseMarkField(draft.mark)
         val factor = parseWeightField(draft.weight)
@@ -221,7 +234,7 @@ fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismis
     val factor = parseWeightField(weight)
     val iso = parseGradeDate(date)
     val ready = title.isNotBlank() && parts.size >= 2 && parts.size == drafts.size && factor != null && iso != null
-    AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.collective_grade) else t(R.string.edit_collective_grade)) }, text = {
+    AlertDialog(onDismissRequest = ::requestClose, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.collective_grade) else t(R.string.edit_collective_grade)) }, text = {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(t(R.string.partial_tests_combine_into_one_sammelnote_only_t), style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(title, { title = it }, label = { Text(t(R.string.name)) }, singleLine = true, shape = MaterialTheme.shapes.small)
@@ -244,7 +257,8 @@ fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismis
         TextButton(onClick = {
             onSave(CollectiveGrade(existing?.id ?: UUID.randomUUID().toString(), courseId, title.trim(), iso!!, factor!!, parts))
         }, enabled = ready) { Text(t(R.string.save)) }
-    }, dismissButton = { TextButton(onClick = onDismiss) { Text(t(R.string.cancel)) } })
+    }, dismissButton = { TextButton(onClick = ::requestClose) { Text(t(R.string.cancel)) } })
+    if (discard) ConfirmDialog(t(R.string.discard_mark_title), t(R.string.discard_task_body), t(R.string.discard), { discard = false }) { discard = false; onDismiss() }
 }
 
 @Composable

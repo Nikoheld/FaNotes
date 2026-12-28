@@ -166,6 +166,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         })
     }
     fun selectNav(id: String) {
+        if (askBeforeDroppingRoute { selectNav(id) }) return
         val safe = if (!notesAccount && startTabId(id) == "notes") "today" else id
         val placement = navPlacement(safe)
         history = emptyList()
@@ -190,6 +191,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
      * unchanged (notes folder up) or does nothing. Mirrors [back] and must stay in step with it.
      */
     fun backPreview(): CompanionRoute? {
+        // Back only asks there, so no page is drawn underneath.
+        if (route.page == Page.CommuteEdit && routeTyped()) return null
         if (history.isNotEmpty()) return history.last()
         if (route.page == Page.Course) return route.copy(page = Page.Grades)
         if (route.destination == Destination.Notes && noteFolder.isNotBlank()) return null
@@ -202,6 +205,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
     fun back() {
         graph.trail.action("back")
+        if (route.page == Page.CommuteEdit && askBeforeDroppingRoute(::back)) return
         navMove = NavMove.Back
         if (history.isNotEmpty()) {
             route = history.last()
@@ -483,6 +487,11 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var commuteTrip by mutableStateOf(CommuteTripRef("", "", ""))
     var commuteDraft by mutableStateOf<Route?>(null)
     var commuteDraftNew by mutableStateOf(true)
+    /** The route as the editor opened it: what differs from this was typed. */
+    private var commuteDraftOpened: ch.fasrv.fanotes.commute.Route? = null
+    /** Not null while it is asked whether the typed route may be dropped: what Discard then does. */
+    var commuteLeave by mutableStateOf<(() -> Unit)?>(null)
+        private set
     var commuteSaving by mutableStateOf(false)
     /** Set by "Neu wählen" on a missing pinned connection: the editor opens its connection picker right away. */
     var commuteOpenPicker by mutableStateOf(false)
@@ -534,7 +543,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             var of = graph.engine.state.value.account?.accountId
             graph.engine.state.collect { state ->
                 val now = state.account?.accountId
-                if (of != null && now != of) { commuteDraft = null; commuteDetailId = "" }
+                if (of != null && now != of) { commuteDraft = null; commuteLeave = null; commuteDetailId = "" }
                 of = now
             }
         }
@@ -999,6 +1008,31 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         route = route.copy(page = Page.CommuteDetail)
     }
 
+    private fun routeTyped() = commuteDraft != null && commuteDraft != commuteDraftOpened
+
+    /** Going elsewhere would throw a typed route away: asks first, and [leave] runs on Discard. */
+    private fun askBeforeDroppingRoute(leave: () -> Unit): Boolean {
+        if (!routeTyped() || (route.page != Page.CommuteEdit && history.none { it.page == Page.CommuteEdit })) return false
+        commuteLeave = leave
+        return true
+    }
+
+    fun keepRoute() { commuteLeave = null }
+
+    fun discardRoute() {
+        val leave = commuteLeave ?: return
+        commuteLeave = null
+        commuteDraftOpened = commuteDraft
+        leave()
+    }
+
+    /** Back or the X of the route editor in the first-run screens. */
+    fun closeOnboardingRoute() {
+        if (routeTyped()) { commuteLeave = ::closeOnboardingRoute; return }
+        onboardingCommute = false
+        commuteDraft = null
+    }
+
     /** The school and account the open route draft was made for. */
     private var commuteDraftOwner = graph.commuteOwner()
 
@@ -1010,6 +1044,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         commuteDraftOwner = graph.commuteOwner()
         // A new route shows both ways from now: typing the two stops is all it needs.
         commuteDraft = existing ?: newCommuteRoute()
+        commuteDraftOpened = commuteDraft
+        commuteLeave = null
         if (!onboardingCommute) navigate(Page.CommuteEdit)
     }
 
@@ -1021,6 +1057,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             val onboarding = onboardingCommute
             onboardingCommute = false
             commuteDraft = null
+            commuteLeave = null
             commuteDetailId = draft.id
             if (!onboarding) back()
         })
@@ -1708,11 +1745,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
     fun deleteTask(task: HomeworkTask) = perform(t(R.string.task_deleted)) { graph.deleteHomeworkTask(task.id) }
-    fun saveEvent(event: ch.fasrv.fanotes.desk.CalendarEvent, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }, opened: ch.fasrv.fanotes.desk.CalendarEvent? = null, onGone: (String) -> Unit = onError) {
+    fun saveEvent(event: ch.fasrv.fanotes.desk.CalendarEvent, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }, opened: ch.fasrv.fanotes.desk.CalendarEvent? = null, onGone: (String) -> Unit = onError,
+                  ownId: String = java.util.UUID.randomUUID().toString()) {
         viewModelScope.launch {
             try {
                 writes.lock()
-                try { withContext(Dispatchers.IO) { graph.saveCalendarEvent(event, opened) } } finally { writes.unlock() }
+                try { withContext(Dispatchers.IO) { graph.saveCalendarEvent(event, opened, ownId) } } finally { writes.unlock() }
                 reload(); onSaved(); message = t(R.string.event_saved)
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -1936,6 +1974,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
     private fun applyNotificationRoute(link: ch.fasrv.fanotes.schulnetz.NotifyLink) {
+        if (askBeforeDroppingRoute { applyNotificationRoute(link) }) return
         val probeRef = link.ids.firstOrNull { it.startsWith("probe") }.orEmpty()
         if (probeRef.isNotEmpty()) DiagnosticTrace.record("push", "tap", 0, "ok", probeRef)
         val route = ch.fasrv.fanotes.schulnetz.routeNotify(link, snapshot)

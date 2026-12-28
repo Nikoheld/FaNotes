@@ -181,6 +181,9 @@
     <string name="discard_task_title">Abandonner cette tâche ?</string>
     <string name="discard_task_body">Le texte saisi sera perdu.</string>
     <string name="discard">Abandonner</string>
+    <string name="discard_event_title">Abandonner cet événement ?</string>
+    <string name="discard_mark_title">Abandonner cette note ?</string>
+    <string name="discard_route_title">Abandonner les changements du trajet ?</string>
     <string name="diagnostic_remote_standard">Distribution standard</string>
     <string name="diagnostic_reset_done">Le mode diagnostic est désactivé. L\'état de test local et les lignes de test sur le serveur ont été supprimés.</string>
     <string name="diagnostic_reset_local">Le mode diagnostic est désactivé. L\'état de test local a été supprimé.</string>

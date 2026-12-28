@@ -491,8 +491,10 @@ internal fun dismissWhenHidden(state: SheetState, onDismiss: () -> Unit): () -> 
 
 /** Bottom sheet frame shared by every sheet: raised surface, generous radius, keyboard-safe. */
 @Composable
-fun KantiSheet(onDismiss: () -> Unit, full: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+fun KantiSheet(onDismiss: () -> Unit, full: Boolean = false, shownAgain: Int = 0, content: @Composable ColumnScope.() -> Unit) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = full)
+    // Back, a swipe down and a tap outside hide the sheet before [onDismiss]: a caller that keeps it raises [shownAgain].
+    LaunchedEffect(shownAgain) { if (shownAgain > 0) state.show() }
     ModalBottomSheet(
         onDismissRequest = dismissWhenHidden(state, onDismiss),
         sheetState = state,

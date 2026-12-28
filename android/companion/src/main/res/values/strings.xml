@@ -181,6 +181,9 @@
     <string name="discard_task_title">Discard this task?</string>
     <string name="discard_task_body">The text you entered will be lost.</string>
     <string name="discard">Discard</string>
+    <string name="discard_event_title">Discard this event?</string>
+    <string name="discard_mark_title">Discard this mark?</string>
+    <string name="discard_route_title">Discard your route changes?</string>
     <string name="diagnostic_remote_standard">Standard delivery</string>
     <string name="diagnostic_reset_done">Diagnostic mode is off. Local test state and the server test rows were removed.</string>
     <string name="diagnostic_reset_local">Diagnostic mode is off. Local test state was removed.</string>

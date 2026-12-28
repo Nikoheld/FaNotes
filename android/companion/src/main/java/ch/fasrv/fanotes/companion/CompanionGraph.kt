@@ -73,6 +73,8 @@ import ch.fasrv.fanotes.desk.CalendarDef
 import ch.fasrv.fanotes.desk.CalendarDocument
 import ch.fasrv.fanotes.desk.CalendarEvent
 import ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH
+import ch.fasrv.fanotes.desk.isHomeworkEventId
+import ch.fasrv.fanotes.desk.homeworkEventId
 import ch.fasrv.fanotes.desk.HomeworkDocument
 import ch.fasrv.fanotes.desk.HomeworkTask
 import ch.fasrv.fanotes.desk.NoteMarkdownLoad
@@ -1891,19 +1893,32 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next))
         engine.notifyLocalChange()
     }
-    /** Saves the event dialog, with [opened] as in [saveHomeworkTask]. */
-    fun saveCalendarEvent(event: CalendarEvent, opened: CalendarEvent? = null): Unit = editingPlanner(CALENDAR_NOTE_PATH) {
-        val current = calendar()
-        val there = current.events.firstOrNull { it.id == event.id }
-        var next = if (opened == null) event else {
-            if (there == null) throw PlannerEntryGone(t(R.string.event_deleted_elsewhere))
-            there.withChanges(opened, event).also { if (it == there) return@editingPlanner }
+    /**
+     * Saves the event dialog, with [opened] as in [saveHomeworkTask]. An `hw:` event is a due task shown in the calendar
+     * (MANAGED_NOTES_MERGE.md). While the task is there, a change to it is a change of the task. Once the task is gone,
+     * the event stays as an ordinary one under [ownId]: under its old id the next save of the task list would remove it.
+     */
+    fun saveCalendarEvent(event: CalendarEvent, opened: CalendarEvent? = null, ownId: String = java.util.UUID.randomUUID().toString()) {
+        val ofTask = isHomeworkEventId(event.id)
+        // Read outside the calendar's lock: saveHomeworkTask takes the task list's own.
+        val task = if (ofTask) homework().tasks.firstOrNull { homeworkEventId(it.id) == event.id } else null
+        if (task != null) return saveHomeworkTask(task.changedIn(event), opened?.let { task.changedIn(it) })
+        editingPlanner(CALENDAR_NOTE_PATH) {
+            val current = calendar()
+            // Saved once already under its own id: that entry, not a second one.
+            val there = current.events.firstOrNull { it.id == event.id } ?: current.events.firstOrNull { ofTask && it.id == ownId }
+            var next = if (opened == null) event else {
+                if (there == null) throw PlannerEntryGone(t(R.string.event_deleted_elsewhere))
+                there.withChanges(opened, event).also { if (it == there && !ofTask) return@editingPlanner }
+            }
+            // The check mark of a done task goes with the task.
+            if (ofTask) next = next.copy(id = ownId, title = next.title.removePrefix("✓ "))
+            // An event of a calendar that is gone would be dropped on the next read.
+            if (current.calendars.none { it.id == next.calendarId }) next = next.copy(calendarId = current.calendars.first().id)
+            val events = if (there != null) current.events.map { if (it.id == there.id) next else it } else current.events + next
+            writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = events)))
+            engine.notifyLocalChange()
         }
-        // An event of a calendar that is gone would be dropped on the next read.
-        if (current.calendars.none { it.id == next.calendarId }) next = next.copy(calendarId = current.calendars.first().id)
-        val events = if (there != null) current.events.map { if (it.id == event.id) next else it } else current.events + next
-        writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = events)))
-        engine.notifyLocalChange()
     }
     fun deleteCalendarEvent(id: String): Unit = editingPlanner(CALENDAR_NOTE_PATH) {
         val current = calendar()

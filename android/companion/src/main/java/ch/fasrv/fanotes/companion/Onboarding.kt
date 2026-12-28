@@ -179,13 +179,13 @@ fun OnboardingScreen(model: CompanionModel, modifier: Modifier = Modifier) {
     }
     if (model.onboardingCommute) {
         androidx.compose.ui.window.Dialog(
-            onDismissRequest = { model.onboardingCommute = false; model.commuteDraft = null },
+            onDismissRequest = model::closeOnboardingRoute,
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding().widthIn(max = 560.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        ActionIcon(Icons.Outlined.Close, t(R.string.close)) { model.onboardingCommute = false; model.commuteDraft = null }
+                        ActionIcon(Icons.Outlined.Close, t(R.string.close)) { model.closeOnboardingRoute() }
                     }
                     CommuteScreen(model, Page.CommuteEdit)
                 }

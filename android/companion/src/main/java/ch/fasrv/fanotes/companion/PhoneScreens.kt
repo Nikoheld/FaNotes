@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.schulnetz.presentedNavBar
 import ch.fasrv.fanotes.sync.SyncStatus
+import ch.fasrv.fanotes.desk.CalendarEvent
+import ch.fasrv.fanotes.desk.HomeworkTask
 import java.time.LocalDate
 import java.time.temporal.IsoFields
 
@@ -74,6 +76,7 @@ fun CompanionRoot(model: CompanionModel) {
     RecoveryProblemDialog(model)
     SchoolListsDialog(model)
     LeaveUnsavedDialog(model)
+    if (model.commuteLeave != null) ConfirmDialog(t(R.string.discard_route_title), t(R.string.discard_task_body), t(R.string.discard), model::keepRoute, model::discardRoute)
     if (model.onboardingActive && !model.onboardingReplay && sync.account == null && !model.accountChecked) {
         // First run only: a brief blank page until any saved account is known.
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
@@ -124,10 +127,18 @@ fun CompanionRoot(model: CompanionModel) {
     var noteName by rememberSaveable { mutableStateOf(false) }
     var taskForm by rememberSaveable { mutableStateOf(false) }
     var eventForm by rememberSaveable { mutableStateOf(false) }
+    var openTask by rememberSaveable(stateSaver = OpenTaskSaver) { mutableStateOf<HomeworkTask?>(null) }
+    var openEvent by rememberSaveable(stateSaver = OpenEventSaver) { mutableStateOf<CalendarEvent?>(null) }
+    val forms = remember { EntryForms({ openTask = it }, { openEvent = it }) }
     fun begin(kind: String) {
         create = null
         when (kind) { "note" -> noteName = true; "task" -> taskForm = true; "event" -> { if (route.destination == Destination.Today) model.day = LocalDate.now(); eventForm = true } }
     }
+    // Above the full-screen branches: a form is never taken away by where the app goes meanwhile.
+    if (taskForm) TaskForm(model, onDismiss = { taskForm = false })
+    if (eventForm) EventForm(model, onDismiss = { eventForm = false })
+    openTask?.let { TaskForm(model, it) { openTask = null } }
+    openEvent?.let { EventForm(model, it) { openEvent = null } }
     if (route.page == Page.Editor && editing) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing, containerColor = MaterialTheme.colorScheme.background) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { PredictiveBackBox(gesture, route, MaterialTheme.colorScheme.background, LocalCompanionSemantics.current.sunken) { NoteEditorScreen(model) } }
@@ -164,7 +175,7 @@ fun CompanionRoot(model: CompanionModel) {
         val dockCreation = hasCreation && !wide && largeText
         val selectedId = selectedNavId(route, model.plannerTasks, barItems)
         fun bottomPadding(page: CompanionRoute) = if (offersCreation(page) && (wide || !largeText) && !imeVisible) 112.dp else 32.dp
-        CompositionLocalProvider(LocalPageBottomPadding provides bottomPadding(route)) {
+        CompositionLocalProvider(LocalPageBottomPadding provides bottomPadding(route), LocalEntryForms provides forms) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
             contentWindowInsets = WindowInsets.safeDrawing,
@@ -293,8 +304,6 @@ fun CompanionRoot(model: CompanionModel) {
         }
     }
     if (noteName) NameDialog(t(R.string.new_note), t(R.string.note_title), t(R.string.create), onDismiss = { noteName = false }) { title -> noteName = false; model.createNote(title) }
-    if (taskForm) TaskForm(model, onDismiss = { taskForm = false })
-    if (eventForm) EventForm(model, onDismiss = { eventForm = false })
     if (model.revealQueue.isNotEmpty()) GradeRevealSheet(model)
     if (model.offerUpload) {
         AlertDialog(
