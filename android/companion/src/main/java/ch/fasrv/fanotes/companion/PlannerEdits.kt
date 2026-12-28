@@ -27,6 +27,14 @@ internal fun HomeworkTask.withChanges(opened: HomeworkTask, edited: HomeworkTask
     )
 }
 
+/** This task with what its event in the calendar says: title, notes, day and time. A task has nothing else of an event. */
+internal fun HomeworkTask.changedIn(event: CalendarEvent): HomeworkTask = copy(
+    title = event.title.removePrefix("✓ "),
+    notes = event.notes.take(4000),
+    dueDate = event.start.take(10),
+    dueTime = if (event.allDay) null else event.start.drop(11).take(5),
+)
+
 /** Start, end and all-day count as one field. */
 internal fun CalendarEvent.withChanges(opened: CalendarEvent, edited: CalendarEvent): CalendarEvent {
     fun <T> pick(field: (CalendarEvent) -> T): T = field(if (field(edited) != field(opened)) edited else this)
