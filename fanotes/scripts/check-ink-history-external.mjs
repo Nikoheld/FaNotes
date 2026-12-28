@@ -83,7 +83,8 @@ const writeNote = async (next, report = true) => {
   fs.writeFileSync(`${target}.part`, await noteWith(next))
   fs.renameSync(`${target}.part`, target)
   // The app's file watcher refreshes what it keeps of the file (the sync layer writes through the app, which does it itself).
-  await sleep(2500)
+  // While a save is held it cannot: then this waits its time and goes on.
+  await until(openCopyIsCurrent, 'the app took the written file', 2500, 50).catch(() => undefined)
   if (report) await reportToApp()
 }
 /**
@@ -165,9 +166,15 @@ try {
       throw error
     })
   }
+  const takePen = async () => {
+    await page.locator('button[aria-label="Stift"]').first().click()
+    await page.locator('.lw-drawing-board.is-input-active').first().waitFor({ timeout: 30_000 })
+  }
   const reopen = async () => {
-    await openFile(page, 'Andere Notiz', 'Handschrift'); await sleep(1500)
-    await openFile(page, 'Heft gross', 'Handschrift'); await sleep(2500)
+    await openFile(page, 'Andere Notiz', 'Handschrift')
+    // The board of the note is gone: what is on a board after this was loaded again.
+    await until(() => page.evaluate(() => !document.querySelector('.lw-drawing-board canvas') || !(window.__beautifyStrokes?.() ?? []).length), 'the other note is open', 30_000, 50)
+    await openFile(page, 'Heft gross', 'Handschrift')
   }
 
   await openFile(page, 'Heft gross', 'Handschrift')
@@ -176,8 +183,7 @@ try {
   await sleep(3000)
   const opening = await board()
   const openingIds = opening.map((stroke) => stroke.id)
-  await page.locator('button[aria-label="Stift"]').first().click()
-  await sleep(800)
+  await takePen()
   const box = await page.locator('.lw-drawing-board canvas').first().boundingBox()
   const startX = box.x + box.width / 2 - 150
   // More than 40 mm wide: a drawing to the handwriting beautifier, which leaves it alone. `__beautifyTest`, needed here to read the
@@ -246,8 +252,11 @@ try {
   // strokes of this check alone; a tidied stroke has two undo steps by design).
   const step = async (key, expected, label) => {
     await page.evaluate(() => document.querySelector('.lw-drawing-board')?.focus({ preventScroll: true }))
+    const now = await boardIds()
     await page.keyboard.press(key)
-    await sleep(1200)
+    // A step that changes the board: until it did, then a moment for anything more. One that must change nothing: the whole time.
+    if (sameSet(now, expected)) await sleep(1200)
+    else { await until(async () => sameSet(await boardIds(), expected), label, 1200, 30).catch(() => undefined); await sleep(300) }
     const ids = await boardIds()
     check(label, sameSet(ids, expected), `${ids.length} strokes, expected ${expected.length}, one press`)
   }
@@ -299,7 +308,7 @@ try {
   const gone = openingIds[30]
   const T2 = makeStroke('tablet')
   const known = await boardIds()
-  if (await page.locator('.lw-drawing-board.is-input-active').count() === 0) { await page.locator('button[aria-label="Stift"]').first().click(); await sleep(800) }
+  if (await page.locator('.lw-drawing-board.is-input-active').count() === 0) await takePen()
   let last = ''
   await writeNoteDuringSave([...(await diskRaw()).filter((stroke) => stroke.id !== gone), T2], async () => {
     await draw()
@@ -338,7 +347,7 @@ try {
   check('and there is no new conflict copy', conflictCopies().length === copiesBefore, `${conflictCopies().length} against ${copiesBefore}`)
 
   // ── 9. a stroke arrives while the drawing itself is being saved: the save read the file before it. With and without the app being told ──
-  if (await page.locator('.lw-drawing-board.is-input-active').count() === 0) { await page.locator('button[aria-label="Stift"]').first().click(); await sleep(800) }
+  if (await page.locator('.lw-drawing-board.is-input-active').count() === 0) await takePen()
   for (const report of [false, true]) {
     const label = `ink save (${report ? 'the app is told' : 'the app is not told'})`
     const T4 = makeStroke('tablet')
