@@ -1181,6 +1181,13 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      its note are back in the vault.
    - **Old files that cannot be deleted** (locked, or their share went away) after the archive was verified stay with their
      note. Every later run tries to delete them again first; they never get an archive of their own while they are unchanged.
+   - **Android** removes in the same order: the note itself first, its `X.famd` last, and its list says `famdLast`. A
+     list without it (older versions took a PDF's `X.famd` first, with the PDF still there): for a note whose archive
+     such a run wrote, any `X.famd` with other bytes is new. The PDF and its side pages then stay beside a new drawing no
+     text claims, and a text stays beside the drawing that repeats it, so that the two become one note. An `X.famd` that
+     a converted note of the other kind of this name holds byte for byte is what is left of that note: it goes, and is
+     not given to the file beside it. Writing a note out again (import of an `X.fanote`, convert back) writes over no
+     side pages and no worksheet picture that lie there.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.
