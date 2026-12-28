@@ -199,6 +199,23 @@ class PdfLayoutRecordTest {
         }
     }
 
+    /**
+     * The PDF is gone and its recovery copy becomes a text note: the record comes along, and the note's ink line carries the id of
+     * its `.famd`, so the note claims it before the record is asked (FANOTE_FORMAT.md 11.3, step 3).
+     */
+    @Test
+    fun aRestoredTextNoteClaimsItsHandwriting() {
+        vault.write("Skript.pdf", "%PDF-1.4 made up".encodeToByteArray())
+        val scan = drawAndSave("Skript.pdf", listOf(a4))
+        vault.delete("Skript.pdf")
+        val work = ch.fasrv.fanotes.famd.RecoveredWork("Skript.pdf", now, "", scan.document, scan.payload, true)
+        val made = ch.fasrv.fanotes.vault.restoreRecoveredWork(store, vault, work, "(wiederhergestellt)", "Notiz").path
+        assertEquals("Skript (wiederhergestellt).md", made)
+        val line = Regex("<!--\\s*fanotes-ink:([0-9A-Za-z-]+)\\s*-->")
+        val id = line.find(File(root, made).readText())!!.groupValues[1]
+        assertEquals("the .famd names the same id", listOf(id), line.findAll(famd(made)).map { it.groupValues[1] }.toList())
+        assertEquals(scan.document.strokes.size, store.readNote(made).document.strokes.size)
+    }
 
     // The app itself, with a loose PDF in the main view.
 
