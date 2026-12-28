@@ -76,7 +76,7 @@ try {
   // 5. Wiring: editor restores and saves, App passes the note path and remaps/prunes; nothing is written into the note.
   const editor = readFileSync(join(root, 'src/components/MarkdownEditor.tsx'), 'utf8')
   assert.match(editor, /recallHeadingFolds\(foldPath\)/)
-  assert.match(editor, /rememberHeadingFolds\(foldPath/)
+  assert.match(editor, /rememberHeadingFolds\(kept\.folds/, 'kept under the name the note has now')
   const app = readFileSync(join(root, 'src/App.tsx'), 'utf8')
   assert.match(app, /foldKey=\{headingFoldKey\(headingFoldScopeRef\.current, activeTab\.path\)\}/)
   assert.match(app, /foldKey=\{headingFoldKey\(headingFoldScopeRef\.current, splitTab\.path\)\}/)
