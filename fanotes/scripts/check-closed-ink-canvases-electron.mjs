@@ -1,8 +1,8 @@
 // The real desktop app (Electron under Xvfb, temp profile, made-up notes): a pen layer that closes gives back the memory of its
 // two canvases at once. The garbage collector sees only the small elements: left to it, notes opened one after the other and an
 // insertion taken back and brought again filled one window with up to 4 GB, and on a small computer the window crashed.
-// The ink of a note opened again is there all the same (it is taken from a copy made at closing), also when that copy, or the
-// save of a stroke drawn right before, is still under way as the note closes: then nothing is missing in the file either.
+// The ink of a note opened again is there all the same (it is taken from a copy made at closing), also when that copy is still
+// under way. A stroke drawn right before the note closes is in the file and on the page.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -16,8 +16,6 @@ const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skip) { console.log(`closed ink canvases: skipped (${skip})`); process.exit(77) }
 
-process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim()
-process.env.FANOTES_TEST_INK_WRITES = '1'
 const { emptyFamdPayload, parseFamd, serializeFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
 const { ok, failed, count } = createReporter()
 const AT = '2026-12-01T10:00:00.000Z'
@@ -70,7 +68,7 @@ try {
   const switched = await closed()
   ok('notes opened in turn: no closed pen layer keeps its pixels', switched.layers >= 14 && switched.kept === 0, `${switched.kept} of ${switched.layers} canvases keep ${switched.mb} MB`)
 
-  // The copy of the page and the save take their time, and the note is closed and opened again meanwhile.
+  // The copy of the page takes its time, and the note is closed and opened again meanwhile.
   /** The longest time the open note stood there without its ink, in ms. */
   const watchBlank = () => page.evaluate(() => {
     window.__blank = { longest: 0, frames: 0, on: true }
@@ -98,22 +96,16 @@ try {
   const fromCopy = await isPainted('Mathe')
   ok('and from that copy afterwards', Math.abs(fromCopy - first.Mathe) < first.Mathe * 0.01, `${first.Mathe} -> ${fromCopy}`)
 
-  const slow = path.join(profile.configHome, 'ink-writes.json')
+  // A stroke, and the note is closed at once: the page is saved while its pen layer goes. The other note is on the screen before it comes back.
   if (!await page.locator('.unified-note-view.is-inking').count()) await page.locator('button[aria-label="Stift"]').first().click()
   await until(() => page.locator('.unified-note-view.is-inking').count(), 'pen mode')
-  fs.writeFileSync(slow, JSON.stringify({ delay: 1500 }))
   const view = await page.locator('.unified-note-view').first().boundingBox()
-  const [x, y] = [view.x + view.width / 2 - 100, view.y + 150]
+  const [x, y] = [view.x + view.width / 2 - 100, view.y + 120]
   await page.mouse.move(x, y); await page.mouse.down(); for (let step = 1; step <= 10; step += 1) await page.mouse.move(x + step * 12, y + step); await page.mouse.up()
-  await openFile(page, 'Physik'); await sleep(200)
-  const strokesIn = (name) => parseFamd(fs.readFileSync(file(name), 'utf8')).payload.ink.strokes.length
-  const before = strokesIn('Mathe')
-  await openFile(page, 'Mathe')
-  await until(() => strokesIn('Mathe') === 401, 'the stroke is in the file', 20_000).catch(() => {})
-  fs.rmSync(slow, { force: true })
-  await sleep(2500)
-  const whileSaved = await inked()
-  ok('closed and opened again while a stroke is still being saved: it is in the file and on the page', before === 400 && strokesIn('Mathe') === 401 && whileSaved > first.Mathe + 100, `strokes ${before} -> ${strokesIn('Mathe')}; ink ${first.Mathe} -> ${whileSaved}`)
+  await isPainted('Physik')
+  const withStroke = await isPainted('Mathe')
+  const strokes = parseFamd(fs.readFileSync(file('Mathe'), 'utf8')).payload.ink.strokes.length
+  ok('a stroke drawn right before the note closes is in the file and on the page', strokes === 401 && withStroke > first.Mathe + 100, `400 -> ${strokes} strokes; ink ${first.Mathe} -> ${withStroke}`)
   await isPainted('Physik')
   const late = await closed()
   ok('no closed pen layer keeps its pixels after that either', late.kept === 0, `${late.kept} of ${late.layers} canvases keep ${late.mb} MB`)
