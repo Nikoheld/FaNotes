@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url'
 import { buildVault } from './lib-latency-vault.mjs'
 import { famdV1, inkDrawing, markdownNote, prng } from './bench-desktop/lib/fixture-formats.mjs'
 import { connectApp } from './lib/connect-app.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -103,6 +104,7 @@ for (let attempt = 0; attempt < 90 && !page; attempt += 1) {
 }
 if (!page) fail('no app window')
 await page.waitForSelector('[role=treeitem]', { timeout: 90_000 }).catch(() => fail('file tree did not appear'))
+await page.evaluate(pauseMeter)
 await page.evaluate(() => {
   window.__stalls = []
   window.__phase = 'startup'
@@ -112,7 +114,7 @@ await page.evaluate(() => {
   const realClear = window.clearInterval.bind(window)
   window.setInterval = (...args) => { window.__intervals.set += 1; return realSet(...args) }
   window.clearInterval = (...args) => { window.__intervals.cleared += 1; return realClear(...args) }
-  new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__stalls.push({ phase: window.__phase, at: Math.round(entry.startTime), ms: Math.round(entry.duration) }) }).observe({ type: 'longtask' })
+  window.__onPause((entry) => { window.__stalls.push({ phase: window.__phase, at: Math.round(entry.startTime), ms: Math.round(entry.duration) }) })
 })
 const cdp = await page.context().newCDPSession(page)
 await cdp.send('HeapProfiler.enable')

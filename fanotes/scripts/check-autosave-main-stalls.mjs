@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { createServer } from 'vite'
 import { connect, createProfile, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -153,7 +154,8 @@ try {
   await sleep(1500)
   await page.locator('.cm-content, [contenteditable=true], textarea').first().click()
   await page.keyboard.press('Control+End')
-  await page.evaluate(() => { window.__tasks = []; new PerformanceObserver((entries) => { for (const entry of entries.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' }) })
+  await page.evaluate(pauseMeter)
+  await page.evaluate(() => { window.__tasks = []; window.__onPause((entry) => { window.__tasks.push(Math.round(entry.duration)) }) })
   await cdp('Profiler.enable')
   await cdp('Profiler.setSamplingInterval', { interval: 500 })
   await cdp('Profiler.start')

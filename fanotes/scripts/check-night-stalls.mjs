@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -70,10 +71,10 @@ fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 
-// Renderer probe: long tasks (>50 ms) and the largest gap between animation frames, with timestamps.
+// Renderer probe: pauses (lib/window-pauses.mjs) and the largest gap between animation frames, with timestamps.
 const probe = () => {
   const stats = { tasks: [], frames: [], last: performance.now() }
-  try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) stats.tasks.push({ at: Math.round(entry.startTime), ms: Math.round(entry.duration) }) }).observe({ type: 'longtask', buffered: true }) } catch { /* unsupported */ }
+  window.__onPause((entry) => { stats.tasks.push({ at: Math.round(entry.startTime), ms: Math.round(entry.duration) }) })
   const tick = (now) => { if (now - stats.last > 100) stats.frames.push({ at: Math.round(stats.last), ms: Math.round(now - stats.last) }); stats.last = now; requestAnimationFrame(tick) }
   requestAnimationFrame(tick)
   window.__stalls = stats
@@ -147,6 +148,7 @@ try {
     if (!page) await sleep(250)
   }
   assert.ok(page, 'no renderer page')
+  await page.addInitScript(pauseMeter)
   await page.addInitScript(probe)
   for (let attempt = 0; attempt < 4; attempt += 1) {
     page.evaluate(() => location.reload()).catch(() => {})
