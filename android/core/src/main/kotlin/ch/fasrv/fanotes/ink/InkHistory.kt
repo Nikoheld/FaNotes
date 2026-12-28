@@ -34,7 +34,17 @@ internal class InkChange(
 }
 
 /** The page (and its grow log) an [InkSession.updateDocument] step brings back; undo and redo trade it with the current one. */
-internal class PageSwap(var document: InkDocument, var frameLog: List<FrameOp>) {
+internal class PageSwap(
+    var document: InkDocument,
+    var frameLog: List<FrameOp>,
+    /**
+     * Only for a step of [InkSession.pageStep]: the keys of [InkDocument.extras] the step changed. Undo and redo trade the ink,
+     * the sheet and these; everything else, and paper the sheet gained since, stays. Null: the whole page as it was.
+     */
+    val keys: Set<String>? = null,
+) {
+    /** How many grows the page now in use had when it took this one's place: the later ones happened to this one, too. */
+    var epoch: Int = 0
     var bytes: Long = 0L
 }
 

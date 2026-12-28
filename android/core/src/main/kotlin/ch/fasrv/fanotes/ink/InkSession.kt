@@ -185,8 +185,109 @@ class InkSession(document: InkDocument) {
         eraseCheckpoint = false
     }
 
-    /** Undo or redo of an [updateDocument] step: the page and its grow log trade places with the ones in the step. */
+    /**
+     * [next] in place of the page as exactly one undo step, also when no ink moved (a title, a header, text boxes alone).
+     * Undo and redo give the ink, the sheet and what this step changed of [InkDocument.extras] back as they were on that side.
+     * What was no part of the step stays as it is then: other extras (the transcript), the paper style, and paper the sheet
+     * gained since, as after an undone stroke. [InkDocument.updatedAt] never goes back.
+     *
+     * Returns the id of the step: [undoStamp] is it right before its undo and right after its redo. Under it the owner keeps
+     * what lies beside the ink (text boxes).
+     *
+     * A stroke under the pen goes on at its place on the paper. An eraser gesture goes on as a step of its own; what it took
+     * before ink moved is a finished step then, which [cancelErase] no longer puts back on the changed page (undo does), so
+     * the owner takes a palm's rubbing back first.
+     */
+    fun pageStep(next: InkDocument): Long {
+        closeStep()
+        val before = document
+        val same = before.strokes === next.strokes
+        val keys = (before.extras.fields.keys + next.extras.fields.keys).filterTo(HashSet()) { key ->
+            !sameJson(before.extras.fields[key], next.extras.fields[key])
+        }
+        val swap = PageSwap(before, frameLog.toList(), keys).also { it.epoch = frameLog.size }
+        // The very same list holds no stroke more.
+        swap.bytes = if (same) 64L else pageSwapBytes(before, next)
+        val step = InkChange(nextUndoId++, IntArray(0), emptyArray(), frameLog.size, IntArray(0), emptyArray(), frameLog.size, swap)
+        for (change in redo) historyBytes -= change.bytes
+        redo.clear()
+        undo.addLast(step)
+        historyBytes += step.bytes
+        trimHistory()
+        document = next.copy(updatedAt = maxOf(before.updatedAt, next.updatedAt))
+        pageTurned(before)
+        return step.id
+    }
+
+    /** Undo or redo of a [pageStep]. */
+    private fun turnPage(swap: PageSwap, keys: Set<String>) {
+        val before = document
+        var other = swap.document
+        val otherLog = ArrayList(swap.frameLog)
+        for (at in swap.epoch until frameLog.size) {
+            val grow = frameLog[at]
+            val width = other.sourceWidth
+            val height = other.sourceHeight
+            other = growInkPage(other, width + grow.nextWidth - grow.prevWidth, height + grow.nextHeight - grow.prevHeight, grow.padX, grow.padY)
+            otherLog += FrameOp(width, other.sourceWidth, grow.padX, height, other.sourceHeight, grow.padY)
+        }
+        swap.document = before
+        swap.frameLog = frameLog.toList()
+        frameLog.clear()
+        frameLog.addAll(otherLog)
+        swap.epoch = frameLog.size
+        val extras = JsonValue.Obj(LinkedHashMap(before.extras.fields))
+        for (key in keys) other.extras.fields[key].let { if (it == null) extras.fields.remove(key) else extras.fields[key] = it }
+        document = before.copy(
+            sourceWidth = other.sourceWidth, sourceHeight = other.sourceHeight, originX = other.originX, originY = other.originY,
+            strokes = other.strokes, opaqueStrokes = other.opaqueStrokes, extras = extras, updatedAt = maxOf(before.updatedAt, other.updatedAt),
+        )
+        pageTurned(before)
+    }
+
+    /** What a [pageStep], its undo or its redo means for the gestures and the renderer; [before] was the page until now. */
+    private fun pageTurned(before: InkDocument) {
+        val moved = before.strokes !== document.strokes
+        val delta = { after: List<InkStroke> ->
+            if (moved) deltaAt(before.strokes, after, IntArray(before.strokes.size) { it }, IntArray(after.size) { it }) else deltaAt(after, after, IntArray(0), IntArray(0))
+        }
+        lastDelta = delta(document.strokes)
+        selection = emptySet()
+        // Goes on as a step of its own.
+        eraseCarry = null
+        eraseCheckpoint = false
+        if (moved) { val running = erasing; endErase(); erasing = running }
+        if (liveBuffer.isEmpty() || sameSheet(before, document)) return
+        // The pen is still down: its stroke keeps its place on the paper, which grows where the page has become too small.
+        val live = liveBuffer
+        val left = live.map { it.x * before.sourceWidth - before.originX }
+        val top = live.map { it.y * before.sourceHeight - before.originY }
+        if (!fixedSheet) for (i in live.indices) {
+            val from = document
+            val grown = growDocument(from, left[i] + from.originX, top[i] + from.originY)
+            if (grown.document === from) continue
+            frameLog += FrameOp(from.sourceWidth, grown.document.sourceWidth, grown.padX, from.sourceHeight, grown.document.sourceHeight, grown.padY)
+            document = grown.document
+        }
+        lastDelta = delta(document.strokes)
+        liveBuffer = live.indices.mapTo(ArrayList(live.size + 64)) { i ->
+            live[i].copy(x = (left[i] + document.originX) / document.sourceWidth, y = (top[i] + document.originY) / document.sourceHeight)
+        }
+    }
+
+    private fun sameJson(a: JsonValue?, b: JsonValue?): Boolean = when {
+        a === b -> true
+        a is JsonValue.Obj && b is JsonValue.Obj -> a.fields.size == b.fields.size && a.fields.all { (key, value) -> key in b.fields && sameJson(value, b.fields[key]) }
+        a is JsonValue.Arr && b is JsonValue.Arr -> a.items.size == b.items.size && a.items.indices.all { sameJson(a.items[it], b.items[it]) }
+        else -> a == b
+    }
+
+    private fun sameSheet(a: InkDocument, b: InkDocument) =
+        a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight && a.originX == b.originX && a.originY == b.originY
+
+    /** Undo or redo of a step with a whole page: the page and its grow log trade places with the ones in the step. */
     private fun swapPage(swap: PageSwap) {
+        swap.keys?.let { turnPage(swap, it); return }
         val before = document.strokes
         val other = swap.document
         val otherLog = swap.frameLog
