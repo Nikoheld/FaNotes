@@ -622,7 +622,7 @@ const IPC = Object.freeze({
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
   filesGoneWith: 'fanotes:files-gone-with',
-  famdOwner: 'fanotes:famd-owner',
+  famdOwner: 'fanotes:whose-famd',
   pdfOwnName: 'fanotes:pdf-own-name',
   entryMissing: 'fanotes:entry-missing',
   restoreTrashed: 'fanotes:restore-trashed',
