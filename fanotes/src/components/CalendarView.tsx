@@ -527,12 +527,15 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     return () => window.removeEventListener('keydown', onKey)
   }, [editor, goToday, openComposer, undo, undoable, view])
 
+  /** The day and height a pointer means. Beyond the hours in sight it is their nearest edge: what is dragged stays in sight, and lands where it is drawn. */
   const columnAt = (clientX: number, clientY: number) => {
-    const nodes = window.document.elementsFromPoint(clientX, clientY)
-    const column = nodes.find((node) => node instanceof HTMLElement && node.classList.contains('cal-day-col'))
-    if (!(column instanceof HTMLElement)) return null
-    const day = parseDateKey(column.dataset.day ?? '')
-    return day ? { column, day } : null
+    const scroller = scrollerRef.current
+    const columns = [...(scroller?.querySelectorAll<HTMLElement>('.cal-day-col') ?? [])]
+    const column = columns.find((node) => clientX < node.getBoundingClientRect().right) ?? columns.at(-1)
+    const day = parseDateKey(column?.dataset.day ?? '')
+    if (!scroller || !column || !day) return null
+    const top = scroller.getBoundingClientRect().top + scroller.clientTop
+    return { column, day, y: Math.min(top + scroller.clientHeight, Math.max(top, clientY)) }
   }
 
   useEffect(() => {
@@ -543,10 +546,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
       if (!drag || drag.pointerId !== event.pointerId) return
       if (drag.touch && !drag.armed) return
       const hit = columnAt(event.clientX, event.clientY)
-      const column = hit?.column ?? null
-      const day = hit?.day ?? drag.day
-      if (!column) return
-      const minutes = minutesFromPointer(column, event.clientY)
+      if (!hit) return
+      const { column, day, y } = hit
+      const minutes = minutesFromPointer(column, y)
       if (drag.kind === 'create') {
         if (Math.abs(minutes - drag.origin) >= SNAP) drag.moved = true
         const startMin = Math.min(drag.origin, minutes)
@@ -569,7 +571,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
       }
       // An end may be midnight, a start may not.
       const from = sameDay(drag.start, drag.day) ? minutesSinceMidnight(drag.start) : 0
-      const end = atMinutes(drag.day, Math.max(from + SNAP, minutesFromPointer(column, event.clientY, 24 * 60)))
+      const end = atMinutes(drag.day, Math.max(from + SNAP, minutesFromPointer(column, y, 24 * 60)))
       if (end.getTime() !== drag.end.getTime()) drag.moved = true
       drag.end = end
       setDraftSpan({ day: drag.day, start: drag.start, end: drag.end })
