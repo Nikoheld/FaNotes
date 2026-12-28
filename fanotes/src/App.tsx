@@ -164,7 +164,7 @@ import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
 import { takeReplacedNote, type ReplacedNoteProgress, type TakenNote } from './lib/replacedNote'
 import { forgetHistoryState } from './lib/editorHistoryCache'
-import { chosenNoteMoved, forgetTyping, holdTypingForNewNote, newNoteIs, newNoteWaits, noNewNote, noSwitchTo, takeNewNoteTyping, noteChosen, noteNotOpened, onTypingLost } from './lib/editorHandoff'
+import { chosenNoteMoved, forgetTyping, holdTypingForNewNote, newNoteIs, newNoteWaits, noNewNote, noSwitchTo, takeNewNoteTyping, noteChosen, noteNotOpened, onTypingLost, openedWithoutEditor } from './lib/editorHandoff'
 import { isMissingFileError, useExternalTabChanges, useTabHolds, type TabHold } from './lib/useExternalTabChanges'
 import { externalNoteTooltip, isExternalNotePath, loadExternalNoteInfo } from './lib/externalNote'
 import { useExternalFilePolling } from './lib/useExternalFilePolling'
@@ -2475,9 +2475,10 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
 
   // The opened note is drawn now. Without its editor (the calendar or another page was opened in front of it meanwhile) nothing
-  // would take what waits, and the keys of that page would wait with it.
+  // would take what waits, and the keys of that page would wait with it. A PDF never has one.
   useEffect(() => {
-    if (activePathRef.current && resolvedMarkdownEditor && !editorRef.current) noteNotOpened(activePathRef.current)
+    const path = activePathRef.current
+    if (path && (isPdfNotePath(path) || (resolvedMarkdownEditor && !editorRef.current))) noteNotOpened(path)
   }, [focusToken])
 
   // Typed for a note that did not open, or that does not take text.
@@ -3309,6 +3310,7 @@ export default function App({ startupBootstrap }: AppProps) {
           officeToastedRef.current.add(result.pdfPath)
           toast('Als PDF-Notiz geöffnet. Das Original bleibt unverändert.', 'success')
         }
+        chosenNoteMoved(path, result.pdfPath)
         return await openNoteRef.current(result.pdfPath)
       } catch (error) {
         if (officeSession === vaultSessionGenerationRef.current) {
@@ -3519,9 +3521,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const openNote = useCallback((path: string) => {
     const choices = choicesRef.current
     choices.count += 1
-    // What is typed from now on belongs to this note, however long it takes to open (lib/editorHandoff). A file that is
-    // converted, asked about or shown elsewhere first is no such switch, and the note on the screen has its editor.
-    if (isOpenableNotePath(path) && (path !== activePathRef.current || !editorRef.current)) noteChosen(path, !isPdfNotePath(path), !drawingOpenRef.current)
+    // What is typed from now on belongs to this note, however long it takes to open (lib/editorHandoff). Any other file takes no
+    // text, but the old note gets none of it either. The note on the screen has its editor.
+    const note = isOpenableNotePath(path)
+    if (!note || path !== activePathRef.current || !editorRef.current) noteChosen(path, note && !isPdfNotePath(path), !drawingOpenRef.current)
     else {
       noSwitchTo(path)
       // Its editor is there: it has the keyboard at once, not only after this opening went through.
@@ -3530,7 +3533,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const opening = openNoteNow(path)
     choices.opening.add(opening)
     const over = () => { choices.opening.delete(opening) }
-    opening.then((shown) => { over(); if (!shown) noteNotOpened(path) }, () => { over(); noteNotOpened(path) })
+    opening.then((shown) => { over(); if (!shown) noteNotOpened(path); else if (!note) openedWithoutEditor(path) }, () => { over(); noteNotOpened(path) })
     return opening
   }, [openNoteNow])
   /**

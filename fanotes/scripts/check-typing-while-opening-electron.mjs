@@ -16,6 +16,7 @@ const inkNote = (title) => serializeFamd(`# ${title}\n\nText.\n`, { ...emptyFamd
 const app = await startTextBoxApp({ label: 'typing while a note opens', notes: {}, md: {
   'Klein.md': '# Klein\n\nText\n', 'Zwei.md': '# Zwei\n\nText\n', 'Weg.md': '# Weg\n\nText\n', 'Buch.pdf': makePdf(Array.from({ length: 30 }, () => '[0 0 595 842]')),
   'Tinte.famd': inkNote('Tinte'), 'Liste.famd': inkNote('Liste'),
+  'Seite.html': '<!doctype html><title>Seite</title><p>Eine Seite.</p>', 'Bild.png': Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'),
 } })
 if (!app) process.exit(77)
 const { page } = app
@@ -162,6 +163,98 @@ try {
   await chooseAndType(choice, letters(30))
   await active('Buch'); await slow(1); await sleep(800)
   ok('a PDF: no letter is in the old note', (await read('Klein.md')) === klein, { old: await text() })
+
+  // The old note stays on the screen, with the keyboard, until the window has drawn the file that was chosen. Here every drawing is
+  // held back for a moment, so that letters fall into that gap on any machine: from the switch on for a PDF, else from the choice.
+  await page.evaluate(() => {
+    const post = MessagePort.prototype.postMessage
+    MessagePort.prototype.postMessage = function postMessage(...message) {
+      const wait = (window.__drawAt ?? 0) - performance.now()
+      if (wait <= 0) return post.apply(this, message)
+      setTimeout(() => post.apply(this, message), wait)
+      return undefined
+    }
+  })
+  const LATE_MS = 1500
+  const gap = async (how, choose, { shown, pdf = false, keyboardStays = false }) => {
+    // A notice of the case before would count as this one's.
+    await until(async () => (await notices()).length === 0)
+    await page.evaluate(([late, atSwitch]) => {
+      window.__switched = !atSwitch
+      window.__drawAt = atSwitch ? 0 : performance.now() + late
+      const trace = []
+      trace.push = (line) => {
+        if (window.__switched || !/ms switch to /u.test(line)) return 0
+        window.__switched = true
+        window.__drawAt = performance.now() + late
+        return 0
+      }
+      window.__handoffTrace = trace
+    }, [LATE_MS, pdf])
+    await Promise.all(choose())
+    // A menu or dialog that closes gives the keyboard back to the note it was opened from.
+    if (keyboardStays) await page.evaluate(() => document.querySelector('.cm-content')?.focus())
+    let inGap = 0
+    for (let index = 0; index < 60 && inGap < 8; index += 1) {
+      const letter = letters(1, index)
+      if (await page.evaluate(() => window.__switched && performance.now() < window.__drawAt)) inGap += 1
+      await Promise.all([key('keyDown', letter, `Key${letter.toUpperCase()}`, { windowsVirtualKeyCode: letter.toUpperCase().charCodeAt(0), text: letter }), key('keyUp', letter, `Key${letter.toUpperCase()}`, { windowsVirtualKeyCode: letter.toUpperCase().charCodeAt(0) })])
+      await sleep(40)
+    }
+    const stillOld = await text()
+    await page.evaluate(() => { window.__handoffTrace = undefined })
+    await shown()
+    await sleep(400)
+    ok(`${how}: letters were typed before it was drawn`, inGap >= 5, { inGap })
+    ok(`${how}: none is in the old note`, (stillOld === null || stillOld === klein), { stillOld })
+    return (await notices()).length === 1
+  }
+  const back = async (how) => { const now = await read('Klein.md'); ok(`${how}: the old note is as it was, also when it is opened again`, now === klein, { now }) ; if (now !== klein) await undoTo(klein) }
+  for (const [how, choose] of [
+    ['a PDF, Ctrl+digit', () => digit('Buch')],
+    ['a PDF, its tab', () => click(tab('Buch'))],
+    ['a PDF, the list', () => click(row('Buch.pdf'))],
+  ]) {
+    await typingInKlein()
+    const told = await gap(how, await choose(), { shown: () => active('Buch'), pdf: true })
+    if (how.includes('digit')) ok(`${how}: a notice names what was not taken`, told, await notices())
+    await back(how)
+  }
+  {
+    await read('Buch.pdf').catch(() => null); await typingInKlein()
+    const how = 'a PDF, back in the history'
+    await gap(how, () => [key('rawKeyDown', 'ArrowLeft', 'ArrowLeft', { windowsVirtualKeyCode: 37, modifiers: 1 }), key('keyUp', 'ArrowLeft', 'ArrowLeft', { windowsVirtualKeyCode: 37 })], { shown: () => active('Buch'), pdf: true })
+    await back(how)
+  }
+  {
+    const how = 'a web page'
+    await typingInKlein()
+    await gap(how, await click(row('Seite.html')), { shown: () => active('Seite'), keyboardStays: true })
+    await back(how)
+  }
+  {
+    // The first time it asks; from then on it opens as its PDF.
+    const how = 'a picture'
+    await row('Bild.png').click()
+    await page.locator('[role="dialog"] button, [role="alertdialog"] button', { hasText: 'PDF-Notiz anlegen' }).click()
+    await active('Bild'); await sleep(900)
+    await typingInKlein()
+    await gap(how, await click(row('Bild.png')), { shown: () => active('Bild'), pdf: true, keyboardStays: true })
+    await back(how)
+  }
+  {
+    const how = 'a story'
+    await page.keyboard.press('Control+p'); await page.locator('.command-palette input').waitFor(); await page.keyboard.type('Neue Geschichte'); await sleep(300); await page.keyboard.press('Enter')
+    await page.locator('.wm-scroll').waitFor({ timeout: 30_000 }); await sleep(600)
+const leave = async () => { await page.locator('.wm-icon[title="Zurück zu den Notizen"]').first().click(); await page.locator('.wm-root').waitFor({ state: 'detached' }) }
+    await leave()
+    const story = page.locator('.file-tree__entry-button[data-path$=".story"]').first()
+    await story.waitFor({ timeout: 20_000 })
+    await typingInKlein()
+    await gap(how, await click(story), { shown: () => page.locator('.wm-scroll').waitFor({ timeout: 30_000 }), keyboardStays: true })
+    await leave()
+    await back(how)
+  }
 
   // The note that is on the screen, chosen once more: it has its editor, nothing waits.
   for (const [how, choose] of [['in the list', () => click(row('Klein.md'))], ['on its tab', () => click(tab('Klein'))]]) {
