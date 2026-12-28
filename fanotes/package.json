@@ -231,6 +231,7 @@
     "check:section-text-fields-electron": "node scripts/check-section-text-fields-electron.mjs",
     "check:section-dissolve-undo-electron": "node scripts/check-section-dissolve-undo-electron.mjs",
     "check:page-sideways-electron": "node scripts/check-page-sideways-electron.mjs",
+    "check:second-pane-pdf-electron": "node scripts/check-second-pane-pdf-electron.mjs",
     "check:pdf-zoom-kept-electron": "node scripts/check-pdf-zoom-kept-electron.mjs",
     "check:tool-width-keys-electron": "node scripts/check-tool-width-keys-electron.mjs",
     "check:pen-keys-at-once-electron": "node scripts/check-pen-keys-at-once-electron.mjs",

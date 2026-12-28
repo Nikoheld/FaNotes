@@ -105,6 +105,7 @@ on:
       - 'fanotes/scripts/check-pen-menus-pdf-page-electron.mjs'
       - 'fanotes/scripts/check-picture-note-ink-electron.mjs'
       - 'fanotes/scripts/check-pdf-zoom-kept-electron.mjs'
+      - 'fanotes/scripts/check-second-pane-pdf-electron.mjs'
       - 'fanotes/scripts/check-page-sideways-electron.mjs'
       - 'fanotes/scripts/check-page-reading-battery-electron.mjs'
       - 'fanotes/src/lib/useBackgroundReading.ts'
