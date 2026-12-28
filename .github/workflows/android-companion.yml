@@ -82,6 +82,14 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - name: Desktop dependencies for the account tests
+        # SchoolAccountBoundTest, SchoolSignInGoneTest and PutAwayListsAccountTest sign in to the real sync server.
+        working-directory: fanotes
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci --no-audit --no-fund
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -127,6 +135,9 @@ jobs:
           fi
       - name: Kanti+ unit tests and debug APK
         working-directory: android
+        env:
+          # The account tests fail instead of skipping when node or fanotes/node_modules is missing.
+          FANOTES_CROSS_SYNC: required
         run: |
           chmod +x gradlew
           # The core tests run in android-app.yml (core job) on every pull request.
