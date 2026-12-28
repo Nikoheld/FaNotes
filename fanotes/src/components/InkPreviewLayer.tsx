@@ -10,6 +10,7 @@ import { clampFigureLineWidth, clampFigureParams, figureLineWidthForSize, isMath
 import { textOriginCssPx } from '../lib/noteCanvas'
 import { holdInkSheet } from '../lib/inkSheetHeight'
 import type { PackedInk } from '../types'
+import { readUntilItWorks } from '../lib/splitInk'
 import { usePaperViewController } from './PaperView'
 
 /**
@@ -160,15 +161,12 @@ export function InkPreviewLayer({ load, smoothing, reloadKey, initial }: {
 
   useEffect(() => {
     let alive = true
-    void load().then((document) => {
-      if (!alive) return
+    void readUntilItWorks(load, () => alive).then((read) => {
+      if (!read) return
+      const document = read.value
       if (shownRef.current !== undefined && samePreviewDocument(shownRef.current, document)) return
       shownRef.current = document
       setPage(document ? parseInkPreviewPage(document.drawingJson, document.packedInk) : null)
-    }).catch(() => {
-      if (!alive) return
-      shownRef.current = null
-      setPage(null)
     })
     return () => { alive = false }
   }, [load, reloadKey])

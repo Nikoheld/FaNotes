@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { DrawingBoard } from './DrawingBoard'
 import type { DrawingBoardHandle, DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
 import { registerCloseSaver } from '../lib/closeSavers'
-import { splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
+import { readUntilItWorks, splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
+import { externalInkRetryDelay } from '../lib/inkExternalReload'
 import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
 /** Pen editor for the focused split pane. It keeps its own undo stack and autosave. */
@@ -31,10 +32,20 @@ export function SplitInkEditor({
   flushRef: { current: SplitInkFlush | null }
 }) {
   const [loaded, setLoaded] = useState<SplitInkLoaded<DrawingLibraryDocument> | null>(null)
+  /** Counts the pages read while the board is open: their new strokes join it. */
+  const [arrived, setArrived] = useState(0)
+  /** Goes up when the open board could not take a page: it is made again, once everything on it is saved. */
+  const [boardTurn, setBoardTurn] = useState(0)
+  const [refused, setRefused] = useState(0)
+  const remadeRef = useRef(0)
   useEffect(() => {
     let cancelled = false
     setLoaded((prev) => (prev && prev.path === noteName ? prev : null))
-    void load().then((next) => { if (!cancelled) setLoaded({ path: noteName, document: next }) })
+    void readUntilItWorks(load, () => !cancelled).then((read) => {
+      if (!read) return
+      setLoaded({ path: noteName, document: read.value })
+      setArrived((current) => current + 1)
+    })
     return () => { cancelled = true }
   }, [load, noteName])
   // The rest of the app asks here before it closes, renames or deletes: this board is not the one of the open note.
@@ -68,6 +79,26 @@ export function SplitInkEditor({
     if (!aliveRef.current || shownRef.current !== noteName) return
     dirtyRef.current = dirty
   }
+  useEffect(() => {
+    if (refused === remadeRef.current) return undefined
+    let cancelled = false
+    const inUse = () => dirtyRef.current || Boolean(boardRef.current?.inUse())
+    void (async () => {
+      for (let attempt = 0; !cancelled; attempt += 1) {
+        if (inUse()) await boardRef.current?.flush().catch(() => undefined)
+        const read = inUse() ? null : await readUntilItWorks(load, () => !cancelled)
+        if (cancelled) return
+        if (read && !inUse()) {
+          remadeRef.current = refused
+          setLoaded({ path: noteName, document: read.value })
+          setBoardTurn((current) => current + 1)
+          return
+        }
+        await new Promise((resolve) => { window.setTimeout(resolve, externalInkRetryDelay(attempt)) })
+      }
+    })()
+    return () => { cancelled = true }
+  }, [load, noteName, refused])
   // Only the note whose ink was loaded gets a board. The board is keyed by that note, so switching notes unmounts
   // the old board (its unmount save still goes to its own note) instead of reusing it with the new note's path.
   const ready = splitInkBoardFor(loaded, noteName)
@@ -75,7 +106,9 @@ export function SplitInkEditor({
   const document = ready.document
   return (
     <DrawingBoard
-      key={noteName}
+      key={`${noteName}:${boardTurn}`}
+      externalInkSeq={arrived}
+      onExternalInkRefused={() => setRefused((current) => current + 1)}
       ref={boardRef}
       settings={settings}
       drawingId={document?.id}
