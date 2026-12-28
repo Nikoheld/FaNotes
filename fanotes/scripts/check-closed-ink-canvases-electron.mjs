@@ -22,14 +22,19 @@ const AT = '2026-12-01T10:00:00.000Z'
 const HEIGHT = 1273
 const PUT = '#c0392b'
 const stroke = (x, y, color = '#111827') => ({ color, baseWidth: 3.5, pressureEnabled: false, brush: 'fineliner', points: Array.from({ length: 30 }, (_u, k) => ({ x: (x + k * 4) / 900, y: (y + Math.sin(k / 3) * 2) / HEIGHT, t: k * 8, pressure: 0.5 })) })
-const page400 = Array.from({ length: 400 }, (_u, k) => stroke(80 + (k % 5) * 150, 300 + Math.floor(k / 5) * 9))
+// Two notes nobody can take for each other: other strokes, how many and in which colour.
+const NOTES = { Mathe: { strokes: 400, color: '#111827' }, Physik: { strokes: 300, color: '#1d4ed8' } }
+const pageOf = ({ strokes, color }) => Array.from({ length: strokes }, (_u, k) => stroke(80 + (k % 5) * 150, 300 + Math.floor(k / 5) * 9, color))
 
 const profile = createProfile('closed-ink-canvases-', { diagnosticsNoticeSeen: true })
 const file = (name) => path.join(profile.vault, `${name}.famd`)
 const write = (name, body, strokes) => fs.writeFileSync(file(name), serializeFamd(`# ${name}\n\n${body}\n\n<!-- fanotes-ink:${name.toLowerCase()}-ink -->\n`, { ...emptyFamdPayload(AT), ink: { schemaVersion: 1, title: 'Handschrift', paperStyle: 'lines', sourceWidth: 900, sourceHeight: HEIGHT, createdAt: AT, updatedAt: AT, strokes } }, 'v1'))
-write('Mathe', 'Eigener Text.', page400)
-write('Physik', 'Eigener Text.', page400)
+for (const [name, note] of Object.entries(NOTES)) write(name, 'Eigener Text.', pageOf(note))
 write('Quelle', Array.from({ length: 12 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n'), [stroke(75, 178, PUT)])
+
+/** Strokes in the files: of each note its own colour, and all. */
+const inFiles = () => Object.fromEntries(Object.entries(NOTES).map(([name, { color }]) => { const { strokes } = parseFamd(fs.readFileSync(file(name), 'utf8')).payload.ink; return [name, `${strokes.filter((one) => one.color === color).length}/${strokes.length}`] }))
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 const app = launch(profile)
 let browser = null
@@ -60,8 +65,10 @@ try {
     for (let at = 3; at < data.length; at += 4) if (data[at] > 128) seen += 1
     return seen
   })
-  const isPainted = async (name) => { await openFile(page, name); await until(async () => await page.locator('.note-tab.active', { hasText: name }).count() && await inked() > 10_000, `${name} shows its ink`, 20_000); await sleep(1200); return inked() }
+  const opened = async (name) => (await page.locator('.note-tab.active').getAttribute('title').catch(() => '') ?? '').startsWith(name)
+  const isPainted = async (name) => { await openFile(page, name); await until(async () => await page.locator('.note-tab.active', { hasText: name }).count() && await inked() > 10_000, `${name} shows its ink`, 20_000); await sleep(1200); return await opened(name) ? inked() : 0 }
   const first = { Mathe: await isPainted('Mathe'), Physik: await isPainted('Physik') }
+  ok('the two notes look different', Math.abs(first.Mathe - first.Physik) > first.Mathe * 0.1, JSON.stringify(first))
   const again = []
   for (let round = 0; round < 3; round += 1) for (const name of ['Mathe', 'Physik']) again.push([name, await isPainted(name)])
   ok('a note opened again shows all of its ink', again.every(([name, seen]) => Math.abs(seen - first[name]) < first[name] * 0.01), JSON.stringify({ first, again }))
@@ -104,8 +111,8 @@ try {
   await page.mouse.move(x, y); await page.mouse.down(); for (let step = 1; step <= 10; step += 1) await page.mouse.move(x + step * 12, y + step); await page.mouse.up()
   await isPainted('Physik')
   const withStroke = await isPainted('Mathe')
-  const strokes = parseFamd(fs.readFileSync(file('Mathe'), 'utf8')).payload.ink.strokes.length
-  ok('a stroke drawn right before the note closes is in the file and on the page', strokes === 401 && withStroke > first.Mathe + 100, `400 -> ${strokes} strokes; ink ${first.Mathe} -> ${withStroke}`)
+  const now = inFiles()
+  ok('a stroke drawn right before the note closes is on its page and in its file, and the other note is as before', /\/401$/u.test(now.Mathe) && now.Physik === '300/300' && withStroke > first.Mathe + 100, `files ${JSON.stringify(now)}; ink ${first.Mathe} -> ${withStroke}`)
   await isPainted('Physik')
   const late = await closed()
   ok('no closed pen layer keeps its pixels after that either', late.kept === 0, `${late.kept} of ${late.layers} canvases keep ${late.mb} MB`)
@@ -125,6 +132,7 @@ try {
   await until(async () => Math.abs(await inked() - first.Physik) < first.Physik * 0.01, 'the ink of before', 10_000).catch(() => {})
   ok('and the ink of the note is on the page as before', Math.abs(await inked() - first.Physik) < first.Physik * 0.01, `${first.Physik} -> ${await inked()}`)
   await quit(app, page)
+  ok('after quitting both files hold their own strokes', same(inFiles(), { ...now, Physik: '300/300' }), JSON.stringify(inFiles()))
 } catch (error) {
   ok('ran to its end', false, String(error?.stack ?? error).slice(0, 500))
 } finally {
