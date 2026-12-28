@@ -1,0 +1,40 @@
+// Strg+Z / Strg+Umschalt+Z for text marks (the page of the mark comes into view), Delete on a clicked mark.
+import assert from 'node:assert/strict'
+import { charBox, dragBetween, findSpan, markedDetail } from '../lib/pdf-mark-drag.mjs'
+
+export default async ({ page, shot, until, sleep, openFile, waitPdfRendered, atPage, goTo }) => {
+  await openFile(page, 'Skript')
+  await waitPdfRendered(page, 1)
+  await sleep(600)
+  const boxOf = async (number, word) => {
+    const found = await findSpan(page, number, word)
+    return [await charBox(page, number, found.index, found.at, found.at + 1), await charBox(page, number, found.index, found.at + word.length - 1, found.at + word.length)]
+  }
+  const mark = async (number, word, colour) => {
+    await dragBetween(page, ...await boxOf(number, word))
+    await page.locator('.pdf-mark-palette button').nth(colour).click()
+  }
+  const marked = (number, want, what) => until(async () => JSON.stringify((await markedDetail(page, number)).map((piece) => piece.text).sort()) === JSON.stringify(want), what, 5000)
+    .catch(async (error) => { throw new Error(`${error.message}: ${JSON.stringify(await markedDetail(page, number))}`) })
+  await mark(1, 'Energie', 2)
+  await marked(1, ['Energie'], 'marked')
+  await mark(1, 'Kraft', 0)
+  await marked(1, ['Energie', 'Kraft'], 'both marked')
+  await page.keyboard.press('Control+z')
+  await marked(1, ['Energie'], 'Strg+Z takes the last mark off')
+  await page.keyboard.press('Control+Shift+Z')
+  await marked(1, ['Energie', 'Kraft'], 'Strg+Umschalt+Z puts it back')
+  // A click on a mark, then Delete; Strg+Z brings it back in its colour.
+  const [first] = await boxOf(1, 'Energie')
+  await page.mouse.click((first.left + first.right) / 2, first.y)
+  await page.locator('.pdf-mark-palette__remove').waitFor()
+  await shot('mark-clicked')
+  await page.keyboard.press('Delete')
+  await marked(1, ['Kraft'], 'Delete takes the clicked mark off')
+  await goTo(8)
+  await page.keyboard.press('Control+z')
+  await atPage(1, 'Strg+Z shows the page of the mark')
+  await marked(1, ['Energie', 'Kraft'], 'the deleted mark is back')
+  const colour = (await markedDetail(page, 1)).find((piece) => piece.text === 'Energie')?.color
+  assert.equal(colour, '#22c55e', 'in its colour')
+}

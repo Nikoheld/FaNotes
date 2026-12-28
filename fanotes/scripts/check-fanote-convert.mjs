@@ -1133,9 +1133,12 @@ await test('every save of handwriting, side pages, text boxes, links and marks w
   const main = await fsp.readFile(fileURLToPath(new URL('../electron/main.cjs', import.meta.url)), 'utf8')
   const part = (from, to) => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)))
   assert.match(main, /const holdingNote = \(relativePath, save\) => queueLogicalFileWrite\(currentVaultPath, currentVaultGeneration, relativePath, save\)/u)
+  // Several at once: a `.famd` saved by itself writes the text file beside it too, so it holds both.
+  assert.match(main, /const holdingNotes = \(relativePaths, save\) => queueLogicalFileWrites\(currentVaultPath, currentVaultGeneration, relativePaths, save\)/u)
+  assert.match(main, /const writtenWith = \(relativePath\) => \(.* === '\.famd' \? \[\.\.\.companionPaths\(relativePath\), relativePath\] : \[relativePath\]\)/u)
   assert.match(main, /withNoteLock: \(paths, operation\) => queueLogicalFileWrites\(currentVaultPath, currentVaultGeneration, paths, operation\)/u)
   // The path is looked up under the lock: it may be an entry of the new archive by then.
-  assert.match(part('handle(IPC.saveDrawing', 'handle(IPC.listDrawings'), /holdingNote\(famdRelativePath, async \(\) => \{\s+const \{ target: famdTarget \} = await writableNoteInkFile/u)
+  assert.match(part('handle(IPC.saveDrawing', 'handle(IPC.listDrawings'), /holdingNotes\(notePath === famdRelativePath \? writtenWith\(notePath\) : \[famdRelativePath\], async \(\) => \{\s+const \{ target: famdTarget \} = await writableNoteInkFile/u)
   assert.match(part('handle(IPC.writePdfSidePages', 'handle(IPC.readFamdInk'), /holdingNote\(notePath, async \(\) => \{\s+const root = .*\s+await resolveVaultPath/u)
   assert.match(part('async function mutateFamdCompanion(', 'async function mutateFamdCompanionNow('), /holdingNote\(companionNotePath\(notePath, '\.famd'\)/u)
   assert.equal(main.split('mutateFamdCompanionNow(').length, 3, 'nobody goes around it')
