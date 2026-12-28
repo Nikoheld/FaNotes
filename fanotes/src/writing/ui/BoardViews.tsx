@@ -4,6 +4,7 @@ import { useState } from 'react'
 import type { BibleEntry } from '../model/bible'
 import { canDrop, scenesInOrder, type DropPosition } from '../model/binder'
 import type { BinderNode, SceneStatus } from '../model/types'
+import { StoryInput, StoryTextarea } from './StoryField'
 import { L, formatNumber } from './i18n'
 
 export const STATUS_LABEL: Record<SceneStatus, [string, string]> = {
@@ -78,16 +79,16 @@ export function Corkboard({ binder, sceneWords, characters, onPatch, onMove, onO
               >
                 <header>
                   <GripVertical size={13} className="wm-grip" aria-hidden />
-                  <input value={scene.title} aria-label={L('Titel der Szene', 'Scene title')} data-i18n-ignore onChange={(event) => onPatch(scene.id, { title: event.target.value })} />
+                  <StoryInput value={scene.title} aria-label={L('Titel der Szene', 'Scene title')} data-i18n-ignore onText={(title) => onPatch(scene.id, { title })} />
                   <button type="button" className="wm-icon" title={L('Im Manuskript öffnen', 'Open in the manuscript')} onClick={() => onOpen(scene.id)}><ArrowUpRight size={14} /></button>
                 </header>
-                <textarea
+                <StoryTextarea
                   value={scene.synopsis ?? ''}
                   rows={4}
                   placeholder={L('Worum geht es in dieser Szene?', 'What happens in this scene?')}
                   aria-label={L('Zusammenfassung', 'Synopsis')}
                   data-i18n-ignore
-                  onChange={(event) => onPatch(scene.id, { synopsis: event.target.value || undefined })}
+                  onText={(text) => onPatch(scene.id, { synopsis: text || undefined })}
                 />
                 <footer>
                   <StatusSelect value={scene.status} onChange={(status) => onPatch(scene.id, { status })} />
@@ -150,7 +151,7 @@ export function Outline({ binder, sceneWords, characters, onPatch, onOpen }: Sha
                     <button type="button" className="wm-link" onClick={() => onOpen(scene.id)} data-i18n-ignore>{scene.title || L('(ohne Titel)', '(untitled)')}</button>
                   </td>
                   <td>
-                    <input className="wm-cell-input" value={scene.synopsis ?? ''} placeholder="…" aria-label={L('Zusammenfassung', 'Synopsis')} data-i18n-ignore onChange={(event) => onPatch(scene.id, { synopsis: event.target.value || undefined })} />
+                    <StoryInput className="wm-cell-input" value={scene.synopsis ?? ''} placeholder="…" aria-label={L('Zusammenfassung', 'Synopsis')} data-i18n-ignore onText={(text) => onPatch(scene.id, { synopsis: text || undefined })} />
                   </td>
                   <td data-i18n-ignore>
                     <PovSelect value={scene.pov} characters={characters} onChange={(pov) => onPatch(scene.id, { pov })} />
