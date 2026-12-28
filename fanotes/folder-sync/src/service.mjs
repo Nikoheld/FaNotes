@@ -4,7 +4,7 @@ import { isSyncablePath, isWindowsUnsafeSyncName, SyncEngine } from '../../src/l
 import { pathIsSyncExcluded } from '../../src/lib/sync/folderSync.ts'
 import { createFolderApi } from './api.mjs'
 import { createClock } from './clock.mjs'
-import { createConverter, familyOf, isOldNote } from './converter.mjs'
+import { createConverter, familyOf, isOldNote, leftOf, newOldNotes } from './converter.mjs'
 import { createDeletions } from './deletions.mjs'
 import { errorWord, FolderTrouble, isFileFault, isShareError, shareTrouble, stateTrouble } from './errors.mjs'
 import { createGuard, createLatch } from './guard.mjs'
@@ -68,9 +68,9 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       if (stopping) throw Object.assign(new Error('Stopping.'), { code: 'stopping' })
       const checked = (entry) => mayLeave(entry.path) && tracker.isSettled(entry) && readiness.isVetted(entry)
       const entry = tracker.entry(relative)
-      if (entry) return checked(entry)
+      if (entry) return mayGo.has(relative) && checked(entry)
       const inside = [...tracker.listing()?.files.values() ?? []].filter(({ path: file }) => file.startsWith(`${relative}/`))
-      return inside.length > 0 && inside.every(checked)
+      return inside.length > 0 && inside.every((file) => mayGo.has(file.path) && checked(file))
     },
     mayChange: (archive) => {
       if (stopping) throw Object.assign(new Error('Stopping.'), { code: 'stopping' })
@@ -112,8 +112,8 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
   const oldNotes = new Map()
   /** Old notes are on their way to the importer, and the next look should come soon. */
   let converting = false
-  /** Once something is converted here, the old notes that had synced before go with it. */
-  let alsoSynced = false
+  /** The old notes the importer may touch in this round: copied in, or what belongs to one. Synced ones stay as they are. */
+  let mayGo = new Set()
   /** Files the account has no room for: not read again before this time, unless they change. */
   const noRoom = new Map()
   /** Conversions that ended with EIO although the share is fine: so many in a row, and when the next one may start. */
@@ -272,8 +272,8 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     const tracked = state.tracked()
     converting = false
     const all = converter ? [...tracker.listing().files.values()].filter((entry) => isOldNote(entry.path) && mayLeave(entry.path)) : []
-    alsoSynced ||= all.some((entry) => !(entry.path in tracked))
-    const found = alsoSynced ? all : []
+    const found = newOldNotes(all, (relative) => relative in tracked)
+    mayGo = new Set(found.map((entry) => entry.path))
     for (const relative of oldNotes.keys()) if (!tracker.entry(relative)) oldNotes.delete(relative)
     if (!found.length) return false
     const converted = await accountConverted()
@@ -293,7 +293,6 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
       }
       if (readiness.kindOf(entry.path)) withheld.set(entry.path, 'not-ready')
     }
-    if (!converting) alsoSynced = false
     return due
   }
 
@@ -337,14 +336,18 @@ export const createService = ({ config, anchor, appVersion, safeStorage, log = (
     }
     conversionRest.tries = 0
     counters.converted += result.converted
+    // The synced notes that stay as they are count as no leftovers.
+    const asked = new Set([...mayGo].map(familyOf))
+    const left = [...result.left.keys()].filter((relative) => asked.has(relative)).length
     if (result.converted || result.waiting) {
-      log('info', 'converted', { notes: result.converted, left: result.left.size, ...(result.waiting ? { waiting: result.waiting } : {}) })
+      log('info', 'converted', { notes: result.converted, left, ...(result.waiting ? { waiting: result.waiting } : {}) })
       // While only waiting, the same line would come back with every round.
-      if (result.converted) rounds.event('converted', { notes: result.converted, left: result.left.size })
+      if (result.converted) rounds.event('converted', { notes: result.converted, left })
     }
     if (result.waiting) return
+    const howLeft = leftOf(result.left)
     for (const [relative, note] of oldNotes) {
-      const left = result.left.get(familyOf(relative))
+      const left = howLeft(relative)
       // The importer could not read what could be read before: tried again after a pause, like any such file.
       if (left?.reason === 'unreadable' && !readiness.kindOf(relative)) readiness.unreadable(relative, tracker.entry(relative))
       if (readiness.kindOf(relative)) continue
