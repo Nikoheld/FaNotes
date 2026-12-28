@@ -100,10 +100,12 @@ class PageSteps {
     operator fun get(id: Long): PageStep? = steps[id]
     fun clear() = steps.clear()
 
-    /** The new step [id] ended every redo ([last]: the newest step before it); the ink keeps [depth] steps. */
-    fun add(id: Long, step: PageStep, last: Long, depth: Int) {
-        steps.keys.removeAll { it > last }
+    /**
+     * The new step [id]. Those the ink no longer [holds] go: a new step or stroke ended their redo, or the ink history let go
+     * of the oldest. Never by their number: steps that died are among them, and one that can still be undone would go instead.
+     */
+    fun add(id: Long, step: PageStep, holds: (Long) -> Boolean) {
+        steps.keys.removeAll { !holds(it) }
         steps[id] = step
-        while (steps.size > depth.coerceAtLeast(1)) steps.remove(steps.keys.first())
     }
 }

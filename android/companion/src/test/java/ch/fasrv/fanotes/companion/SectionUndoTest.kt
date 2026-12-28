@@ -15,6 +15,12 @@ import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.ink.StrokeStyle
 import ch.fasrv.fanotes.ink.sectionsOf
 import ch.fasrv.fanotes.ink.withSections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -415,19 +421,26 @@ class SectionUndoTest {
 
     @Test fun undoAndRedoDoNothingWhileTheNoteIsReadAgain() {
         for (redo in listOf(false, true)) {
-            val editor = open("Reading$redo", two())
+            assertTrue(runBlocking { open("Reading$redo", two()).close() })
+            // The reading waits for [go]: on a busy machine it could else be over before the test goes on.
+            var go = CountDownLatch(0)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+            val editor = ready(NoteEditorController(model.graph, scope, "Reading$redo.md", beforeParse = { go.await(30, TimeUnit.SECONDS) }))
             editor.toggleSection("b")
             if (redo) editor.undo()
             assertTrue(runBlocking { editor.save() })
             val page = editor.page()
-            // The main looper stands still until [idle]: the reading cannot end before.
+            go = CountDownLatch(1)
             editor.load()
             assertTrue(editor.loading)
             if (redo) editor.redo() else editor.undo()
             assertEquals(page, editor.page())
             assertFalse(editor.dirty)
+            go.countDown()
             ready(editor)
             assertEquals(page, editor.page())
+            assertTrue(runBlocking { editor.close() })
+            scope.cancel()
         }
     }
 
@@ -519,8 +532,29 @@ class SectionUndoTest {
     }
 
     /** Made-up runs: strokes past every edge, section steps, titles, dissolves, a palm that rubs meanwhile, typing in boxes. */
+    /** [first], two titles taken back, a stroke in their place, a title: the way back must still know what [first] did to the boxes. */
+    private fun branched(name: String, first: NoteEditorController.() -> Unit) {
+        val editor = open(name, two(), listOf(box("low", 0.8, "Low")))
+        val pages = mutableListOf(editor.page())
+        fun step(act: NoteEditorController.() -> Unit) { editor.act(); assertFalse(editor.page() == pages.last()); pages += editor.page() }
+        step(first)
+        editor.setSectionTitle("b", "X1"); editor.setSectionTitle("b", "X2")
+        editor.undo(); editor.undo()
+        assertEquals(pages.last(), editor.page())
+        step { draw() }
+        step { setSectionTitle("b", "X3") }
+        repeat(2) {
+            for (at in pages.size - 2 downTo 0) { editor.undo(); assertEquals("undo to $at", pages[at], editor.page()) }
+            for (at in 1 until pages.size) { editor.redo(); assertEquals("redo to $at", pages[at], editor.page()) }
+        }
+    }
+
+    @Test fun aDragIsUndoneWithItsBoxesAfterStepsBehindItWereReplaced() = branched("BranchDrag") { dragSection("b", 0.01, 0.0) }
+    @Test fun aDissolveIsUndoneWithItsTitlesBoxAfterStepsBehindItWereReplaced() = branched("BranchGone") { removeSection("a") }
+
     @Test fun anyOrderOfStepsIsUndoneAndRedoneExactly() {
         var rubbed = 0
+        var branches = 0
         val kinds = HashMap<String, Int>()
         for (seed in 1..24) {
             val random = kotlin.random.Random(seed)
@@ -533,9 +567,15 @@ class SectionUndoTest {
             fun same(what: String, then: Triple<List<List<Any>>, *, *>) = assertEquals("seed $seed, $what", asWide(then), asWide(page()))
             val pages = mutableListOf(page())
             var typed = "Up"
-            repeat(16) { round ->
+            var branched = 0
+            repeat(24) { round ->
+                // Some steps back, and the next one takes their place: what it ended must not be taken for a step still there.
+                if (random.nextInt(5) == 0 && pages.size > 3) repeat(1 + random.nextInt(minOf(4, pages.size - 2))) {
+                    editor.undo(); pages.removeLast(); same("back to ${pages.size - 1}", pages.last()); branched++
+                }
                 val bands = sectionsOf(editor.doc())
-                val (kind, act) = when (random.nextInt(12)) {
+                // Every other run writes only right after steps back: few strokes and many ended section steps.
+                val (kind, act) = when (if (seed % 2 == 0) (if (branched > 0) random.nextInt(5) else random.nextInt(5, 12)) else random.nextInt(12)) {
                     0 -> "draw" to { editor.write(random.nextDouble(0.1, 0.8), 0.01, random.nextDouble(0.06, 0.9)) }
                     1 -> "right" to { editor.write(0.96, 0.02, random.nextDouble(0.1, 0.9)) }
                     2 -> "left" to { editor.write(0.04, -0.02, random.nextDouble(0.1, 0.9)) }
@@ -556,8 +596,9 @@ class SectionUndoTest {
                 if (random.nextInt(4) == 0) { typed = "Up $round"; editor.setTextFieldText("up", typed) }
                 val steps = editor.session!!.undoDepth - depth
                 assertTrue("seed $seed, $kind: $steps steps", steps in 0..1)
-                if (steps == 1) { pages += page(); kinds.merge(kind, 1, Int::plus) } else same(kind, pages.last())
+                if (steps == 1) { pages += page(); if (branched > 0) { branches++; branched = 0 }; kinds.merge(kind, 1, Int::plus) } else same(kind, pages.last())
             }
+            if (branched > 0) { editor.draw(); pages += page() }
             repeat(2) {
                 for (at in pages.size - 2 downTo 0) { editor.undo(); same("undo to $at", pages[at]) }
                 assertFalse(editor.canUndo)
@@ -571,6 +612,7 @@ class SectionUndoTest {
             assertTrue(runBlocking { again.close() })
         }
         assertTrue("palms: $rubbed", rubbed > 15)
+        assertTrue("branches: $branches", branches > 60)
         assertEquals("$kinds", 11, kinds.size)
     }
 

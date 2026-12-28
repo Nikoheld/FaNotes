@@ -490,11 +490,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             val moves = pins + edit.textBoxMoves
             if (moves.isNotEmpty()) editor.afterSectionMoves(moves, next.sourceWidth, next.sourceHeight)
         }
-        val last = ink.undoStamp
         if (pictureFree) ink.pageStep(next) else { ink.replace(next); pageSteps.clear() }
         if (editor != null && boxesBefore != null) {
             // Undo and redo of this step put the boxes back or move them again.
-            if (pictureFree) pageSteps.add(ink.undoStamp, PageStep(BoxSide(SheetFrame(before), boxesBefore), BoxSide(SheetFrame(next), editor.fields)), last, ink.undoDepth)
+            if (pictureFree) pageSteps.add(ink.undoStamp, PageStep(BoxSide(SheetFrame(before), boxesBefore), BoxSide(SheetFrame(next), editor.fields)), ink::holds)
             // The boxes are already on the new sheet: the sheet-grow rule must not move them a second time.
             rememberSheet(next)
         }
