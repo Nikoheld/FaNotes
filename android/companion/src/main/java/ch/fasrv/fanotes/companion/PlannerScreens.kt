@@ -183,7 +183,7 @@ private fun ScheduleScreen(model: CompanionModel, tabs: @Composable () -> Unit, 
     var source by rememberSaveable { mutableStateOf("all") }
     var picker by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<AgendaEntry?>(null) }
-    var openTask by remember { mutableStateOf<HomeworkTask?>(null) }
+    val forms = LocalEntryForms.current
     val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
     val now = rememberNow()
     val today = now.atZone(zone).toLocalDate()
@@ -347,7 +347,7 @@ private fun ScheduleScreen(model: CompanionModel, tabs: @Composable () -> Unit, 
                             is DayItem.Entry -> {
                                 val end = clockMinutes(row.entry.end)
                                 PlannerEntryRow(model, row.entry, today, focus?.takeIf { it.key == row.entry.key }, past = day == today && end != null && end <= clock,
-                                    tasks = lessonTasks[row.entry.key].orEmpty(), onClick = { selected = row.entry }, onTask = { openTask = it })
+                                    tasks = lessonTasks[row.entry.key].orEmpty(), onClick = { selected = row.entry }, onTask = forms.task)
                             }
                             is DayItem.Gap -> PlannerGap(row.minutes, row.lunch)
                             is DayItem.Now -> PlannerNow(row.clock)
@@ -364,7 +364,6 @@ private fun ScheduleScreen(model: CompanionModel, tabs: @Composable () -> Unit, 
         DatePickerDialog(onDismissRequest = { picker = false }, confirmButton = { TextButton(onClick = { state.selectedDateMillis?.let { model.day = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }; picker = false }) { Text(t(R.string.go_to_date)) } }, dismissButton = { TextButton(onClick = { picker = false }) { Text(t(R.string.cancel)) } }) { DatePicker(state) }
     }
     selected?.let { AgendaDetails(model, it) { selected = null } }
-    openTask?.let { TaskForm(model, it) { openTask = null } }
 }
 
 /** The planner hint sentence for one hidden Agenda type (codes from hiddenTypeNotices). */
@@ -506,7 +505,7 @@ private fun TasksScreen(model: CompanionModel, tabs: @Composable () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     // Back clears an active search before it leaves the screen.
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
-    var task by remember { mutableStateOf<HomeworkTask?>(null) }
+    val forms = LocalEntryForms.current
     var schoolTask by remember { mutableStateOf<SchoolHomework?>(null) }
     val today = rememberNow().atZone(ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE).toLocalDate()
     Column(Modifier.fillMaxSize()) {
@@ -532,13 +531,12 @@ private fun TasksScreen(model: CompanionModel, tabs: @Composable () -> Unit) {
                     val group = tasks.filter { taskBucket(it, today) == bucket }
                     if (group.isNotEmpty()) {
                         item(key = "bucket:$bucket", contentType = "bucket") { SectionLabel(bucketLabel(bucket), count = group.size, tone = if (bucket == "Overdue") MaterialTheme.colorScheme.error else null) }
-                        itemsIndexed(group, key = { _, it -> "task:${it.id}" }, contentType = { _, _ -> "task" }) { index, item -> GroupItem(index, group.size) { TaskRow(item, today, { model.toggleTask(item) }, colors = model.colors) { task = item } } }
+                        itemsIndexed(group, key = { _, it -> "task:${it.id}" }, contentType = { _, _ -> "task" }) { index, item -> GroupItem(index, group.size) { TaskRow(item, today, { model.toggleTask(item) }, colors = model.colors) { forms.task(item) } } }
                     }
                 }
             }
         }
     }
-    task?.let { TaskForm(model, it) { task = null } }
     schoolTask?.let { item ->
         KantiSheet(onDismiss = { schoolTask = null }) {
             SheetTitle(item.title) { schoolTask = null }
@@ -563,11 +561,10 @@ private fun DetailLine(icon: androidx.compose.ui.graphics.vector.ImageVector, te
 
 @Composable
 fun AgendaDetails(model: CompanionModel, entry: AgendaEntry, onDismiss: () -> Unit) {
-    var edit by remember { mutableStateOf(false) }
+    val forms = LocalEntryForms.current
     // The school the sheet was opened for, also if another one is chosen while it is open.
     val school = remember(entry) { model.listView }
-    if (entry.task != null) { TaskForm(model, entry.task, onDismiss); return }
-    if (edit && entry.local != null) { EventForm(model, entry.local, onDismiss); return }
+    if (entry.task != null) { LaunchedEffect(entry) { forms.task(entry.task); onDismiss() }; return }
     val scheme = MaterialTheme.colorScheme
     KantiSheet(onDismiss = onDismiss) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
@@ -590,7 +587,7 @@ fun AgendaDetails(model: CompanionModel, entry: AgendaEntry, onDismiss: () -> Un
             if (description.isNotBlank()) DetailLine(Icons.AutoMirrored.Outlined.Notes, description)
             if (entry.school?.isCancelled() == true) Box(Modifier.padding(top = 10.dp)) { InfoBanner(t(R.string.this_lesson_is_cancelled), "", tone = StateTone.Error) }
             if (entry.local != null) {
-                PrimaryButton(t(R.string.edit_event), { edit = true }, Modifier.fillMaxWidth().padding(top = 20.dp), icon = Icons.Outlined.Edit)
+                PrimaryButton(t(R.string.edit_event), { forms.event(entry.local); onDismiss() }, Modifier.fillMaxWidth().padding(top = 20.dp), icon = Icons.Outlined.Edit)
                 if (entry.local.notePath.isNotBlank()) SecondaryButton(t(R.string.open_linked_note), { onDismiss(); model.openNote(entry.local.notePath) }, Modifier.fillMaxWidth().padding(top = 10.dp))
             }
             if (entry.school != null && entry.kind == AgendaKind.Exam) {

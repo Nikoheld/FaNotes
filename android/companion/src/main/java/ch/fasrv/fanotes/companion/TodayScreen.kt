@@ -136,7 +136,7 @@ fun TodayScreen(model: CompanionModel) {
         examsFirst(upNext(model.tasks.filter { it.id !in inHero }, upcomingExams(agenda, today, clockNow, next?.key), today, showTasks = "tasks" in cards, showExams = "exam" in cards))
     }
     var selected by remember { mutableStateOf<AgendaEntry?>(null) }
-    var task by remember { mutableStateOf<HomeworkTask?>(null) }
+    val forms = LocalEntryForms.current
     val recent = remember(model.tree) { flattenNotes(model.tree).sortedByDescending { it.modifiedAt }.take(TODAY_NOTES_LIMIT) }
     var allowed by remember { mutableStateOf(CompanionAlerts.notificationsAllowed(context)) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -182,7 +182,7 @@ fun TodayScreen(model: CompanionModel) {
                         val laterNote = remember(entry.key, model.tree) { LessonNotes.noteFor(entry, flattenNotes(model.tree)) }
                         Box {
                             NextHero(model, entry, now, zone, heroLessons, heroTasks, laterNote,
-                                onLesson = { selected = it }, onOpen = { model.openPlanner() }, onTask = { task = it })
+                                onLesson = { selected = it }, onOpen = { model.openPlanner() }, onTask = forms.task)
                             if (LocalCompanionSemantics.current.snow && model.snowfall && !LocalKantiMotion.current.reduced) Snowfall(Modifier.matchParentSize().clip(MaterialTheme.shapes.extraLarge))
                         }
                         if (gapUnread) StatusLine(t(R.string.unread_before_next), StateTone.Warning, Modifier.padding(top = Space.sm, start = Space.xs))
@@ -227,7 +227,7 @@ fun TodayScreen(model: CompanionModel) {
                         upNextRows.forEachIndexed { index, row ->
                             if (index > 0) FineDivider(0.dp)
                             when (row) {
-                                is UpNextItem.Task -> TodayTaskRow(row.task, row.day, today, model.colors, { model.toggleTask(row.task) }) { task = row.task }
+                                is UpNextItem.Task -> TodayTaskRow(row.task, row.day, today, model.colors, { model.toggleTask(row.task) }) { forms.task(row.task) }
                                 is UpNextItem.Exam -> TodayExamRow(model, row.entry, today) { selected = row.entry }
                             }
                         }
@@ -278,7 +278,6 @@ fun TodayScreen(model: CompanionModel) {
         }
     }
     selected?.let { AgendaDetails(model, it) { selected = null } }
-    task?.let { TaskForm(model, it) { task = null } }
 }
 
 /** "At a glance": up to three numbers in one slim strip, and school updates as a text link when a fourth entry applies. */
