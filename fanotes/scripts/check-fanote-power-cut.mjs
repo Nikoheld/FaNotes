@@ -518,7 +518,7 @@ await test('the archive is synced to the disk before it takes the place of the n
   const a = await opened()
   const events = []
   const open = fsp.open
-  const link = fs.linkSync
+  const rename = fs.renameSync
   fsp.open = async (target, ...rest) => {
     const handle = await open(target, ...rest)
     const sync = handle.sync.bind(handle)
@@ -526,14 +526,14 @@ await test('the archive is synced to the disk before it takes the place of the n
     return handle
   }
   // The finished file gets the name of the note (replace-read-worker.cjs).
-  fs.linkSync = (from, to) => { if (to === a.file) events.push('name'); return link(from, to) }
+  fs.renameSync = (from, to) => { if (to === a.file) events.push('name'); return rename(from, to) }
   try {
     await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
     events.length = 0
     await a.sessions.pack(a.file)
   } finally {
     fsp.open = open
-    fs.linkSync = link
+    fs.renameSync = rename
   }
   // First session.json says which archive is about to be written (other), then the archive itself.
   assert.deepEqual(events.slice(0, 4), ['sync other', 'sync temp', 'name', 'sync folder'])

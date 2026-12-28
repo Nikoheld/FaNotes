@@ -1,8 +1,8 @@
 // Test only, loaded into the app with NODE_OPTIONS=--require: holds one write of a note's file at a moment another program (or
 // the sync) could choose. The folder FANOTES_TEST_HOLD_WRITE takes the orders:
-//   arm.json  { "file": "X.famd", "at": "gap" }   the next write of that file waits after its last look at the file, right before the rename
+//   arm.json  { "file": "X.famd", "at": "gap" }   the next write of that file waits after the app's last look at the file, right before it is replaced
+//                                            (a file in the vault: before the thread that replaces it looks once more)
 //             { "file": "X.famd", "at": "look" }  ... before that look: what is put there meanwhile has to be seen
-//             { "file": "X.famd", "at": "free" }  ... while the old version is set aside and the name is free
 //   held      written by the app once a write waits; `release` lets it go on (after 20 s it goes on by itself).
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
@@ -31,13 +31,17 @@ if (directory && process.versions.electron && process.type !== 'renderer') {
     return rename(from, to)
   }
   // The save of a file in the vault (electron/replace-read-worker.cjs, a thread of its own that may stand still).
-  const { linkSync, renameSync } = fs
+  const { lstatSync } = fs
   const holdThread = () => {
     fs.rmSync(at('arm.json'), { force: true })
     fs.writeFileSync(at('held'), '')
     for (const end = Date.now() + 20_000; !fs.existsSync(at('release')) && Date.now() < end;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
   }
-  const heldAt = (file, where) => { const now = require('node:worker_threads').isMainThread ? null : order(); return now?.at === where && path.basename(String(file)) === now.file }
-  fs.renameSync = (from, to) => { if (heldAt(from, 'gap') || heldAt(to, 'gap')) holdThread(); return renameSync(from, to) }
-  fs.linkSync = (from, to) => { if (heldAt(to, 'free')) holdThread(); return linkSync(from, to) }
+  if (!require('node:worker_threads').isMainThread) {
+    fs.lstatSync = (file, ...rest) => {
+      const now = order()
+      if (now?.at === 'gap' && path.basename(String(file)) === now.file) holdThread()
+      return lstatSync(file, ...rest)
+    }
+  }
 }

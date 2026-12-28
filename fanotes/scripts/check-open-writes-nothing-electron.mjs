@@ -332,7 +332,7 @@ const marksOf = (view) => view.evaluate(() => {
 const marksApart = (left, right) => (Object.keys(left).sort().join() === Object.keys(right).sort().join() ? Math.max(...Object.entries(left).flatMap(([key, spot]) => spot.map((value, k) => Math.abs(value - right[key][k])))) : Infinity)
 
 const againPart = async () => {
-  const cases = ['Mehr', 'Weg', 'Kasten', 'Neu', 'Gross', 'Wechsel', 'Teilung', 'Vorher', 'Gleich', 'Dazwischen', 'Luecke', 'Frei']
+  const cases = ['Mehr', 'Weg', 'Kasten', 'Neu', 'Gross', 'Wechsel', 'Teilung', 'Vorher', 'Gleich', 'Dazwischen', 'Luecke']
   const profile = createProfile('open-writes-again-', { shapeSnapSensitivity: 0, beautifyHandwriting: false })
   const at = (name) => path.join(profile.vault, `${name}.famd`)
   writeNotes(profile.vault, ['Mitte', 'Anfang'])
@@ -509,11 +509,12 @@ const againPart = async () => {
       await same('Dazwischen', 'a version between the link and the ink', wanted, 7)
     })
     // Another program (a cloud folder's client, FaNotes on another computer with the same network folder) is in no lock of ours. It
-    // replaces the file after the app's last look at it, or in the moment the name is free (electron/replace-read.cjs).
-    for (const [name, where, label] of [['Luecke', 'gap', 'another program, right before the file is replaced'], ['Frei', 'free', 'another program, while the name is free']]) await run(name, async () => {
+    // replaces the file after the app's last look at it (electron/replace-read.cjs).
+    await run('Luecke', async () => {
+      const name = 'Luecke'
       const wanted = await opened(name)
       const other = oneMore(name)
-      held.arm(`${name}.famd`, where)
+      held.arm(`${name}.famd`, 'gap')
       await stroke(300, 700)
       await held.reached()
       put(name, other)
@@ -522,7 +523,7 @@ const againPart = async () => {
       await bothSaved(name)
       await sleep(3000)
       await view.keyboard.press('Control+d')
-      await same(name, label, wanted, 7)
+      await same(name, 'another program, after the last look at the file', wanted, 7)
     })
     await quit(app, view)
   } finally { await stop(app, browser); profile.dispose() }

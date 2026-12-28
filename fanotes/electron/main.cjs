@@ -99,7 +99,7 @@ const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
-const { noticeSetAside, replaceRead, setAsideOf } = require('./replace-read.cjs')
+const { replaceRead } = require('./replace-read.cjs')
 const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
 const { refreshLinuxLauncherIcon, refreshWindowsLauncherIcons } = require('./launcher-icons.cjs')
@@ -1701,9 +1701,6 @@ async function atomicWrite(targetPath, data, options = {}) {
   return atomicWriteFile(targetPath, data, options)
 }
 
-/** In FaNotes' own folder of a vault (`.fanotes`): no file list shows it, so a file set aside there would not be found again. */
-const isInternalVaultFile = (target) => path.dirname(target).split(path.sep).includes(INTERNAL_VAULT_DIRECTORY)
-
 async function atomicWriteFile(targetPath, data, options = {}) {
   const directory = path.dirname(targetPath)
   const temporaryPath = path.join(
@@ -1744,7 +1741,7 @@ async function atomicWriteFile(targetPath, data, options = {}) {
     const alone = options.unchangedSince !== undefined && Boolean(fanoteVaultInstance?.isWorkPath(targetPath))
     if (alone) await look()
     if (options.exclusive) await publishNewFile(temporaryPath, targetPath)
-    else if (options.unchangedSince !== undefined && !alone) await replaceRead(temporaryPath, targetPath, look, { setAside: !isInternalVaultFile(targetPath) })
+    else if (options.unchangedSince !== undefined && !alone) await replaceRead(temporaryPath, targetPath, look)
     else await renameWithRetry(temporaryPath, targetPath)
 
     // Windows cannot open a directory with fs.open (EISDIR/EPERM), so the attempt
@@ -4129,7 +4126,7 @@ async function keepArrivedVersion(target, source) {
 
 async function writeArrivedVersion(target, source) {
   if (fanoteVaultInstance?.isWorkPath(target)) return fanoteVaultInstance.keepVersion(target, source)
-  const { conflictCopyPath } = require('./conflict-copy.cjs')
+  const { conflictCopyPath } = require('./fanote-sessions.cjs')
   const first = conflictCopyPath(target, require('node:os').hostname())
   for (let count = 1; count < 100; count += 1) {
     const copy = count === 1 ? first : `${first.slice(0, -').famd'.length)} ${count}).famd`
@@ -7028,7 +7025,6 @@ function registerIpcHandlers() {
     const walk = async (directory, prefix, depth) => {
       if (depth > 4 || out.length > 20000) return
       for (const entry of await fsp.readdir(directory, { withFileTypes: true })) {
-        if (setAsideOf(entry.name)) noticeSetAside(path.join(directory, entry.name))
         if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
         const relative = prefix ? `${prefix}/${entry.name}` : entry.name
         if (entry.isDirectory()) await walk(path.join(directory, entry.name), relative, depth + 1)
@@ -9947,7 +9943,7 @@ function registerIpcHandlers() {
     // reloads (or waits to merge in) its open working copy at once.
     ...fanoteSyncHooks(),
     holdWrite: testSyncWriteHold(),
-    setsAside: true,
+    replaceFile: replaceRead,
     vaultRoot: () => assertCurrentVaultRoot(),
     userDataDirectory: app.getPath('userData'),
     safeStorage,

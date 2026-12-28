@@ -40,7 +40,6 @@ on:
       - 'fanotes/scripts/lib/local-http.mjs'
       - 'fanotes/electron/exclusive-publish.cjs'
       - 'fanotes/electron/replace-read*.cjs'
-      - 'fanotes/electron/conflict-copy.cjs'
       - 'fanotes/scripts/build-fanote-icon.mjs'
       - 'fanotes/electron/protocol-handler.cjs'
       - 'fanotes/packaging/**'

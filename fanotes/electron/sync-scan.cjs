@@ -6,7 +6,6 @@
 
 const fsp = require('node:fs/promises')
 const path = require('node:path')
-const { setAsideOf } = require('./replace-read.cjs')
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads')
 
 const INTERNAL_DIRECTORY = '.fanotes'
@@ -20,16 +19,6 @@ const incomplete = () => {
   const error = new Error('Der Vault wurde unvollständig gelesen.')
   error.code = 'EINCOMPLETE'
   return error
-}
-
-/** The entry `name` of a folder once the save that holds it aside is over; none when it does not come back. */
-const afterItsSave = async (directory, name) => {
-  for (let look = 0; look < 5; look += 1) {
-    const info = await fsp.lstat(path.join(directory, name)).catch(() => null)
-    if (info) return [{ name, isFile: () => info.isFile(), isDirectory: () => info.isDirectory(), isSymbolicLink: () => info.isSymbolicLink() }]
-    await new Promise((resolve) => { setTimeout(resolve, 40) })
-  }
-  return []
 }
 
 /**
@@ -51,11 +40,6 @@ async function scanDirectory(root, directories, logical, depth, out, linkedFolde
     } catch (error) {
       if (error?.code === 'ENOENT' && (depth > 0 || merged)) continue
       throw incomplete()
-    }
-    // In the middle of a save a note is under a hidden name for a moment (replace-read.cjs): listed right then, it is not missing.
-    for (const { name } of entries) {
-      const note = setAsideOf(name)
-      if (note && !entries.some((entry) => entry.name === note)) entries.push(...await afterItsSave(directory, note))
     }
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue

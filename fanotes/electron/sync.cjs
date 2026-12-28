@@ -20,7 +20,6 @@ const { isWindowsUnsafePath } = require('./entry-names.cjs')
 const { storedStateShowsSync } = require('./syncHistory.mjs')
 const { scanVault } = require('./sync-scan.cjs')
 const { sameFileIdentity } = require('./note-save-guard.cjs')
-const { replaceRead } = require('./replace-read.cjs')
 
 // The engine enforces the limit the server states (GET /account usage.maxFileBytes, 100 MiB when it says nothing, at
 // most 1 GiB); the host only has to be able to carry a file of that size (Node's readFile stops at 2 GiB).
@@ -251,9 +250,9 @@ const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root
  *   called after sync wrote a `.fanote` (a download, a merge): the session layer reloads clean working copies
  * @param {(relativePath: string) => void | Promise<void>} [deps.afterRemove]
  *   called after sync removed a `.fanote` that existed
- * @param {boolean} [deps.setsAside]
- *   the app lists the vault's folders and puts back what an interrupted write left aside (replace-read.cjs). Without it a
- *   write looks at the file and renames over it, one right after the other
+ * @param {(temporary: string, target: string, look: () => Promise<import('node:fs').Stats | null>) => Promise<void>} [deps.replaceFile]
+ *   the app: replace-read.cjs, whose thread may stand still on a drive that hangs. The folder sync has no such thread, so it looks
+ *   and renames without blocking its other work
  * @param {(relativePath: string) => Promise<void>} [deps.holdWrite]
  *   app checks only: awaited in the write queue before the compare-and-swap, so a check can type at that very moment
  */
@@ -299,7 +298,9 @@ async function vaultHasSyncHistory(userDataDirectory, vaultRoot) {
 /** Linux: FAT, exFAT and FUSE (USB sticks, cards, some network folders) give a folder another number after a remount. */
 const RENUMBERING_FILE_SYSTEMS = new Set([0x4d44, 0x2011bab0, 0x65735546])
 
-function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringReady = async () => true, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeRename = null, beforeScan = async () => undefined, aroundArchiveWrite = (_root, _relativePath, write) => write(), afterWrite = () => undefined, afterRemove = () => undefined, setsAside = false, holdWrite = async () => undefined, platform = process.platform }) {
+const lookAndRename = async (temporary, target, look) => { await look(); await renameWithRetry(temporary, target) }
+
+function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringReady = async () => true, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeRename = null, beforeScan = async () => undefined, aroundArchiveWrite = (_root, _relativePath, write) => write(), afterWrite = () => undefined, afterRemove = () => undefined, replaceFile = lookAndRename, holdWrite = async () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
     if (typeof vaultId !== 'string' || !/^[a-f0-9]{16,64}$/u.test(vaultId)) throw new Error('Ungültige Vault-ID.')
@@ -510,14 +511,13 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
         const read = guarded && exists ? await fsp.lstat(target) : null
         if (guarded && (expect.sha256 === null ? exists : !exists || !await holdsExpected())) throw stale()
         if (exists) await beforeReplace(root, normalized, bytes)
-        // Another program is in no queue of ours: only the file that was compared is replaced (replace-read.cjs).
+        // Another program is in no queue of ours: the file that was compared is looked at again right before it is replaced.
         const look = async () => {
           const now = await fsp.lstat(target).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
           if (Boolean(now) !== exists || (now && !sameFileIdentity(now, read) && !(now.isFile() && await holdsExpected()))) throw stale()
           return now
         }
-        const replace = (temporary) => (setsAside ? replaceRead(temporary, target, look, { setAside: !normalized.startsWith('.') }) : look().then(() => renameWithRetry(temporary, target)))
-        const publish = guarded ? (temporary) => replace(temporary).catch((error) => { throw error?.code === 'EEXIST' ? stale() : error }) : undefined
+        const publish = guarded ? (temporary) => replaceFile(temporary, target, look).catch((error) => { throw error?.code === 'EEXIST' ? stale() : error }) : undefined
         await atomicWriteBytes(target, bytes, Number(mtimeMs), base, beforeRename && (() => beforeRename(root, normalized)), publish)
         const info = await fsp.lstat(target)
         return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }

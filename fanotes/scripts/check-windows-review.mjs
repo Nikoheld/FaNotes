@@ -107,7 +107,8 @@ for (const file of ['sync.cjs', 'note-history.cjs', 'onenote-importer.cjs']) {
   assert.match(readFileSync(join(appRoot, 'electron', file), 'utf8'), /renameWithRetry\(/u, `${file} retries busy renames`)
 }
 assert.match(readFileSync(join(appRoot, 'electron', 'local-mcp-vault.cjs'), 'utf8'), /await replaceRead\(/u, 'a note the AI access changes is replaced with retries')
-assert.match(readFileSync(join(appRoot, 'electron', 'replace-read.cjs'), 'utf8'), /retryWhileBusy\(\(\) => step\(/u, 'and so is every note')
+assert.match(readFileSync(join(appRoot, 'electron', 'replace-read.cjs'), 'utf8'), /retryWhileBusy\(\(\) => runStep\(/u, 'and so is every note')
+assert.match(main, /createSyncHost\(\{[\s\S]*?\n    replaceFile: replaceRead,\n/u, 'and what the sync downloads')
 // Relaunch arguments follow the CommandLineToArgvW rules: the PowerShell helper doubles backslashes before a quote
 // and before the closing quote. Take the two -replace patterns from the helper source and check them with a decoder.
 {

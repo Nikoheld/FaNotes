@@ -1,16 +1,15 @@
 // Another program (a cloud folder's client, an editor, FaNotes on another computer with the same network folder) writes a note at
-// the very moment the app saves it. Its text is never lost. In the real app, over the calls the window makes; the save is held at
-// that moment.
+// nearly the same moment as the app: after the app's last look at the file, before the file is replaced. In the real app, over the calls
+// the window makes; the save is held at that moment.
 //   a save that knows its version is refused; one that knows none puts the other text into the history first
-//   both also while the name of the file is free (electron/replace-read.cjs)
+//   during 200 saves another program lists the folder all the time and always finds the note (electron/replace-read.cjs)
 //   a `.famd` saved by itself keeps the `.md` beside it alike: not over a text of another program, and in turn with a save of the `.md`
-//   the app was stopped with a note set aside: the note is back after the start
 // Run: node scripts/check-other-programs-electron.mjs
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, sleep, stop } from './lib/desktop-flow.mjs'
 import { holdNoteWrite } from './lib/hold-note-write.mjs'
 
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -32,15 +31,13 @@ const profile = createProfile('other-programs-', {})
 const file = (name) => path.join(profile.vault, name)
 const read = (name) => fs.readFileSync(file(name), 'utf8')
 const put = (name, text) => { const temporary = path.join(profile.temporary, 'fremd.new'); fs.writeFileSync(temporary, text); fs.renameSync(temporary, file(name)) }
-for (const name of ['Bekannt', 'Bekannt frei', 'Unbekannt', 'Unbekannt frei', 'Zurueck']) fs.writeFileSync(file(`${name}.md`), textOf(name))
+for (const name of ['Bekannt', 'Unbekannt', 'Immer']) fs.writeFileSync(file(`${name}.md`), textOf(name))
 for (const name of ['Gleich', 'Anders', 'Lücke', 'Reihe']) {
   fs.writeFileSync(file(`${name}.md`), textOf(name))
   fs.writeFileSync(file(`${name}.famd`), serializeFamd(textOf(name), { ...emptyFamdPayload(AT), ink }))
 }
 fs.writeFileSync(file('Gleich.md'), textOf('Gleich').replaceAll('\n', '\r\n'))
 fs.writeFileSync(file('Anders.md'), textOf('Anders', '\nvon einem anderen Programm\n'))
-// As a computer leaves it that stopped in the middle of a save.
-fs.renameSync(file('Zurueck.md'), file('.fanotes-aside-0123456789ab.Zurueck.md.tmp'))
 /** Every text the version history holds. */
 const history = () => { const folder = file('.fanotes/history'); return fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }).map((name) => path.join(folder, String(name))).filter((name) => name.endsWith('.md')).map((name) => fs.readFileSync(name, 'utf8')) : [] }
 
@@ -59,29 +56,47 @@ try {
     return state
   }
 
-  const back = await until(() => fs.existsSync(file('Zurueck.md')), 'the note is back', 20_000).catch(() => false)
-  ok('a note set aside when the computer stopped is back after the start', Boolean(back) && read('Zurueck.md') === textOf('Zurueck') && !fs.readdirSync(profile.vault).some((name) => name.includes('aside')), fs.readdirSync(profile.vault).join(' '))
+  held.arm('Bekannt.md', 'gap')
+  const first = save('Bekannt.md', textOf('Bekannt', '\nhier\n'), textOf('Bekannt'))
+  await held.reached()
+  put('Bekannt.md', textOf('Bekannt', '\nfremd\n'))
+  held.release()
+  const refused = await first.end
+  ok('another text after the last look at the file: the save is refused and that text stays', /NOTE_STALE/u.test(refused) && read('Bekannt.md') === textOf('Bekannt', '\nfremd\n'), refused)
 
-  for (const [suffix, where] of [['', 'gap'], [' frei', 'free']]) {
-    const when = where === 'gap' ? 'right before the file is replaced' : 'while the name is free'
-    const known = `Bekannt${suffix}`
-    held.arm(`${known}.md`, where)
-    const first = save(`${known}.md`, textOf(known, '\nhier\n'), textOf(known))
-    await held.reached()
-    put(`${known}.md`, textOf(known, '\nfremd\n'))
-    held.release()
-    const said = await first.end
-    ok(`another text ${when}: the save is refused and that text stays`, /NOTE_STALE/u.test(said) && read(`${known}.md`) === textOf(known, '\nfremd\n'), said)
+  held.arm('Unbekannt.md', 'gap')
+  const second = save('Unbekannt.md', textOf('Unbekannt', '\nhier\n'))
+  await held.reached()
+  put('Unbekannt.md', textOf('Unbekannt', '\nfremd\n'))
+  held.release()
+  const answer = await second.end
+  ok('the same with a save that knows no version: written, the other text is in the history', answer === 'saved' && read('Unbekannt.md') === textOf('Unbekannt', '\nhier\n') && history().some((text) => text === textOf('Unbekannt', '\nfremd\n')), `${answer}, ${history().length} versions`)
 
-    const unknown = `Unbekannt${suffix}`
-    held.arm(`${unknown}.md`, where)
-    const second = save(`${unknown}.md`, textOf(unknown, '\nhier\n'))
-    await held.reached()
-    put(`${unknown}.md`, textOf(unknown, '\nfremd\n'))
-    held.release()
-    const answer = await second.end
-    ok(`another text ${when}, and a save that knows no version: written, the other text is in the history`, answer === 'saved' && read(`${unknown}.md`) === textOf(unknown, '\nhier\n') && history().some((text) => text === textOf(unknown, '\nfremd\n')), `${answer}, ${history().length} versions`)
-  }
+  // A cloud folder's client that lists the folder at the wrong moment takes a missing name for a deleted note.
+  const lister = spawn(process.execPath, ['-e', `
+    const fs = require('node:fs')
+    let listed = 0, missing = 0, end = false
+    process.on('message', () => { end = true })
+    process.send('ready')
+    const round = () => {
+      for (let k = 0; k < 50; k += 1) { listed += 1; if (!fs.readdirSync(process.argv[1]).includes('Immer.md')) missing += 1 }
+      if (end) process.send({ listed, missing }, () => process.exit())
+      else setImmediate(round)
+    }
+    round()
+  `, profile.vault], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
+  try {
+    const message = () => new Promise((resolve, reject) => { lister.once('message', resolve); lister.once('exit', () => reject(new Error('the listing program ended'))) })
+    await message()
+    const failures = await view.evaluate(async (text) => {
+      const said = []
+      for (let k = 1; k <= 200; k += 1) await window.fanotes.writeFile('Immer.md', `${text}\nFassung ${k}\n`).catch((error) => said.push(String(error?.message ?? error)))
+      return said
+    }, textOf('Immer'))
+    lister.send('end')
+    const { listed, missing } = await message()
+    ok('200 saves: a program that lists the folder all the time always finds the note', !failures.length && listed > 1000 && missing === 0 && read('Immer.md') === textOf('Immer', '\nFassung 200\n'), `missing in ${missing} of ${listed} listings, ${failures.length} saves failed ${failures[0] ?? ''}`)
+  } finally { lister.kill() }
 
   const bodyOf = (name) => parseFamd(read(`${name}.famd`)).markdown.trimEnd()
   const said = await save('Gleich.famd', textOf('Gleich', '\nneu\n')).end
@@ -93,7 +108,7 @@ try {
   await held.reached()
   put('Lücke.md', textOf('Lücke', '\nfremd\n'))
   held.release()
-  ok('another program writes the .md right before it is made alike: its text stays, and the save has not failed', await between.end === 'saved' && read('Lücke.md') === textOf('Lücke', '\nfremd\n') && bodyOf('Lücke') === textOf('Lücke', '\nneu\n').trimEnd(), JSON.stringify(read('Lücke.md')))
+  ok('another program writes the .md after the last look at it: its text stays, and the save has not failed', await between.end === 'saved' && read('Lücke.md') === textOf('Lücke', '\nfremd\n') && bodyOf('Lücke') === textOf('Lücke', '\nneu\n').trimEnd(), JSON.stringify(read('Lücke.md')))
 
   // A save of the `.md` from another window at the same time: one after the other, the later one is what stays.
   held.arm('Reihe.md', 'gap')
@@ -105,7 +120,7 @@ try {
   held.release()
   const ends = [await alike.end, await typed.end]
   ok('the .md is saved by another window at that moment: that save waits, and its text stays', !early && ends.every((end) => end === 'saved') && read('Reihe.md') === textOf('Reihe', '\nim anderen Fenster\n') && parseFamd(read('Reihe.famd')).payload.ink.strokes.length === 2, JSON.stringify([early, ends, read('Reihe.md')]))
-  ok('nothing is left aside', !fs.readdirSync(profile.vault).some((name) => /aside|Konflikt/u.test(name)), fs.readdirSync(profile.vault).join(' '))
+  ok('nothing is left behind', !fs.readdirSync(profile.vault).some((name) => /\.tmp$|Konflikt/u.test(name)), fs.readdirSync(profile.vault).join(' '))
   await quit(app, view)
 } finally { await stop(app, browser); profile.dispose() }
 console.log(`other programs electron: ${count() - failed()}/${count()} checks passed`)
