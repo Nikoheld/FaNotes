@@ -40,7 +40,8 @@ const NOTES = [
   { name: 'Bild', text: 'Kurzer Text', picture: true }, { name: 'Alt', text: LONG, old: true },
 ]
 const only = process.env.FANOTES_FOLD_NOTES?.split(',')
-const notes = NOTES.filter(({ name }) => !only || only.includes(name))
+// The old note first: a restart (the others need one) turns the files of this vault into .fanote, where statistics alone are not packed.
+const notes = NOTES.filter(({ name }) => !only || only.includes(name)).sort((left, right) => Number(Boolean(right.old)) - Number(Boolean(left.old)))
 
 const sheets = inVault(path.join('.fanotes', 'worksheets'))
 fs.mkdirSync(sheets, { recursive: true })

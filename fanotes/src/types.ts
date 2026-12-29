@@ -1080,7 +1080,7 @@ export type FaNotesApi = {
   }>
   /** `expect`: fingerprints (noteTextFingerprint) of the texts the file may hold; another one refuses the save (NOTE_STALE).
    * `statisticsOnly`: nobody edited the note, only its page statistics moved on (desktop: the sync does not wait for it).
-   * `untouched`: the text is the one the tab read or saved last, so the file of a note keeps its own to the last byte (desktop). */
+   * `untouched`: the text is the one the tab read or saved last, so the file keeps its own to the last byte and nothing else is added to the note (desktop). */
   writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean; untouched?: boolean; /** The version of the handwriting (`inkVersion`) the one in `content` was made from. */ inkBase?: string }) => Promise<{ modifiedAt: string }>
   handwritingLearning?: (op?: 'snapshot' | 'scan' | 'enabled' | 'templates' | 'retrieve', value?: unknown) => Promise<import('./lib/personalHandwritingClient').LearningSnapshot | null>
   readRecognitionModel?: () => Promise<string | null>

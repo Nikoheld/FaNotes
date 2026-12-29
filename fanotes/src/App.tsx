@@ -4165,7 +4165,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       const statisticsOnly = isStatisticsOnlySave({ untyped: options?.untyped, quiet: options?.quiet, historyInk: Boolean(historyInk), pdf: isPdfNotePath(path), content, savedContent: loaded?.savedContent })
       // Also when the tab closes or the app quits: writing the text again would tidy up its end, and a note that was only looked at would be a changed one.
-      const untouched = !historyInk && !isPdfNotePath(path) && content === tabsRef.current.find((candidate) => candidate.path === path)?.savedContent
+      const untouched = !historyInk && content === tabsRef.current.find((candidate) => candidate.path === path)?.savedContent
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       if (!statistics) noteOwnWrite(path, visibleContent)
