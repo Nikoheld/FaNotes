@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { dateLabel } from '../lib/i18n'
 import { renderMarkdown, type MarkdownHooks } from '../lib/markdown'
-import { collectPages, readFamd, type InkDoc } from '../lib/famd'
+import { collectPages, readFamd, splitPayload, type InkDoc } from '../lib/famd'
 import { holdReload } from '../lib/update'
 import { renderPage } from '../lib/inkRender'
 import { readStoryText, type StoryText } from '../lib/story'
@@ -12,7 +12,7 @@ import type { VaultEntry } from '../vault/client'
 import { VaultError } from '../vault/client'
 import { openArchiveView, type ArchivePictures, type ArchiveView } from '../vault/archiveView'
 import { textOf } from '../vault/files'
-import { saveNoteText } from '../vault/noteSave'
+import { editableText, saveNoteText } from '../vault/noteSave'
 import {
   buildTextIndex, bytesToDataUrl, countIn, folderContents, libraryNotes, mimeOf, readTrash, resolveVaultPath, resolveWikiLink, searchNotes, sortNotes,
   type LibNote, type NoteSort, type TrashItem, fileDay } from '../vault/notes'
@@ -129,15 +129,19 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, e
     return () => { editorFor.current = ''; onDiscarded() }
   }, [editing, editorFor, note.path, onDiscarded])
   const [draft, setDraft] = useState(kept?.draft ?? '')
+  // The whole file the edit started from, and what the editor showed of it.
   const [base, setBase] = useState(kept?.base ?? '')
+  const changed = useMemo(() => draft !== editableText(base), [draft, base])
   useEffect(() => {
-    if (editing && draft !== base) drafts.set(note.path, { draft, base })
+    if (editing && changed) drafts.set(note.path, { draft, base })
     // The page shows the note anew once the editor is closed (it may be gone from the list).
     else if (drafts.delete(note.path) && !editing) onDiscarded()
-  }, [drafts, note.path, editing, draft, base, onDiscarded])
+  }, [drafts, note.path, editing, changed, draft, base, onDiscarded])
   const [status, setStatus] = useState<'' | 'saving' | 'saved' | 'conflict' | 'failed'>('')
   const [message, setMessage] = useState('')
-  const text = textOf(file.bytes) ?? ''
+  const source = textOf(file.bytes) ?? ''
+  // An old note can hold its drawing in the file itself: it is shown as a drawing, and the editor leaves it alone.
+  const { text, drawing } = useMemo(() => splitPayload(source), [source])
   const hooks = useMemo<MarkdownHooks>(() => ({
     image: (src, alt) => {
       if (/^[a-z][a-z0-9+.-]*:/iu.test(src)) return <span className="muted">{alt || src}</span>
@@ -151,7 +155,7 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, e
     noteExists: (target) => resolveWikiLink(target, notes) !== null,
   }), [backend, note.path, notes, paths, onOpen])
   const body = useMemo(() => renderMarkdown(text, hooks), [text, hooks])
-  const startEditing = () => { setDraft(text); setBase(text); setStatus(''); setMessage(''); setEditing(true) }
+  const startEditing = () => { setDraft(editableText(source)); setBase(source); setStatus(''); setMessage(''); setEditing(true) }
   const save = async () => {
     setStatus('saving')
     try {
@@ -180,16 +184,16 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, e
         <div className="note-tools">
           {editing ? (
             <>
-              <Button icon="check" disabled={status === 'saving' || draft === base} onClick={() => void save()}>{status === 'saving' ? t.vaultBusy : t.saveNote}</Button>
+              <Button icon="check" disabled={status === 'saving' || !changed} onClick={() => void save()}>{status === 'saving' ? t.vaultBusy : t.saveNote}</Button>
               <Button tone="quiet" onClick={() => setEditing(false)}>{t.cancel}</Button>
-              {draft !== base ? <span className="muted small">{t.noteUnsaved}</span> : null}
+              {changed ? <span className="muted small">{t.noteUnsaved}</span> : null}
             </>
           ) : writable ? <Button tone="outline" icon="edit" onClick={startEditing}>{t.editNote}</Button> : null}
           {status === 'saved' && !editing ? <span className="muted small" role="status">{t.noteSaved}</span> : null}
         </div>
       ) : null}
       {message && status !== 'saved' ? <Banner tone="danger" icon="warning" action={status === 'conflict' ? <Button tone="outline" onClick={() => { setEditing(false); setStatus(''); setMessage(''); setReloadKey((value) => value + 1) }}>{t.noteReload}</Button> : undefined}>{message}</Banner> : null}
-      {editing ? <textarea className="note-editor" aria-label={t.editNote} value={draft} onChange={(event) => setDraft(event.target.value)} spellCheck /> : <article className="md">{body}</article>}
+      {editing ? <textarea className="note-editor" aria-label={t.editNote} value={draft} onChange={(event) => setDraft(event.target.value)} spellCheck /> : <><article className="md">{body}</article>{drawing ? <InkPages source={source} /> : null}</>}
     </>
   )
 }

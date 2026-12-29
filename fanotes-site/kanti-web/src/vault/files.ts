@@ -2,6 +2,8 @@
 // written here with the same JSON shapes and the same paths. Parsers are as forgiving as the Kotlin ones
 // (a broken row is dropped, a broken file reads as empty); serializers keep the Kotlin field order.
 
+import { splitPayload } from '../lib/famd'
+
 export const SCHOOL_VAULT_DIR = '.fanotes/schulnetz/'
 export const GRADE_BOOK_PATH = '.fanotes/schulnetz/grade-book.json'
 export const HYPOTHETICAL_PATH = '.fanotes/schulnetz/hypothetical.json'
@@ -337,7 +339,11 @@ const blockRoot = (markdown: string, from: number): { root: Record<string, Json>
 const withBlock = (previous: string | null, marker: string, block: string, fresh: string): string => {
   if (previous === null || !previous.trim()) return fresh
   const start = previous.indexOf(marker)
-  if (start < 0) return `${previous}${previous.endsWith('\n\n') ? '' : previous.endsWith('\n') ? '\n' : '\n\n'}${block}\n`
+  if (start < 0) {
+    // A drawing inside the file is its end: the block goes before it.
+    const { text, drawing } = splitPayload(previous)
+    return `${text}${text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n'}${block}${drawing || '\n'}`
+  }
   const found = blockRoot(previous, start + marker.length)
   // The readers refuse such a file before anything is written; never replace it with a guess.
   if (!found) throw new Error('The marker block does not parse.')
