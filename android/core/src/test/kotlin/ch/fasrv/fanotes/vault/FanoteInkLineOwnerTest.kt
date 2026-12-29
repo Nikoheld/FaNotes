@@ -52,6 +52,7 @@ class FanoteInkLineOwnerTest {
         }
         fun run(vault: VaultIo = io, at: (MigrationItem) -> Unit = {}) =
             FanoteMigration(vault, work, FanoteTestVault.generator, deviceName = { "T" }, busyWaitMs = 0, checkpoint = at).run()
+        fun back() = FanoteMigration(io, work, FanoteTestVault.generator, deviceName = { "T" }, busyWaitMs = 0).revert()
 
         /** Every note file outside the backup -> what kind it is and which strokes it has, each as often as it is there. */
         fun holds(): Map<String, String> = io.walkFiles().map { it.path }
@@ -279,5 +280,78 @@ class FanoteInkLineOwnerTest {
         assertEquals(1, holds.values.count { "n2" in it }, "$holds")
         assertTrue(holds.values.none { it.startsWith("pdf") && "n" in it }, "$holds")
         v.root.toFile().deleteRecursively()
+    }
+
+    /** The note goes back beside a drawing that grew meanwhile and a new PDF of the name; what `X.md` in the vault says is not asked. */
+    @Test
+    fun convertBackLeavesTheGrownDrawingWithTheTextThatNamesIt() {
+        for (ending in listOf(".md", ".markdown")) {
+            val v = Vault("X$ending" to edited, "X.famd" to famd(drawn, "n1"))
+            assertTrue(v.run().finished)
+            v.put("X.famd", famd(drawn, "n1", "n2"))
+            v.put("X.pdf", pdf)
+            assertEquals(emptyList(), v.back().failed)
+            assertEquals(mapOf("X.famd" to "loose n1,n2", "X$ending" to "loose", "X.pdf" to "loose"), v.holds())
+            assertEquals(edited, v.io.read("X$ending")!!.decodeToString())
+            assertTrue(v.run().finished)
+            v.expect(ending, "X.fanote" to "markdown n1,n2", "X (2).fanote" to "pdf")
+        }
+    }
+
+    /** Without its line, or with that of another drawing, the note goes back under another name with the strokes it had. */
+    @Test
+    fun convertBackKeepsApartFromAGrownDrawingTheTextDoesNotName() {
+        for ((text, inFile) in listOf("one\n" + line("ink-other") to drawn, "one\n" to "", "one\n" to drawn)) {
+            val v = Vault("X.md" to text, "X.famd" to famd(inFile, "n1"))
+            assertTrue(v.run().finished)
+            v.put("X.famd", famd(inFile, "n1", "n2"))
+            v.put("X.pdf", pdf)
+            assertEquals(emptyList(), v.back().failed)
+            assertEquals(mapOf("X (2).famd" to "loose n1", "X (2).md" to "loose", "X.famd" to "loose n1,n2", "X.pdf" to "loose"), v.holds(), text)
+        }
+    }
+
+    /** Another text lies at the name of the note and names the drawing: that says nothing about the text that goes back. */
+    @Test
+    fun convertBackAsksTheTextOfTheArchiveNotTheOneInTheVault() {
+        val v = Vault("X.md" to "one\n", "X.famd" to famd(drawn, "n1"))
+        assertTrue(v.run().finished)
+        v.put("X.famd", famd(drawn, "n1", "n2"))
+        v.put("X.pdf", pdf)
+        v.put("X.md", edited)
+        assertEquals(emptyList(), v.back().failed)
+        assertEquals("one\n", v.io.read("X (2).md")!!.decodeToString())
+        assertEquals(edited, v.io.read("X.md")!!.decodeToString())
+        assertEquals(mapOf("X (2).famd" to "loose n1", "X (2).md" to "loose", "X.famd" to "loose n1,n2", "X.md" to "loose", "X.pdf" to "loose"), v.holds())
+        assertTrue(v.run().finished)
+        assertEquals(listOf("markdown n1", "markdown n1,n2", "pdf"), v.holds().values.sorted())
+    }
+
+    /** The other text of the name has the better claim on the grown drawing: it does not stay for the one that goes back. */
+    @Test
+    fun convertBackLeavesTheGrownDrawingToTheOtherTextThatClaimsIt() {
+        val mirrored = "# The other text\n" + line("ink-n")
+        val named = "two\n" + line("ink-n")
+        // The note that goes back, the text of the name that arrived meanwhile, and the text in the grown drawing.
+        val rows = listOf(
+            listOf(".md", edited, ".markdown", mirrored, mirrored), listOf(".markdown", edited, ".md", mirrored, mirrored),
+            listOf(".markdown", edited, ".md", named, drawn), listOf(".md", "one\n", ".markdown", named, drawn),
+        )
+        for ((ending, text, otherEnding, other, inFile) in rows) for (besidePdf in listOf(true, false)) {
+            val message = "$ending goes back, $otherEnding has $other, with a PDF: $besidePdf"
+            // The drawing had the text it has later, so that the bigger one holds all of it.
+            val v = Vault("X$ending" to text, "X.famd" to famd(inFile, "n1"))
+            assertTrue(v.run().finished, message)
+            v.put("X.famd", famd(inFile, "n1", "n2"))
+            v.put("X$otherEnding", other)
+            if (besidePdf) v.put("X.pdf", pdf)
+            assertEquals(emptyList(), v.back().failed, message)
+            assertEquals("loose n1", v.holds()["X (2).famd"], "$message ${v.holds()}")
+            assertTrue(v.io.exists("X (2)$ending"), message)
+            assertTrue(v.run().finished, message)
+            openVaultFanote(v.io, "X.fanote")!!.use { assertEquals(other, it.read("note.md").decodeToString(), message) }
+            assertEquals("markdown n1,n2", v.holds()["X.fanote"], "$message ${v.holds()}")
+            assertTrue(v.holds().values.none { it.startsWith("pdf") && "n" in it.removePrefix("pdf") }, message)
+        }
     }
 }

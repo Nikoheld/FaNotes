@@ -2565,8 +2565,10 @@ class FanoteMigration(
 
     /**
      * Whether the `.famd` at the place of [back] holds everything [back] has, strokes included, and more. For a PDF's own
-     * also: no text of the name claims it. For a text's beside an `X.pdf`: it repeats the note's text. Never side pages: a PDF that keeps its name comes to lie beside a text of the
-     * name again, whose handwriting the next run would have to tell from the PDF's.
+     * also: no text of the name claims it. For a text's: no other text has the better claim (as [claimant] says), and beside
+     * an `X.pdf` the note's text claims it, as it goes back and not as a file of its name in the vault says. Never side
+     * pages: a PDF that keeps its name comes to lie beside a text of the name again, whose handwriting the next run would
+     * have to tell from the PDF's.
      */
     private fun goesOn(item: MigrationItem, back: Back, all: List<Back>): Boolean {
         if (back.shared || !back.path.endsWith(FAMD_EXTENSION, true) || back.path.startsWith(PDF_SIDE_DIR)) return false
@@ -2576,9 +2578,12 @@ class FanoteMigration(
         if (!inkHasMarks(runCatching { parseFamd(older).payload }.getOrNull())) return false
         if (!famdHoldsAll(older, textOf(back.path) ?: return false)) return false
         if (item.main.endsWith(".pdf", true)) return textsBeside(back.path).none { claimsFile(it, back.path) }
-        if (!exists(back.path.substringBeforeLast('.') + ".pdf")) return true
+        val famd = textOf(back.path) ?: return false
         val prose = all.firstOrNull { it.path == item.main }?.open?.invoke()?.use { it.readBytes().decodeToString() } ?: return false
-        return famdMirrors(prose, textOf(back.path) ?: return false)
+        val texts = (textsBeside(back.path).filterNot { it.equals(item.main, true) }.map { it to textOf(it).orEmpty() } + (item.main to prose))
+            .sortedBy { (path, _) -> path.endsWith(".markdown", true) }
+        val claimant = texts.firstOrNull { (_, text) -> famdMirrors(text, famd) } ?: texts.firstOrNull { (_, text) -> claims(text, famd) }
+        return if (claimant == null) !exists(back.path.substringBeforeLast('.') + ".pdf") else claimant.first == item.main
     }
 
     /**
