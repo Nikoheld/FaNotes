@@ -1015,3 +1015,82 @@ export const buildTablesPdf = async ({ ballotFont = null } = {}) => {
   })
   return { bytes: await doc.save({ useObjectStreams: false }), expected }
 }
+
+// Unruled lists. Keep the independently measured ends of the print for the baseline and collision checks.
+export const buildExercisePdf = async () => {
+  const { doc, fonts } = await newDoc('Rechenheft')
+  await addSymbolFonts(doc, fonts)
+  const expected = []
+  const list = (sheet, x, top, label, values, right, step = 26) => {
+    values.forEach((value, index) => {
+      const y = top + index * step
+      sheet.text(x, y, label(index), 12)
+      let end = x + 26
+      for (const part of value.split(/(→|[0-9])/u).filter(Boolean)) {
+        if (part === '→') {
+          sheet.page.drawText(part, { x: end, y: sheet.y(y), size: 12, font: fonts.symbol })
+          end += fonts.symbol.widthOfTextAtSize(part, 12)
+        } else {
+          const sub = value.includes('→') && /^\d$/u.test(part)
+          end += sheet.text(end, y + (sub ? 3 : 0), part, sub ? 8 : 12)
+        }
+      }
+      if (right) {
+        const below = step > 40
+        const left = below ? x + 26 : end + 9
+        expected.push({ page: doc.getPageCount(), kind: 'line', baseline: (y + (below ? 24 : 0)) / sheet.height, rect: { x: left / sheet.width, w: (right - left) / sheet.width }, printedEnd: end / sheet.width, below })
+      }
+    })
+  }
+  const sheetWith = (title) => {
+    const sheet = new Sheet(doc, fonts)
+    sheet.text(48, 54, title, 14, { bold: true })
+    return sheet
+  }
+  const letter = (i) => String.fromCharCode(97 + i)
+  const dotted = (i) => letter(i) + '.'
+  const numbered = (i) => (i + 1) + ')'
+  const wrapped = (i) => '(' + letter(i) + ')'
+  const reactions = ['Mg + O2 → MgO', 'H2 + Br2 → HBr', 'K + S → K2S', 'Zn + HCl → ZnCl2 + H2', 'Li + N2 → Li3N', 'H2O2 → H2O + O2', 'Ca + F2 → CaF2', 'Na + I2 → NaI', 'Cu + O2 → CuO', 'Si + F2 → SiF4', 'Al + S → Al2S3']
+  for (const label of [dotted, numbered, wrapped]) {
+    const sheet = sheetWith('Übungen zur Chemie')
+    sheet.text(48, 82, 'Ergänze die fehlenden Koeffizienten.', 12)
+    list(sheet, 94, 112, label, reactions, 547)
+  }
+  const sums = ['7 + 5 =', '8 + 3 =', '9 + 4 =', '6 + 2 =']
+  const columns = sheetWith('Exercises')
+  list(columns, 48, 100, numbered, sums, 282)
+  list(columns, 312, 100, (i) => (i + 5) + ')', sums, 547)
+  const nested = sheetWith('Exercices')
+  nested.text(48, 85, '1. Calcule les sommes.', 12)
+  list(nested, 82, 111, wrapped, sums, 547)
+  nested.text(48, 240, '2. Calcule les sommes.', 12)
+  list(nested, 82, 266, (i) => ['i.', 'ii.', 'iii.', 'iv.'][i], sums, 547)
+  list(sheetWith('Risolvi le equazioni'), 48, 100, (i) => (i + 1) + '.', sums, 547, 60)
+  list(sheetWith('Solve each problem'), 48, 100, (i) => letter(i) + ')', ['What is double 6?', 'What is half of 8?', 'What is triple 9?'], 547)
+  list(sheetWith('Übungen'), 48, 100, dotted, sums, 547)
+  list(sheetWith('Traduci in inglese'), 48, 100, numbered, ['il tavolo', 'il libro', 'la casa'], 547)
+  const options = ['Rot', 'Gelb', 'Blau', 'Grün']
+  for (const [title, values] of [
+    ['Unsere Farben', options],
+    ['Inhaltsverzeichnis', ['Übungen  12', 'Lösungen  34', 'Anhang  45']],
+    ['Literatur', ['Kern (2001)', 'Brandt (2003)', 'Baur (2018)']],
+    ['Übungen: Kreuze eine Antwort an', options],
+    ['Exercises: Choose one', sums],
+    ['Kapitel', ['Einführung', 'Methoden', 'Ergebnisse']],
+    ['Übungen', ['Wir liefen los.', 'Es wurde dunkel.', 'Wir kamen an.']],
+    ['Examples', sums],
+    ['Solve: Which of these is 9?', sums],
+    ['Berechne den Wert?', options],
+    ['Berechne die Summe', sums.slice(0, 2)],
+    ['Berechne die Summe', Array(3).fill('Die Summe der ersten zehn und der letzten zwanzig Zahlen dieser Reihe =')],
+  ]) list(sheetWith(title), 48, 100, dotted, values)
+  const wrappedText = sheetWith('Exercises')
+  list(wrappedText, 48, 100, dotted, sums)
+  wrappedText.text(74, 114, 'A second line of print', 10)
+  const outOfOrder = sheetWith('Calculate')
+  list(outOfOrder, 48, 100, (i) => ['a.', 'c.', 'e.', 'g.'][i], sums)
+  const mixedFonts = sheetWith('Calcule')
+  sums.forEach((sum, i) => mixedFonts.text(48, 100 + i * 26, dotted(i) + ' ' + sum, 12, { bold: i % 2 === 0 }))
+  return { bytes: await doc.save({ useObjectStreams: false }), expected, pages: doc.getPageCount() }
+}

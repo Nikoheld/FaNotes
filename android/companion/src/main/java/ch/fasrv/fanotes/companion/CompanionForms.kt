@@ -235,7 +235,7 @@ fun EventForm(model: CompanionModel, event: CalendarEvent? = null, onDismiss: ()
     var endTime by rememberSaveable(id) { mutableStateOf(event?.end?.substringAfter('T', "10:00")?.take(5) ?: "10:00") }
     var location by rememberSaveable(id) { mutableStateOf(event?.location.orEmpty()) }
     var notes by rememberSaveable(id) { mutableStateOf(event?.notes.orEmpty()) }
-    var calendar by rememberSaveable(id) { mutableStateOf(event?.calendarId ?: defaultCalendarId(model.calendar)) }
+    var calendar by rememberSaveable(id) { mutableStateOf(event?.calendarId ?: defaultCalendarId(model.calendar, model.graph.lastEventCalendar())) }
     val opened = rememberSaveable(id) { arrayListOf(title, start, end, allDay.toString(), startTime, endTime, location, notes, calendar) }
     // The id a due task's event gets if its task is gone: the same one however often Save is pressed.
     val ownId = rememberSaveable(id) { UUID.randomUUID().toString() }

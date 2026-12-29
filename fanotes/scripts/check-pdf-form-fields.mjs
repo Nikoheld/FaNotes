@@ -223,6 +223,33 @@ try {
     assert.deepEqual(tidy((await build()).expected), expected[name], `${name}: expected.json is out of date (run scripts/make-pdf-form-fixtures.mjs)`)
   }
 
+  const { defaultSettingsForPlatform } = await server.ssrLoadModule('/src/defaults.ts')
+  const { settingsAfterFullReset } = await server.ssrLoadModule('/src/lib/settingsReset.ts')
+  const defaults = defaultSettingsForPlatform('linux')
+  assert.equal(defaults.pdfFormFields, true)
+  assert.equal(settingsAfterFullReset({ ...defaults, pdfFormFields: false }, defaults).pdfFormFields, true)
+
+  const { fitFormField } = await server.ssrLoadModule('/src/lib/pdfForm/fit.ts')
+  const exercises = await builders.buildExercisePdf()
+  const book = await open(exercises.bytes)
+  const answers = []
+  for (let page = 1; page <= exercises.pages; page++) {
+    answers.push(...analyze.analyzePdfFormPage(await pageInput(book, page)).fields)
+  }
+  const result = score('exercises', exercises.expected, answers)
+  assert.equal(result.recall, 1)
+  assert.equal(result.precision, 1)
+  assert.ok(exercises.pages - exercises.expected.at(-1).page >= 8)
+  for (const [index, field] of answers.entries()) {
+    const want = exercises.expected[index]
+    assert.ok(matches(want, field), 'keyboard order follows the list, down each column')
+    const form = fitFormField(field, { widthPt: 595.28, heightPt: 841.89 })
+    assert.ok(Math.abs(form.baseline - want.baseline) < 0.0001, 'typed answer shares the printed baseline')
+    assert.ok(Math.abs(form.size * 595.28 / 820 - 12) < 0.1, 'typed answer matches the print size')
+    assert.ok(want.below || field.view.x > want.printedEnd, 'no overlap with the question')
+    assert.ok(Math.abs(field.view.x - want.rect.x) < 0.01 && Math.abs(field.view.w - want.rect.w) < 0.02)
+  }
+
   // Degenerate input never throws.
   const emptyPage = { page: 1, quarter: 0, width: 595, height: 842, base: [1, 0, 0, -1, 0, 842], operators: null, ops, text: [], annotations: [] }
   assert.deepEqual(analyze.analyzePdfFormPage(emptyPage), { fields: [], wantsRaster: false })

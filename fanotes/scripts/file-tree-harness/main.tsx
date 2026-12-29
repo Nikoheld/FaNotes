@@ -45,6 +45,7 @@ function Host() {
   const [entries, setEntries] = useState<VaultEntry[]>(() => makeVault(3, 3))
   const [key, setKey] = useState('tree-a')
   const [query, setFilter] = useState('')
+  const [pins, setPins] = useState(new Set<string>())
   w.__tree = {
     setEntries: (next) => flushSync(() => setEntries(next)),
     setKey: (next) => flushSync(() => setKey(next)),
@@ -61,6 +62,15 @@ function Host() {
           entries={filterEntries(entries, query)}
           expansionStorageKey={key}
           multiSelect
+          folderPins={pins}
+          onSetFolderPins={(paths, pinned) => setPins((current) => {
+            const next = new Set(current)
+            for (const path of paths) {
+              if (pinned) next.add(path)
+              else next.delete(path)
+            }
+            return next
+          })}
           onOpen={open}
           onCreateNote={noop}
           onCreateFolder={noop}
