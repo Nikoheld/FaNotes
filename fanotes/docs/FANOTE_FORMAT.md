@@ -1273,7 +1273,11 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      the plan that takes its files again, with these differences. Android does not ask whether a folder is shared (it skips
      `Mit mir geteilt`), so no note is left out for that. Its settings keep no list of these pages: the run reports them,
      and a side-pages copy is also shown as a page in the list. Older handwriting is never taken where the note got newer
-     of its own since, and after "convert back" only while the copy still lies there unchanged. The lock of a copy is the
+     of its own since (the older one then gets a page of its own first), and after "convert back" only while the copy still
+     lies there unchanged. A note that goes on reads what it has in the backup alone
+     from there into its archive and does not put it back at its old place first, so that a run that is cut off leaves it
+     beside no other document of the name. While a copy that lies at its old place cannot move from there (open, or saved
+     moments ago), the notes of the name wait. The lock of a copy is the
      claim on its note, which the app's loads and saves wait for; the sync and other apps do not take it, so the hash is
      read last before the delete. Android has no importer: a run that was cut off goes on from its list, and what comes
      after a finished run is planned anew by the next one from the files as they are.

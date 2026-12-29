@@ -469,8 +469,7 @@ class FanoteGiveBackTest {
 
     /** Sides of "holds everything" that must answer no: not sure is no. */
     /** A typed note with lines of its own and no ink mark, given up with its drawing as a page beside. */
-    private fun linedGivenUp(): V {
-        val lined = "one\ntwo\nthree\nfour\n"
+    private fun linedGivenUp(lined: String = "one\ntwo\nthree\nfour\n"): V {
         val v = V("X.md" to lined.encodeToByteArray(), "X.famd" to famd(lined, "n1"))
         val dying = object : VaultIo by v.io {
             override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
@@ -583,6 +582,402 @@ class FanoteGiveBackTest {
         assertTrue(v.pdfNotes().none { "p1" in it }, v.shown())
         assertTrue(v.vis().any { "Handschrift" in it.path && "p1" in it.ids }, v.shown())
         assertTrue(report.failed.any { "another note" in it.second }, report.failed.toString())
+        v.drop()
+    }
+
+    /** No archive can be written: the run dies as it writes the first one. */
+    private fun V.cutAtTheArchive() {
+        val dying = object : VaultIo by io {
+            override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+                if (path.endsWith(".fanote")) throw Killed()
+                return io.createVerified(path, open, size, sha256)
+            }
+        }
+        assertTrue(kill { mig(dying).run() })
+    }
+
+    /** Newer ink at the place, and no copy of the older one was ever made: it must not be left in the backup alone. */
+    private fun olderInkComesBackAsAPage(v: V, older: String) {
+        val reports = (1..3).map { v.mig().run().failed }
+        assertTrue(older in v.visIds(), "$older is only in the backup\n${v.shown()}")
+        assertTrue(reports.first().any { "Handschrift" in it.first }, reports.toString())
+        v.drop()
+    }
+
+    @Test
+    fun newerInkOfThePdfAfterASecondKillLeavesTheOlderAsAPage() {
+        val v = twin()
+        v.cutAtTheArchive()
+        v.put("X.famd", famd("", "n1", "p2"))
+        olderInkComesBackAsAPage(v, "p1")
+    }
+
+    @Test
+    fun newerInkOfThePdfAfterARunThatOnlyWaitedLeavesTheOlderAsAPage() {
+        val v = twin()
+        v.mig(quietMs = MIGRATION_QUIET_MS).run()
+        v.put("X.famd", famd("", "n1", "p2"))
+        olderInkComesBackAsAPage(v, "p1")
+    }
+
+    @Test
+    fun newerInkOfTheTextLeavesTheOlderAsAPage() {
+        val v = V("X.md" to drawn.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to famd(drawn, "n1"))
+        v.cutAtTheArchive()
+        v.put("X.famd", famd("", "p1"))
+        v.cutAtTheArchive()
+        v.put("X.famd", famd(drawn, "p1", "n2"))
+        olderInkComesBackAsAPage(v, "n1")
+    }
+
+    /** No page can be made for the older one: it stays with the note, it is not forgotten. */
+    @Test
+    fun olderInkThatCannotBeGivenAPageIsNotForgotten() {
+        val v = twin()
+        v.cutAtTheArchive()
+        v.put("X.famd", famd("", "n1", "p2"))
+        val noPages = object : VaultIo by v.io {
+            override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean =
+                "Handschrift" !in path && v.io.createVerified(path, open, size, sha256)
+        }
+        v.mig(noPages).run()
+        v.settle()
+        assertTrue("p1" in v.visIds(), "p1 is only in the backup\n${v.shown()}")
+        v.drop()
+    }
+
+    /** The copy went into the archive and was deleted, the process ends before the list says so, another PDF gets the name. */
+    @Test
+    fun aCopyTheListStillNamesButThatIsGoneIsPutThereAgain() {
+        val v = givenUp()
+        val dying = object : VaultIo by v.io {
+            override fun delete(path: String) {
+                v.io.delete(path)
+                if (path == own) throw Killed()
+            }
+        }
+        assertTrue(v.kill { v.mig(dying).run() })
+        assertFalse(v.io.exists(own), v.shown())
+        v.put("X.pdf", otherPdf)
+        val report = v.mig().run()
+        assertTrue(report.failed.any { "another note" in it.second && v.io.exists(it.first) }, "no page is named\n${report.failed}\n${v.shown()}")
+        v.mig().run()
+        assertTrue("p1" in v.visIds(), "the old PDF's ink is only in the backup\n${v.shown()}")
+        assertTrue(v.pdfNotes().none { "p1" in it }, v.shown())
+        v.drop()
+    }
+
+    /**
+     * The typed note's own drawing was only in the backup (another one stood at its place for a while) when the run gave
+     * the note up: it went back to its own place, "X.famd", and the list says so.
+     */
+    private fun atItsOwnPlace(): V = ownInBackup().also {
+        it.mig(it.refusing()).run()
+        assertEquals(setOf("n1"), ids(it.io.read("X.famd")!!.decodeToString()), it.shown())
+    }
+
+    private fun ownInBackup(): V = V("X.md" to drawn.encodeToByteArray(), "X.famd" to famd(drawn, "n1")).also {
+        it.cutAtTheArchive()
+        it.put("X.pdf", pdf)
+        it.put("X.famd", famd("", "p7"))
+        it.cutAtTheArchive()
+        it.io.delete("X.pdf")
+        it.io.delete("X.famd")
+    }
+
+    private val unrelated = "# Something else\nentirely new\n"
+
+    /** The other document of the name has nothing of the old one, and the old drawing is a page of its own, once. */
+    private fun assertMovedOn(v: V, id: String = "n1") {
+        v.settle()
+        assertTrue(v.vis().none { it.path.startsWith("X.") && id in it.ids }, v.shown())
+        val pages = v.vis().filter { id in it.ids }
+        assertEquals(1, pages.size, v.shown())
+        assertTrue("Handschrift" in pages.single().path, v.shown())
+    }
+
+    @Test
+    fun whatWentBackToItsPlaceMovesOnWhenAnotherDocumentGetsTheName() {
+        val v = atItsOwnPlace()
+        v.put("X.md", unrelated.encodeToByteArray())
+        val report = v.mig().run()
+        // The page is a note of its own by the end of that run.
+        assertTrue(report.failed.any { "another note" in it.second && v.io.exists(it.first.removeSuffix(".famd") + ".fanote") }, "${report.failed}\n${v.shown()}")
+        assertMovedOn(v)
+        v.drop()
+    }
+
+    @Test
+    fun aPdfsDrawingThatWentBackToItsPlaceMovesOnForAnotherPdf() {
+        val v = V("X.pdf" to pdf, "X.famd" to famd("", "p1"))
+        v.cutAtTheArchive()
+        v.put("X.famd", famd(typed, "n1"))
+        v.cutAtTheArchive()
+        v.io.delete("X.famd")
+        v.mig(v.refusing()).run()
+        assertEquals(setOf("p1"), ids(v.io.read("X.famd")!!.decodeToString()), v.shown())
+        v.put("X.pdf", otherPdf)
+        assertMovedOn(v, "p1")
+        v.drop()
+    }
+
+    @Test
+    fun whatWentBackWhenTheNoteWasGoneMovesOnForANewOneOfTheName() {
+        val v = ownInBackup()
+        v.io.delete("X.md")
+        v.mig().run()
+        assertEquals(setOf("n1"), ids(v.io.read("X.famd")!!.decodeToString()), v.shown())
+        v.put("X.md", unrelated.encodeToByteArray())
+        assertMovedOn(v)
+        v.drop()
+    }
+
+    /** Planned again, given up again: the list still knows where it lies. */
+    @Test
+    fun whatWentBackToItsPlaceMovesOnAlsoAfterAnotherGiveUp() {
+        val v = atItsOwnPlace()
+        v.mig(v.refusing()).run()
+        v.put("X.md", unrelated.encodeToByteArray())
+        assertMovedOn(v)
+        v.drop()
+    }
+
+    @Test
+    fun whatWentBackToItsPlaceAndWasChangedCountsForTheOtherDocument() {
+        val v = atItsOwnPlace()
+        v.put("X.md", unrelated.encodeToByteArray())
+        v.put("X.famd", famd("", "n1", "n2"))
+        v.settle()
+        assertTrue(v.vis().any { it.path.startsWith("X.") && it.ids.containsAll(listOf("n1", "n2")) }, v.shown())
+        assertTrue(v.vis().none { "Handschrift" in it.path }, v.shown())
+        v.drop()
+    }
+
+    @Test
+    fun handwritingDeletedAtItsOwnPlaceStaysDeletedAlsoForAnotherDocument() {
+        val v = atItsOwnPlace()
+        v.io.delete("X.famd")
+        v.put("X.md", unrelated.encodeToByteArray())
+        v.settle()
+        assertTrue("n1" !in v.visIds(), v.shown())
+        v.drop()
+    }
+
+    /** Every step of the move, then on: never into the other document, never nowhere, a copy too many at worst. */
+    @Test
+    fun aKillAtAnyStepOfTheMoveKeepsTheDrawingAndOutOfTheOtherDocument() {
+        var point = 0
+        while (true) {
+            point += 1
+            val v = atItsOwnPlace()
+            v.put("X.md", unrelated.encodeToByteArray())
+            var steps = 0
+            val killed = v.kill { v.mig(v.watched(v.io) { if (++steps == point) throw Killed() }).run() }
+            v.settle()
+            assertTrue("n1" in v.visIds(), "killed after change $point\n${v.shown()}")
+            assertTrue(v.vis().none { it.path.startsWith("X.") && "n1" in it.ids }, "killed after change $point\n${v.shown()}")
+            assertTrue(v.told.keys.none { v.io.exists(it) }, "killed after change $point: ${v.told.keys}")
+            v.drop()
+            if (!killed) break
+        }
+        assertTrue(point > 3, "$point steps")
+    }
+
+    /** An open drawing does not move under its editor, and the document that has the name waits for it. */
+    @Test
+    fun whatWentBackToItsPlaceWaitsWhileItIsOpen() {
+        val v = atItsOwnPlace()
+        v.put("X.md", unrelated.encodeToByteArray())
+        val report = v.mig(inUse = { it == "X.famd" }).run()
+        assertEquals(setOf("n1"), ids(v.io.read("X.famd")!!.decodeToString()), "${report.failed}\n${v.shown()}")
+        assertTrue(v.io.exists("X.md"), v.shown())
+        assertMovedOn(v)
+        v.drop()
+    }
+
+    /** A drawing that came back to its own place and was deleted there is not fetched from the backup by the next run. */
+    @Test
+    fun handwritingDeletedAtItsOwnPlaceStaysDeleted() {
+        val v = atItsOwnPlace()
+        v.io.delete("X.famd")
+        v.settle()
+        assertTrue("n1" !in v.visIds(), v.shown())
+        v.drop()
+    }
+
+    /** The PDF and its side pages went and another archive took the place of theirs: the note is written anew, the side pages from the backup. */
+    @Test
+    fun sidePagesReadFromTheBackupGetIntoTheArchiveWrittenAnew() {
+        val v = V("X.pdf" to pdf, side to famd("", "d1"), "X.famd" to famd("", "p1"))
+        val dying = object : VaultIo by v.io {
+            override fun delete(path: String) {
+                v.io.delete(path)
+                if (path == side) throw Killed()
+            }
+        }
+        assertTrue(v.kill { v.mig(dying).run() })
+        val other = V("X.pdf" to otherPdf)
+        other.mig().run()
+        v.put("X.fanote", other.io.read("X.fanote")!!)
+        other.drop()
+        val report = v.mig().run()
+        v.settle()
+        assertTrue(v.pdfNotes().any { it.containsAll(listOf("d1", "p1")) }, "${report.failed}\n${v.shown()}")
+        assertTrue(report.failed.isEmpty(), report.failed.toString())
+        v.drop()
+    }
+
+    /** Every step of the run after a give-up, then another PDF under the name: the old PDF's ink never goes into it. */
+    @Test
+    fun anotherPdfAfterAKillAtAnyStepGetsNoInkOfTheOldOne() {
+        val bad = ArrayList<String>()
+        var point = 0
+        while (true) {
+            point += 1
+            val v = givenUp()
+            var steps = 0
+            val killed = v.kill { v.mig(v.watched(v.io) { if (++steps == point) throw Killed() }).run() }
+            v.put("X.pdf", otherPdf)
+            v.settle()
+            val inNewPdf = v.vis().filter { it.kind == FanoteKind.PDF }.filter { held ->
+                "p1" in held.ids && openVaultFanote(v.io, held.path)!!.use { archive ->
+                    archive.names.filter { it.endsWith(".pdf") && "preview" !in it }.any { archive.read(it).contentEquals(otherPdf) }
+                }
+            }
+            if (inNewPdf.isNotEmpty()) bad.add("killed after change $point: ink of the old PDF in the new one\n${v.shown()}")
+            if ("p1" !in v.visIds()) bad.add("killed after change $point: p1 is only in the backup\n${v.shown()}")
+            if (v.told.keys.any { v.io.exists(it) }) bad.add("killed after change $point: marked for deletion and there ${v.told.keys}")
+            v.drop()
+            if (!killed) break
+        }
+        assertTrue(point > 10, "only $point changes")
+        assertEquals(emptyList(), bad)
+    }
+
+    /** Killed after the sync heard of the copy and before the delete, then drawn on: it stays, and so does no mark. */
+    @Test
+    fun aChangedCopyKeepsNoMarkOfTheSync() {
+        val v = givenUp()
+        val dying = object : MigrationSyncHooks by v.hooks {
+            override fun legacyRemoved(legacy: String, archive: String) {
+                v.hooks.legacyRemoved(legacy, archive)
+                if (legacy == own) throw Killed()
+            }
+        }
+        assertTrue(v.kill { v.mig(hooked = dying).run() })
+        assertTrue(own in v.told)
+        v.put(own, famd("", "p1", "p5"))
+        v.mig().run()
+        assertEquals(emptyList(), v.told.keys.filter { v.io.exists(it) }, v.shown())
+        v.drop()
+    }
+
+    /** A new text under the name that shares only empty boxes and rules with the old one. */
+    @Test
+    fun emptyBoxesAndRulesDoNotMakeItTheSameNote() {
+        val v = linedGivenUp("# Week 1\n- [ ]\n---\n- [ ]\n- [ ]\n")
+        v.put("X.md", "# Birthday\n- [ ]\n---\ncake\n".encodeToByteArray())
+        val report = v.mig().run()
+        v.settle()
+        assertTrue(v.vis().none { it.path == "X.fanote" && "n1" in it.ids }, v.shown())
+        assertTrue(v.vis().any { "Handschrift" in it.path && "n1" in it.ids }, v.shown())
+        assertTrue(report.failed.any { "another note" in it.second }, report.failed.toString())
+        v.drop()
+    }
+
+    /** A typed note, cut off right after the last old file went, and another document under its name. */
+    @Test
+    fun anotherTextAfterTheOldFilesWentGetsNoneOfTheirInk() {
+        val v = V("X.md" to drawn.encodeToByteArray(), "X.famd" to famd(drawn, "n1"))
+        val dying = object : VaultIo by v.io {
+            override fun delete(path: String) {
+                v.io.delete(path)
+                if (path == "X.famd") throw Killed()
+            }
+        }
+        assertTrue(v.kill { v.mig(dying).run() })
+        assertFalse(v.io.exists("X.famd") || v.io.exists("X.md"), v.shown())
+        val other = "# Another text\n<!-- fanotes-ink:ink-other -->\n"
+        v.put("X.md", other.encodeToByteArray())
+        val report = v.mig().run()
+        assertFalse(v.io.exists("X.famd"), "the old drawing came back beside the other document\n${v.shown()}")
+        v.settle()
+        assertTrue(v.vis().none { it.path == "X.fanote" && "n1" in it.ids }, v.shown())
+        assertTrue(v.vis().any { "Handschrift" in it.path && "n1" in it.ids }, v.shown())
+        assertTrue(report.failed.any { "another note" in it.second }, report.failed.toString())
+        v.drop()
+    }
+
+    /**
+     * The disk fills up at any write of a run (once, or for the rest of that run), then the note is left out for a run or
+     * converted back or neither, and the disk is fine: no entry of an earlier list keeps the note from getting done.
+     */
+    @Test
+    fun aNoteWhoseRunBrokeOffOnAFullDiskGetsDone() {
+        val bad = ArrayList<String>()
+        var cases = 0
+        for (between in listOf("nothing", "left out", "converted back")) for (lasting in listOf(false, true)) {
+            var point = 0
+            while (true) {
+                point += 1
+                val v = V("X.md" to typed.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to famd("", "p1"))
+                var writes = 0
+                fun full() {
+                    writes += 1
+                    if (writes == point || lasting && writes > point) throw java.io.IOException("disk full")
+                }
+                val filling = object : VaultIo by v.io {
+                    override fun write(path: String, bytes: ByteArray) { full(); v.io.write(path, bytes) }
+                    override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+                        full()
+                        return v.io.createVerified(path, open, size, sha256)
+                    }
+                    override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
+                        full()
+                        v.io.writeVerified(path, open, size, sha256)
+                    }
+                }
+                runCatching { v.mig(filling).run() }
+                if (writes < point) {
+                    v.drop()
+                    break
+                }
+                cases += 1
+                val where = "$between, ${if (lasting) "from" else "at"} write $point"
+                if (between == "left out") FanoteMigration(v.io, v.work, FanoteTestVault.generator, deviceName = { "T" }, busyWaitMs = 0, excludedRoots = { listOf("X.md", "X.pdf", "X.famd") }).run()
+                if (between == "converted back") v.mig().revert()
+                repeat(3) { v.mig().run() }
+                val before = v.held().map { it.path }
+                val last = v.mig().run()
+                val left = listOf("X.md", "X.pdf", "X.famd").filter { v.io.exists(it) }
+                if (left.isNotEmpty() || !last.finished || before != v.held().map { it.path } || "p1" !in v.visIds()) {
+                    bad.add("$where: still there $left, finished ${last.finished}, ${last.failed}\n${v.shown()}")
+                }
+                v.drop()
+            }
+        }
+        assertTrue(cases > 30, "only $cases cases")
+        assertEquals(emptyList(), bad.take(4), "${bad.size} of $cases")
+    }
+
+    /** The same examples as in the desktop's tests: which planned lines say something about which note it is. */
+    @Test
+    fun onlyLinesWithALetterOrANumberCount() {
+        val not = listOf("- [ ]", "- [x]", "* [X]", "-", "1.", "2)", "---", "***", ">", "| --- |", "#", "-\u00A0[x]", "")
+        val counted = listOf("- [ ] Milch", "- [x] a", "1. Zelle", "## 3", "é", "漢", "½", "x", "[x]")
+        assertEquals(emptyList(), not.filter { linesThatCount(it).isNotEmpty() })
+        assertEquals(emptyList(), counted.filter { linesThatCount("  $it\u00A0") != listOf(it) })
+    }
+
+    @Test
+    fun aLongNameIsCutBetweenCharacters() {
+        val stem = "a" + "\uD83D\uDE42".repeat(55)
+        val v = V("$stem.md" to typed.encodeToByteArray(), "$stem.pdf" to pdf, "$stem.famd" to famd("", "p1"))
+        v.cutAtTheArchive()
+        v.put("$stem.famd", famd(typed, "n1"))
+        v.mig(v.refusing()).run()
+        val page = v.vis().single { "Handschrift" in it.path }.path
+        assertEquals("a" + "\uD83D\uDE42".repeat(49) + " (Handschrift).famd", page)
         v.drop()
     }
 
