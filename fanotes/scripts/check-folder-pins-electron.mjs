@@ -84,6 +84,7 @@ const run = async (restart) => {
     await quit(app, page)
   } catch (error) {
     const page = browser?.contexts()[0]?.pages()[0]
+    if (page) console.log('STATE ' + JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('.file-tree__entry-button')].map((node) => node.dataset.path + (node.querySelector('.file-tree__pin') ? ' (pin)' : ''))).catch(String)), fs.existsSync(path.join(profile.vault, '.fanotes/tree-pins.json')) ? fs.readFileSync(path.join(profile.vault, '.fanotes/tree-pins.json'), 'utf8') : 'no pins file')
     if (page && process.env.PIN_SHOTS) await page.screenshot({ path: path.join(process.env.PIN_SHOTS, 'failure-' + (restart ? 'restart' : 'start') + '.png') }).catch(() => undefined)
     throw error
   } finally { await stop(app, browser) }
