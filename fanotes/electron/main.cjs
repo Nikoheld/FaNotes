@@ -6687,13 +6687,13 @@ function registerIpcHandlers() {
 
   // An upload that happens by itself asks first which file stands for a shared path (share-source.cjs): facts only, the
   // window decides (shareSource.ts). The answer names the vault it is about.
-  handle(IPC.shareSource, async (_event, relativePath, archivePath, held, files) => {
+  handle(IPC.shareSource, async (_event, relativePath, archivePath, held, files, wanted) => {
     await ensureBootstrap()
     const root = await assertCurrentVaultRoot()
     const logical = normalizeRelativePath(relativePath).split(path.sep).join('/')
     const archive = typeof archivePath === 'string' && archivePath ? normalizeRelativePath(archivePath).split(path.sep).join('/') : ''
     const answer = await lookUpShareSource({
-      logical, archive, held: typeof held === 'string' && held.length <= 4096 ? held : '', ...(Array.isArray(files) ? { files } : {}), root, vaultId: vaultIdOf(root),
+      logical, archive, held: typeof held === 'string' && held.length <= 4096 ? held : '', ...(Array.isArray(files) ? { files } : {}), ...(typeof wanted === 'string' ? { wanted } : {}), root, vaultId: vaultIdOf(root),
       locate: (candidate, expected) => resolveVaultPathPhysical(candidate, { expected }),
       openIdentity: (target) => fanoteVault().openIdentity(root, target),
       links: folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(root),

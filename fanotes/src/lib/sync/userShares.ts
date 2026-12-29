@@ -22,7 +22,7 @@ import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
 import { isTelling, otherNotes, recognisesNote, sameText, TELLING_BYTES, type OtherNotes, type ProofFile } from './shareProof'
 import { hasOwnText, notePrint } from './share'
-import { chosenShareSource, isDoubt, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, SHARE_CHANGED_MESSAGE, type ChosenShareSource, isDoubt, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
 import { inkIsOfAnother } from './shareOwner'
 import { ENTRY_NOTE_MD } from '../fanote/manifest'
 import { famdBytesDamaged, noteSyncKind, stripFamdPayload } from '../famd'
@@ -1220,10 +1220,17 @@ export class UserShareManager {
 
   /** Asked before each sync of the share. Without an answer nothing is sent this time, or a share could get the ink of another note. */
   private async askWhoseInk(entry: Opened) {
+    const foreign = await this.isInkOfAnother(entry)
+    if (foreign === null) return
+    if (foreign) this.withoutInk.add(entry.view.sourcePath!)
+    else this.withoutInk.delete(entry.view.sourcePath!)
+  }
+
+  /** Null: a share for which this is no question. */
+  private async isInkOfAnother(entry: Opened) {
     const { role, kind, sourcePath, vault } = entry.view
-    if (role !== 'owner' || kind !== 'note' || vault !== 'here' || !sourcePath || !/\.(?:md|markdown|pdf)$/iu.test(sourcePath) || this.archiveOfShare(entry)) return
-    if (await inkIsOfAnother(sourcePath)) this.withoutInk.add(sourcePath)
-    else this.withoutInk.delete(sourcePath)
+    if (role !== 'owner' || kind !== 'note' || vault !== 'here' || !sourcePath || !/\.(?:md|markdown|pdf)$/iu.test(sourcePath) || this.archiveOfShare(entry)) return null
+    return inkIsOfAnother(sourcePath)
   }
 
   private rootFor(entry: Opened): { dir: string; family: Set<string> | null; logical?: Set<string> } | null {
@@ -1885,6 +1892,8 @@ export class UserShareManager {
       if (/\.famd$/iu.test(rel) ? famdBytesDamaged(bytes, noteBeside(path)) : noteSyncKind(rel, bytes) === 'unreadable') { damaged = true; continue }
       // Replaced while it was read: not sent.
       if (await this.gate(cycle, entry) !== 'send' || stale()) return false
+      // Its handwriting can have become that of another file since it was asked for (askWhoseInk).
+      if (/\.famd$/iu.test(rel) && await this.isInkOfAnother(entry)) continue
       // Drawn on while it was read: the save that follows starts another pass.
       if (first && this.hooks.hasUnsaved?.(path) !== false) continue
       const text = live && this.isLiveText(live, path) ? decodeText(bytes) : null
@@ -2534,14 +2543,14 @@ export class UserShareManager {
    * Shares a vault note or folder with a user. The files go up right away and appear on the other side at once.
    * `replaces`: an ended share (declined, left) that this one takes the place of.
    */
-  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission; replaces?: string; /** The archive that holds the note (from the tree entry). */ archivePath?: string }) {
+  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission; replaces?: string; /** The archive that holds the note (from the tree entry). */ archivePath?: string; /** Which note it is, from a dialog that looked already (findPickedShare). */ chosen?: ChosenShareSource }) {
     const session = this.requireSession()
     const identity = this.identity
     if (!identity) throw new Error('Wähle zuerst einen Benutzernamen, damit andere dir etwas teilen können und du teilen kannst.')
     // Which note this is, looked at before anything waits.
-    const chosen = await chosenShareSource(options.path, options.kind === 'note' ? options.archivePath : undefined).catch(() => undefined)
+    const chosen = options.chosen ?? await chosenShareSource(options.path, options.kind === 'note' ? options.archivePath : undefined).catch(() => undefined)
     // Converted, renamed or gone since the tree was read: such a share would not know its note and never send anything.
-    if (shareSourceLookup() && (!chosen || chosen.vaultId !== this.vaultId)) throw new Error('Die Notiz hat sich gerade geändert. Bitte erneut teilen.')
+    if (shareSourceLookup() && (!chosen || chosen.vaultId !== this.vaultId)) throw new Error(SHARE_CHANGED_MESSAGE)
     // The path is one of the vault that is open now, also when the user opens another one before the server answers.
     const cycle = this.cycle()
     const mark = cycle ? await this.markOf(cycle) : ''

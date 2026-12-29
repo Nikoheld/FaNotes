@@ -368,7 +368,7 @@ import { applyShareSources, assignShareVault, chooseShareSource, combineLoadedSh
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { startShareLooks } from './lib/sync/shareLooks'
-import { filesInFolder, type FoldersThere } from './lib/sync/shareSource'
+import { filesInFolder, pickShare, type FoldersThere } from './lib/sync/shareSource'
 import { beginEntryChange, type EntryChange } from './lib/entryChange'
 import { applyShareMoves, forgetShareMoves, queueShareMove, unqueueShareMove } from './lib/sync/shareMoves'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -9034,7 +9034,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [loadSecureSettings])
   const openShareWithUser = (path: string, kind: ShareWithUserTarget['kind']) => {
     const archivePath = syncPathOfEntry(treeRef.current, path)
-    setShareWithUser({ path, kind, name: fileName(path), ...(archivePath !== path ? { archivePath } : {}) })
+    setShareWithUser({ path, kind, name: fileName(path), pick: pickShare(path, archivePath !== path ? archivePath : undefined, () => window.fanotes.getTree()) })
   }
   openSharesRef.current = () => openSettings('sync', 'settings-sync-shares')
 
@@ -13272,6 +13272,7 @@ export default function App({ startupBootstrap }: AppProps) {
           target={shareWithUser}
           signedIn={Boolean(syncState.account)}
           onClose={() => setShareWithUser(null)}
+          onFound={(pick) => setShareWithUser((target) => (target && target === shareWithUser ? { ...target, path: pick.path, name: fileName(pick.path), ...(target.kind === 'note' ? { pick: Promise.resolve(pick) } : {}) } : target))}
           onOpenAccountSettings={() => { setShareWithUser(null); openSettings('sync') }}
           onClaimUsername={async (name) => { await claimShareUsername(name) }}
           toast={toast}

@@ -29,6 +29,7 @@ const { ALIASES_PATH, UNREADABLE, assertReadable, claimAlias, dropAliases, isCon
 const { containsHandwriting, planCompanion, sameTyped } = require('./fanote-companion.cjs')
 const { typedText } = require('./famdOwner.mjs')
 const { renameWithRetry } = require('./fs-retry.cjs')
+const { fileMark } = require('./share-source.cjs')
 
 const { core } = store
 const INTERNAL = '.fanotes'
@@ -2039,6 +2040,9 @@ const createImporter = (config = {}) => {
       created: new Date(Math.min(...births, ...mtimes)).toISOString(),
       modified: new Date(Math.max(...mtimes)).toISOString(),
     }
+    // Which file it was, for a share dialog that is open now (share-source.cjs). It goes only while it still has the bytes read above.
+    const mark = family.kind === 'story' ? null : await ctx.loc.physical(family.main.path).then(fileMark).catch(() => null)
+    if (mark) item.mark = mark
     const own = new Set(files.map((file) => file.path))
     const known = { has: (relative) => own.has(relative) || ctx.scanned.has(relative) }
     /** Something that belongs to this note came since it was read: it stays loose, and the next run imports it whole. */
