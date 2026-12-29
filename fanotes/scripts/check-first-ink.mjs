@@ -125,6 +125,26 @@ await check('rule: text typed on both sides is merged as well, and other data of
   assert.equal(famd.parseFamd(entry(merged.bytes, 'note.famd')).markdown, text('Eins!\nZwei\nDrei!\n', 'ink-r').trimEnd())
   assert.deepEqual([payloadIn(merged.bytes).noteLinks?.length, payloadIn(merged.bytes).ink.sections?.length], [1, 1], 'what only the other side has is no deletion here')
 })
+await check('rule: an entry of the section list without id and edges (handwriting nobody can read) is never lost and never there twice', async () => {
+  const lost = { hidden: { widthPx: 900, heightPx: 200, strokes: second.strokes } }
+  const other = { hidden: { ...lost.hidden, heightPx: 300 } }
+  const page = (ink, more = {}) => ({ ink: { ...ink, ...more } })
+  const sectionsOf = (merged) => (merged ? payloadIn(merged.bytes).ink.sections : 'both notes stay')
+  const [none, l, r] = [await archive('Text\n', null), { id: 'ink-l', encoding: 'v1' }, { id: 'ink-r', encoding: 'v1' }]
+  // The first ink of both, the entry on one side or on both.
+  assert.deepEqual(sectionsOf(await merge(none, await archive('Text\n', page(first), l), await archive('Text\n', page(second, { sections: [lost] }), r))), [lost])
+  assert.deepEqual(sectionsOf(await merge(none, await archive('Text\n', page(first, { sections: [lost] }), l), await archive('Text\n', page(second), r))), [lost])
+  assert.deepEqual(sectionsOf(await merge(none, await archive('Text\n', page(first, { sections: [lost] }), l), await archive('Text\n', page(second, { sections: [lost] }), r))), [lost])
+  assert.equal(sectionsOf(await merge(none, await archive('Text\n', page(first, { sections: [lost] }), l), await archive('Text\n', page(second, { sections: [other] }), r))), 'both notes stay')
+  // A page both have: each side draws a stroke, one side writes text, one side saved the entry and the other drew.
+  const known = { ...first, sections: [lost] }
+  const more = (ink, stroke) => ({ ...ink, strokes: [...ink.strokes, { ...stroke, color: '#0000ff' }] })
+  const [x, y] = [second.strokes[0], { ...second.strokes[0], baseWidth: 7 }]
+  const drawn = await merge(await archive('Text\n', page(known), r), await archive('Text\n', page(more(known, x)), r), await archive('Text\n', page(more(known, y)), r))
+  assert.deepEqual([sectionsOf(drawn), payloadIn(drawn.bytes).ink.strokes.length], [[lost], first.strokes.length + 2])
+  assert.deepEqual(sectionsOf(await merge(await archive('Text\n', page(known), r), await archive('Text!\n', page(known), r), await archive('Text\n', page(more(known, y)), r))), [lost])
+  assert.equal(sectionsOf(await merge(await archive('Text\n', page(first), r), await archive('Text\n', page(known), r), await archive('Text\n', page(more(first, y)), r))), 'both notes stay')
+})
 await check('rule: a PDF (no link in a text) and a .famd that had no ink yet', async () => {
   const base = await archive('', null, { kind: 'pdf' })
   const merged = await merge(base, await archive('', { ink: { ...first, createdAt: '2026-12-25T09:00:00.000Z' } }, { kind: 'pdf' }), await archive('', { ink: second }, { kind: 'pdf' }))
