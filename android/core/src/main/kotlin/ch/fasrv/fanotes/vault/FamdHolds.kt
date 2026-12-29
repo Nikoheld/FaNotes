@@ -10,67 +10,108 @@ import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.sync.INK_DERIVED
 import ch.fasrv.fanotes.sync.stable
-import ch.fasrv.fanotes.sync.strokeForm
+import kotlin.math.roundToLong
 
 /*
  * What a conversion asks of a file written meanwhile (FANOTE_FORMAT.md 11.3): does it hold everything the archive has, and
  * how side pages that stay loose can be shown.
  */
 
-/** No content (FANOTE_FORMAT.md 11.3): these differ between two saves of the same work. */
-private val NOT_WORK = INK_DERIVED + setOf("updatedAt", "pageStats", "inkHistory")
+/**
+ * Where a part of a payload stands: what is no content there (FANOTE_FORMAT.md 11.3, differs between two saves of the same
+ * work) is not compared there, and nowhere else.
+ */
+private enum class Level(val skipped: Set<String>) {
+    FILE(setOf("updatedAt", "pageStats")),
+    DRAWING(INK_DERIVED + setOf("updatedAt", "inkHistory")),
+    SIDE_PAGES(setOf("updatedAt")),
+    OTHER(emptySet()),
+}
 
 /** They say where the strokes lie: the same in both, and missing in both or in neither. */
 private val PLACE = listOf("sourceWidth", "sourceHeight", "sourceOriginX", "sourceOriginY", "pdfFrame")
 
+private const val SIDE_PAGES_KIND = "fanotes-pdf-side-pages"
+
 /**
  * Whether the `.famd` [newer] holds everything [older] does: the same typed text, and every stroke, box, mark, section,
- * picture and other field with the same content. A file that cannot be understood holds nothing.
+ * picture and other field with the same content. Whenever that is not certain the answer is no: a file that is not
+ * understood to its end, a page number twice, anything a stroke or a point has that differs.
  */
 internal fun famdHoldsAll(older: String, newer: String): Boolean = runCatching {
+    // Text after the payload would not be compared.
+    if (!older.trimEnd().endsWith("}") || !newer.trimEnd().endsWith("}")) return false
     val before = parseFamd(older)
     val after = parseFamd(newer)
+    val had = before.payload ?: return false
+    val has = after.payload ?: return false
     fun typed(text: String) = text.replace(HIDDEN, "").replace("\r\n", "\n").trim()
     fun hidden(text: String) = HIDDEN.findAll(text).map { it.value }.toList()
     val left = hidden(after.markdown).groupingBy { it }.eachCount().toMutableMap()
     typed(before.markdown) == typed(after.markdown) &&
         hidden(before.markdown).all { comment -> (left[comment] ?: 0).also { left[comment] = it - 1 } > 0 } &&
-        holds(sidePagesNamed(before.payload), sidePagesNamed(after.payload), "")
+        holds(had, has, "", Level.FILE)
 }.getOrDefault(false)
 
 private val HIDDEN = Regex("""<!--\s*fanotes-[\s\S]*?-->""")
 
-private const val SIDE_PAGES = "side pages"
-
-private fun pageNumber(page: JsonValue) = (page as? JsonValue.Obj)?.double("page")
-
-/** The pages of a side-pages file under their own name: their list is no list of whole items. */
-private fun sidePagesNamed(payload: JsonValue.Obj?): JsonValue? {
-    val ink = payload?.obj("ink")?.takeIf { it.string("kind") == "fanotes-pdf-side-pages" } ?: return payload
-    val named = payload.deepCopy() as JsonValue.Obj
-    named.obj("ink")!!.fields.apply { remove("ink")?.let { put(SIDE_PAGES, it) } }
-    return named
-}
-
 private fun isEmpty(value: JsonValue?) = value == null || value == JsonValue.Null || value is JsonValue.Arr && value.items.isEmpty()
 
 /** New fields and new list items are welcome; an item of a list is the same only as a whole. */
-private fun holds(older: JsonValue?, newer: JsonValue?, key: String): Boolean {
+private fun holds(older: JsonValue?, newer: JsonValue?, key: String, level: Level): Boolean {
     if (isEmpty(older)) return true
     return when (older) {
         is JsonValue.Obj -> newer is JsonValue.Obj &&
             PLACE.all { older.fields[it]?.stringify() == newer.fields[it]?.stringify() } &&
-            older.fields.all { (name, value) -> name in NOT_WORK || holds(value, newer.fields[name], name) }
+            older.fields.all { (name, value) ->
+                val other = newer.fields[name]
+                when {
+                    name in level.skipped -> true
+                    level == Level.SIDE_PAGES && name == "ink" -> holdsPages(value, other)
+                    name == "ink" && level == Level.FILE ->
+                        holds(value, other, name, if ((value as? JsonValue.Obj)?.string("kind") == SIDE_PAGES_KIND) Level.SIDE_PAGES else Level.DRAWING)
+                    else -> holds(value, other, name, Level.OTHER)
+                }
+            }
         is JsonValue.Arr -> {
             if (newer !is JsonValue.Arr) return false
-            // Side pages are compared page by page, each like the drawing of a note.
-            if (key == SIDE_PAGES) return older.items.all { page -> newer.items.any { pageNumber(it) == pageNumber(page) && holds(page, it, "page") } }
-            val form: (JsonValue) -> String = if (key == "strokes") ::strokeForm else ::stable
+            val form: (JsonValue) -> String = if (key == "strokes") ::wholeStroke else ::stable
             val left = newer.items.groupingBy(form).eachCount().toMutableMap()
             older.items.all { item -> form(item).let { (left[it] ?: 0).also { count -> left[it] = count - 1 } > 0 } }
         }
         else -> older!!.stringify() == newer?.stringify()
     }
+}
+
+/** Side pages are compared page by page, each like the drawing of a note. */
+private fun holdsPages(older: JsonValue?, newer: JsonValue?): Boolean {
+    fun numbered(value: JsonValue?): Map<Double, JsonValue.Obj>? {
+        val pages = (value as? JsonValue.Arr)?.items ?: return null
+        val found = pages.associate { ((it as? JsonValue.Obj)?.double("page") ?: return null) to it as JsonValue.Obj }
+        return found.takeIf { it.size == pages.size }
+    }
+    val before = numbered(older) ?: return false
+    val after = numbered(newer) ?: return false
+    return before.all { (number, page) ->
+        val other = after[number] ?: return@all false
+        page.fields.all { (name, value) -> holds(value, other.fields[name], name, if (name == "ink") Level.DRAWING else Level.OTHER) }
+    }
+}
+
+/**
+ * A stroke with everything it and its points have. Only a coordinate on the page is taken in the steps of 1/65535 a file
+ * keeps it in.
+ */
+private fun wholeStroke(stroke: JsonValue): String {
+    val whole = stroke.deepCopy()
+    for (point in (whole as? JsonValue.Obj)?.array("points")?.items.orEmpty()) {
+        if (point !is JsonValue.Obj) continue
+        for (axis in listOf("x", "y")) {
+            val value = point.double(axis)?.takeIf { it in 0.0..1.0 } ?: continue
+            point.fields[axis] = jsonString("page ${(value * 65_535).roundToLong()}")
+        }
+    }
+    return stable(whole)
 }
 
 /**

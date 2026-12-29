@@ -1202,16 +1202,23 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      a converted note of the other kind of this name holds byte for byte is what is left of that note: it goes, and is
      not given to the file beside it. Writing a note out again (import of an `X.fanote`, convert back) writes over no
      side pages and no worksheet picture that lie there. A note planned again because another of its files changed, while
-     its `X.famd` is not its own, keeps the handwriting it was planned with. Beside a converted PDF of the name, an
-     `X.famd` without typed text that no note claims, and one that a converted text note claims, stays loose and the run
-     reports it: Android never writes it into an archive. Side pages saved after their PDF went go into its archive only
-     when they hold all it has; else they stay loose and are reported, and once the note is done they are also copied
-     as a page of handwriting into the list, because Android shows side pages nowhere. A note that is not converted
-     after all (given up, converted back before its archive was written, or its main file is gone) gets its own files back
-     as rule 4 says, to their place or as `X (Handschrift).famd` and `.fanotes/pdf-side/X (andere Fassung).pdf.famd`,
-     the latter also copied into the list as a page. Android asks only at planning time whether a folder is shared, so it
-     does not leave out a note it has planned already. Android has no importer: a run that was cut off goes on from its
-     list, and what comes after a finished run is planned anew by the next one from the files as they are.
+     its `X.famd` is not its own, keeps the handwriting it was planned with. Where a run goes on, an `X.famd` with typed
+     text is never the PDF's. Beside a converted PDF of the name, an `X.famd` without typed text that no note claims, and
+     one that a converted text note claims, stays loose and the run reports it: Android never writes it into an archive.
+     Side pages saved after their PDF went go into its archive only when that certainly holds all it had; else they stay
+     loose and are reported, and once the note is done they are also copied as a page of handwriting into the list,
+     because Android shows side pages nowhere.
+     A note that is not converted after all (given up, converted back before its archive was written, or its main file is
+     gone) gets the files it has only in the backup back into the vault, and nothing is written over: to their place when
+     it is free and the handwriting is known as the note's there, else handwriting as `X (Handschrift).famd` and side
+     pages as `.fanotes/pdf-side/X (andere Fassung).pdf.famd` (also copied into the list as a page). The name is listed
+     before the file is written. If that is not possible now, the run stays open. The next plan takes these files from the
+     backup again only while the note is still that note (a PDF with the same bytes; a text with them, or one that the
+     handwriting of then repeats or names), never older handwriting where the note got newer of its own since, and after
+     "convert back" only while the copy still lies there unchanged. A copy goes once the archive has its content, unless
+     it was changed or is open: then it is a page of its own. Android does not ask at all whether a folder is shared (it
+     skips `Mit mir geteilt`), and it has no importer: a run that was cut off goes on from its list, and what comes after
+     a finished run is planned anew by the next one from the files as they are.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.
