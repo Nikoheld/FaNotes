@@ -604,6 +604,12 @@ class InkSurfaceView @JvmOverloads constructor(
     /** The contact that owns [inkPointer] is a pen: its stroke survives a cancel or a detach, a finger's does not (A-25). */
     private var inkIsPen = false
     private var inkIsFinger = false
+    /** A finger that only moves the page otherwise ("Nur Stift") holds the selected ink. */
+    private var fingerHoldsSelection = false
+    /** The page as the ink was taken in hand. */
+    private var heldFrom: List<InkStroke>? = null
+    /** Where the pen came down on a text box or link below the selected ink: a drag moves the ink, a tap opens it. */
+    private var tapBelowSelection: Pair<Float, Float>? = null
     private var erasing = false
     private var tabletPanId = MotionEvent.INVALID_POINTER_ID
     private var tabletPanX = 0f
@@ -1212,6 +1218,16 @@ class InkSurfaceView @JvmOverloads constructor(
                     else -> "unknown"
                 }
                 val rejectInk = identity == null && shouldRejectNonPenInk(pointerType, penOnly)
+                if (tool == PointerTool.FINGER && inkPointer != MotionEvent.INVALID_POINTER_ID && fingerHoldsSelection) {
+                    // A second finger before the ink moved: the two zoom or scroll the page. After that it changes nothing.
+                    if (selectionHeldAndMoved()) return true
+                    val first = inkPointer
+                    finishInk(true)
+                    inkPointer = MotionEvent.INVALID_POINTER_ID
+                    val at = event.findPointerIndex(first)
+                    if (at >= 0) fingers[first] = event.getX(at) to event.getY(at)
+                    peakFingers = fingers.size
+                }
                 if (!rejectInk && !readOnly && (isPenTool(tool) || tool == PointerTool.MOUSE || (tool == PointerTool.FINGER && fingerDraws))) {
                     if (shouldRejectFinger(tool, palm, now, fingerDraws)) return true
                     if (inkPointer != MotionEvent.INVALID_POINTER_ID) return true
@@ -1231,6 +1247,9 @@ class InkSurfaceView @JvmOverloads constructor(
                 } else if (fingerMayNavigate(palm, now)) {
                     if (fingers.isEmpty() && (tryBeginGuideDrag(id, event, index) || tryBeginSheetDrag(id, event, index))) {
                         navTap = false
+                    } else if (fingers.isEmpty() && tool == PointerTool.FINGER && tryHoldSelection(id, event, index)) {
+                        navTap = false
+                        return true
                     } else {
                         if (fingers.isEmpty()) {
                             peakFingers = 0
@@ -1361,8 +1380,12 @@ class InkSurfaceView @JvmOverloads constructor(
                     // A pen stroke the system took over (notification shade, a call, an app switch) keeps what was drawn, up to
                     // its last real sample. Android marks that with FLAG_CANCELED too, so the flag is no sign of a palm: the pen
                     // is none. Only a finger's stroke is dropped (A-25).
+                    val fingerTapped = fingerHoldsSelection && !selectionHeldAndMoved() && !revoked && !touchStoppedFling
+                    val onHandle = rotatingSelection
                     finishInk(revoked && !inkIsPen)
                     inkPointer = MotionEvent.INVALID_POINTER_ID
+                    // The finger moved nothing: its tap means what lies there, as without a selection.
+                    if (fingerTapped && !onHandle) fingerTapOnPage(event.getX(index), event.getY(index))
                 }
                 val taskTap = navTap && fingers.size == 1 && fingers.containsKey(id) && !revoked && !touchStoppedFling
                 val panFling = if (action == MotionEvent.ACTION_UP && fingers.size == 1 && fingers.containsKey(id) && ch.fasrv.fanotes.desk.mayStartFling(
@@ -1380,11 +1403,8 @@ class InkSurfaceView @JvmOverloads constructor(
                     navTap = false
                 }
                 if (fingers.remove(id) != null && fingers.size < 2 && !revoked) {
-                    if (taskTap && tapNoteTextField(event.getX(index), event.getY(index))) navTap = false
-                    else if (taskTap && tryTogglePaperTask(event.getX(index), event.getY(index))) navTap = false
-                    else if (taskTap && tryFollowPaperLink(event.getX(index), event.getY(index))) navTap = false
-                    else if (taskTap && tryOpenStudyBlock(event.getX(index), event.getY(index))) navTap = false
-                    else if (taskTap && trySelectSheetImage(event.getX(index), event.getY(index))) navTap = false
+                    if (taskTap && fingerTapOnPage(event.getX(index), event.getY(index))) navTap = false
+                    else if (taskTap && event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout() && tryLassoTap(event.getX(index), event.getY(index))) navTap = false
                     else swiped = maybeSwipe(event)
                     settleZoom()
                     if (panFling != null && !swiped) startFling(panFling.first, panFling.second)
@@ -1397,6 +1417,57 @@ class InkSurfaceView @JvmOverloads constructor(
                 if (detectorTold && fingers.size <= 1) gestures.onTouchEvent(event)
             }
         }
+        return true
+    }
+
+    /** What a finger's tap on the page means: a text box, a task, a link, a study block or a picture. */
+    private fun fingerTapOnPage(x: Float, y: Float): Boolean =
+        tapNoteTextField(x, y) || tryTogglePaperTask(x, y) || tryFollowPaperLink(x, y) || tryOpenStudyBlock(x, y) || trySelectSheetImage(x, y)
+
+    /** The lasso with a finger that does not draw: its tap picks one stroke like the pen's, on empty paper it clears. */
+    private fun tryLassoTap(screenX: Float, screenY: Float): Boolean {
+        val current = session ?: return false
+        if (inkTool != InkTool.LASSO || readOnly || study.active) return false
+        val (x, y) = screenToNorm(screenX, screenY)
+        val hit = tappedStroke(current, x, y, finger = true)
+        if (hit == null && current.selection.isEmpty()) return false
+        current.selectIndices(setOfNotNull(hit))
+        if (hit != null) onInkNotice(InkNotice("info", ch.fasrv.fanotes.ink.SELECT_DRAG_NOTICE))
+        onSelection(current.selection.size)
+        invalidateTiles()
+        invalidate()
+        return true
+    }
+
+    private fun tappedStroke(current: InkSession, x: Double, y: Double, finger: Boolean): Int? = strokeAtTap(
+        current.document.strokes, x, y, sessionWidth().toDouble(), sessionHeight().toDouble(), pixelsPerPageUnit().toDouble(),
+        (if (finger) FINGER_TAP_BESIDE_DP else PEN_TAP_BESIDE_DP) * resources.displayMetrics.density.toDouble(),
+    )
+
+    /** The lasso came down and lifted at one place: a tap on a stroke, not a loop. */
+    private fun lassoWasTap(): Boolean {
+        val first = lassoPoints.firstOrNull() ?: return false
+        val scale = pixelsPerPageUnit().toDouble()
+        val travel = (if (inkIsFinger) FINGER_TAP_TRAVEL_DP else SELECTION_DRAG_SLOP_DP) * resources.displayMetrics.density
+        return lassoPoints.all { hypot((it.x - first.x) * sessionWidth() * scale, (it.y - first.y) * sessionHeight() * scale) <= travel }
+    }
+
+    /** Whether the ink held by the pointer has left its place. */
+    private fun selectionHeldAndMoved() = if (rotatingSelection) rotateShown != 0.0 else selectionDragged
+
+    /** A finger that does not draw still moves and turns the ink the lasso selected. */
+    private fun tryHoldSelection(id: Int, event: MotionEvent, index: Int): Boolean {
+        val current = session ?: return false
+        if (inkTool != InkTool.LASSO || readOnly || study.active || current.selection.isEmpty()) return false
+        if (inkPointer != MotionEvent.INVALID_POINTER_ID) return false
+        val (x, y) = screenToNorm(event.getX(index), event.getY(index))
+        if (!rotateHandleHit(event.getX(index), event.getY(index)) && !insideSelection(x, y, finger = true)) return false
+        inkPointer = id
+        inkIsFinger = true
+        inkIsPen = false
+        fingerHoldsSelection = true
+        if (rotateHandleHit(event.getX(index), event.getY(index))) beginSelectionTurn(current, x, y) else beginSelectionDrag(current, x, y)
+        invalidate()
         return true
     }
 
@@ -1786,6 +1857,11 @@ class InkSurfaceView @JvmOverloads constructor(
                 onPenActive(false)
                 inkPointer = MotionEvent.INVALID_POINTER_ID
             }
+            // Ink selected on top of a text box or link: a drag moves the ink, a tap still opens what is below.
+            !eraser && !placingNoteText && !placingText && inkTool == InkTool.LASSO && insideSelection(x, y) && opensOnTap(x, y) -> {
+                beginSelectionDrag(current, x, y)
+                tapBelowSelection = event.getX(index) to event.getY(index)
+            }
             linkHit(x, y) != null && !eraser -> {
                 linkHit(x, y)?.let { link ->
                     selectedLinkId = link.id
@@ -1841,17 +1917,10 @@ class InkSurfaceView @JvmOverloads constructor(
                 inkPointer = MotionEvent.INVALID_POINTER_ID
             }
             (inkTool == InkTool.LASSO || inkTool == InkTool.SELECT) && rotateHandleHit(event.getX(index), event.getY(index)) -> {
-                val pivot = current.selectionCenter()
-                if (pivot != null) {
-                    rotatingSelection = true
-                    rotatePivot = pivot
-                    rotateStartAngle = current.selectionAngleAt(x, y, pivot)
-                    rotateShown = 0.0
-                    current.beginRotate()
-                }
+                beginSelectionTurn(current, x, y)
             }
             // Inside the selection a drag moves it (as on the desktop, and as the hint says); outside it starts a new lasso.
-            inkTool == InkTool.LASSO && insideSelection(x, y) -> beginSelectionDrag(current, x, y)
+            inkTool == InkTool.LASSO && insideSelection(x, y, tool == PointerTool.FINGER) -> beginSelectionDrag(current, x, y)
             inkTool == InkTool.LASSO -> {
                 lassoing = true
                 lassoPoints.clear()
@@ -1951,7 +2020,7 @@ class InkSurfaceView @JvmOverloads constructor(
             if (movingSelection) {
                 if (!selectionDragged) {
                     val scale = pixelsPerPageUnit()
-                    if (hypot((x - anchorX) * sessionWidth() * scale, (y - anchorY) * sessionHeight() * scale) < SELECTION_DRAG_SLOP_DP * resources.displayMetrics.density) return
+                    if (hypot((x - anchorX) * sessionWidth() * scale, (y - anchorY) * sessionHeight() * scale) < (if (inkIsFinger) FINGER_DRAG_SLOP_DP else SELECTION_DRAG_SLOP_DP) * resources.displayMetrics.density) return
                     selectionDragged = true
                 }
                 current.moveSelection(x - anchorX, y - anchorY, nowIso())
@@ -1986,6 +2055,9 @@ class InkSurfaceView @JvmOverloads constructor(
         predicted = emptyList()
         snapLock = null
         onPenActive(false)
+        fingerHoldsSelection = false
+        val below = tapBelowSelection
+        tapBelowSelection = null
         if (lasering) {
             lasering = false
             onLaser(Float.NaN, Float.NaN, SystemClock.uptimeMillis(), 2)
@@ -2003,7 +2075,8 @@ class InkSurfaceView @JvmOverloads constructor(
         }
         if (lassoing) {
             lassoing = false
-            current.selectIndices(lassoHits(current.document.strokes, lassoPoints.toList()))
+            val tapped = lassoPoints.firstOrNull()?.takeIf { !cancel && lassoWasTap() }?.let { tappedStroke(current, it.x, it.y, inkIsFinger) }
+            current.selectIndices(if (tapped != null) setOf(tapped) else lassoHits(current.document.strokes, lassoPoints.toList()))
             lassoPoints.clear()
             val found = current.selection.isNotEmpty()
             onInkNotice(
@@ -2033,6 +2106,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 if (removed > 0) onErased(removed)
             }
             rotatingSelection -> {
+                if (cancel && inkIsFinger && rotateShown != 0.0) takeBackHeldInk(current)
                 rotatingSelection = false
                 rotatePivot = null
                 current.endMove()
@@ -2062,11 +2136,14 @@ class InkSurfaceView @JvmOverloads constructor(
                         }
                     }
                 }
+                val moved = movingSelection && selectionDragged
+                if (moved && cancel && inkIsFinger && inkTool == InkTool.LASSO) takeBackHeldInk(current)
                 if (movingSelection) current.endMove()
                 movingSelection = false
                 selectRect = null
                 onSelection(current.selection.size)
                 invalidateTiles()
+                if (below != null && !moved && !cancel) openAt(below.first, below.second)
             }
             cancel -> {
                 shapeSnapped = false
@@ -2103,10 +2180,10 @@ class InkSurfaceView @JvmOverloads constructor(
                         onInkNotice(InkNotice("success", SCRIBBLE_ERASE_NOTICE_TEXT))
                     }
                 } else {
-                    val stroke = current.endStroke(style, nowIso())
-                    if (stroke != null) {
-                        if (!paintIntoTiles(current, stroke)) invalidateTiles(stroke)
-                        onStroke(stroke)
+                    val strokes = current.endStrokeOnThePaper(style, nowIso(), pageStays())
+                    if (strokes.isNotEmpty()) {
+                        if (strokes.size > 1 || !paintIntoTiles(current, strokes[0])) strokes.forEach(::invalidateTiles)
+                        strokes.forEach(onStroke)
                         edited()
                         if (tookShape) onInkNotice(InkNotice("success", FORM_TAKEN_NOTICE_TEXT))
                     }
@@ -2469,14 +2546,16 @@ class InkSurfaceView @JvmOverloads constructor(
         if (sheetOnly) drawFreshStrokes(canvas, current, scale) else drawTiles(canvas, current, scale)
         val live = if (sheetOnly) emptyList() else current.livePoints
         if (live.isNotEmpty()) {
-            val liveStroke = InkStroke(ch.fasrv.fanotes.ink.joinedPoints(live, predicted), style.baseWidth, style.pressureEnabled, style.color, purpose = style.purpose, brush = style.brush, opacity = style.opacity ?: brushOpacity(style.brush) ?: 1.0, colorEffect = style.colorEffect)
-            if (liveLayers.supports(canvas, liveStroke, rotation)) {
+            val points = ch.fasrv.fanotes.ink.joinedPoints(live, predicted)
+            val liveStroke = styled(points)
+            val pieces = onThePaper(points)
+            if (pieces.singleOrNull() === points && liveLayers.supports(canvas, liveStroke, rotation)) {
                 liveLayers.draw(canvas, inkPaint, liveStroke, live.size, pageLeft, pageTop, sessionWidth(), sessionHeight(), scale, strokeSmoothing.toDouble(), parseColor(liveStroke.color))
             } else {
                 if (!liveLayers.isEmpty) liveLayers.clear()
                 canvas.save()
                 canvas.translate(pageLeft, pageTop)
-                drawStroke(canvas, liveStroke, scale)
+                for (piece in pieces) drawStroke(canvas, if (piece === points) liveStroke else styled(piece), scale)
                 canvas.restore()
             }
         } else if (!liveLayers.isEmpty) {
@@ -3098,7 +3177,7 @@ class InkSurfaceView @JvmOverloads constructor(
         var bottom = Float.NEGATIVE_INFINITY
         for (index in current.selection) {
             val stroke = current.document.strokes.getOrNull(index) ?: continue
-            val box = ch.fasrv.fanotes.desk.strokeSampleBounds(stroke) ?: continue
+            val box = drawnInkBox(stroke, sessionWidth().toDouble(), sessionHeight().toDouble()) ?: continue
             for ((nx, ny) in listOf(box[0] to box[1], box[2] to box[1], box[0] to box[3], box[2] to box[3])) {
                 val (sx, sy) = normToScreen(nx, ny)
                 left = min(left, sx); right = max(right, sx); top = min(top, sy); bottom = max(bottom, sy)
@@ -3146,7 +3225,7 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun drawSelection(canvas: Canvas, stroke: InkStroke, scale: Float) {
         // The stroke's stored bounds; no walk over its points.
-        val box = ch.fasrv.fanotes.desk.strokeSampleBounds(stroke) ?: return
+        val box = drawnInkBox(stroke, sessionWidth().toDouble(), sessionHeight().toDouble()) ?: return
         val left = box[0]
         val top = box[1]
         val right = box[2]
@@ -3641,29 +3720,77 @@ class InkSurfaceView @JvmOverloads constructor(
         return points.sumOf { it.first.toDouble() }.toFloat() / points.size to points.sumOf { it.second.toDouble() }.toFloat() / points.size
     }
 
+    /** A palm took the ink along until the pen came: it goes back to its place and stays selected. */
+    private fun takeBackHeldInk(current: InkSession) {
+        val held = current.selection
+        // Nothing moved (the ink was at the edge), or another version of the page came meanwhile: no step of the drag to undo.
+        if (held.isEmpty() || current.document.strokes === heldFrom || !current.canUndo) return
+        current.undo()
+        current.selectIndices(held)
+        onChanged()
+    }
+
+    private fun opensOnTap(x: Double, y: Double) =
+        linkHit(x, y) != null || worksheetBoxes.any { hitWorksheetBox(it, x, y) } || noteTextFieldHit(x, y) != null
+
+    /** Opens the link, sheet text or text box at a place of the screen, in the order the pen finds them. */
+    private fun openAt(screenX: Float, screenY: Float) {
+        val (x, y) = screenToNorm(screenX, screenY)
+        val link = linkHit(x, y)
+        val box = worksheetBoxes.firstOrNull { hitWorksheetBox(it, x, y) }
+        when {
+            link != null -> {
+                selectedLinkId = link.id
+                publishLinkChrome()
+                requestFocus()
+                onOpenLink(link.targetPath)
+            }
+            box != null -> onEditBox(box.box.id)
+            else -> tapNoteTextField(screenX, screenY)
+        }
+    }
+
+    private fun beginSelectionTurn(current: InkSession, x: Double, y: Double) {
+        val pivot = current.selectionCenter() ?: return
+        rotatingSelection = true
+        rotatePivot = pivot
+        rotateStartAngle = current.selectionAngleAt(x, y, pivot)
+        rotateShown = 0.0
+        heldFrom = current.document.strokes
+        current.beginRotate()
+    }
+
     private fun beginSelectionDrag(current: InkSession, x: Double, y: Double) {
         selecting = true
         movingSelection = true
         selectionDragged = false
+        heldFrom = current.document.strokes
         current.beginMove()
         anchorX = x
         anchorY = y
     }
 
-    /** Within the box around the whole selection (with a small margin: a single dot has no box to speak of). */
-    private fun insideSelection(x: Double, y: Double): Boolean {
+    /**
+     * Within the box around the whole selection (with a small margin: a single dot has no box to speak of). For a finger
+     * the place to take it is at least 48 dp wide and high.
+     */
+    private fun insideSelection(x: Double, y: Double, finger: Boolean = false): Boolean {
         val current = session ?: return false
         var left = Double.POSITIVE_INFINITY
         var top = Double.POSITIVE_INFINITY
         var right = Double.NEGATIVE_INFINITY
         var bottom = Double.NEGATIVE_INFINITY
         for (index in current.selection) {
-            val box = current.document.strokes.getOrNull(index)?.let { ch.fasrv.fanotes.desk.strokeSampleBounds(it) } ?: continue
+            val box = current.document.strokes.getOrNull(index)?.let { drawnInkBox(it, sessionWidth().toDouble(), sessionHeight().toDouble()) } ?: continue
             left = min(left, box[0]); top = min(top, box[1]); right = max(right, box[2]); bottom = max(bottom, box[3])
         }
-        val margin = SELECTION_GRAB_DP * resources.displayMetrics.density / pixelsPerPageUnit().toDouble().coerceAtLeast(0.0001)
-        val marginX = margin / sessionWidth()
-        val marginY = margin / sessionHeight()
+        if (left > right) return false
+        val dp = resources.displayMetrics.density / pixelsPerPageUnit().toDouble().coerceAtLeast(0.0001)
+        val unitX = dp / sessionWidth()
+        val unitY = dp / sessionHeight()
+        val least = if (finger) FINGER_GRAB_DP else 0f
+        val marginX = max(SELECTION_GRAB_DP * unitX, (least * unitX - (right - left)) / 2)
+        val marginY = max(SELECTION_GRAB_DP * unitY, (least * unitY - (bottom - top)) / 2)
         return x >= left - marginX && x <= right + marginX && y >= top - marginY && y <= bottom + marginY
     }
 
@@ -3722,9 +3849,22 @@ class InkSurfaceView @JvmOverloads constructor(
         onSheetActive(active)
     }
 
+    /** Whether the note names a sheet or picture, also one that is not read yet, cannot be read or is folded away. */
+    var notesSheet: () -> Boolean = { false }
+
+    /**
+     * Beside a sheet or picture the page grows only at the bottom, wherever the pen is: both are laid out from the page's
+     * width and corner, so paper at the top or a side moved them, and the text boxes, under the ink for good.
+     */
+    private fun pageStays() = session?.fixedSheet != true && (notesSheet() || backdropSource.any { it.worksheetId.isNotEmpty() })
+
+    private fun onThePaper(points: List<StrokePoint>) = strokeOnThePaper(points, sessionWidth(), sessionHeight(), pageStays())
+
+    private fun styled(points: List<StrokePoint>) = strokeOf(points, style)
+
     private fun addGrownSample(current: InkSession, sample: StrokePoint): Boolean {
         val before = current.document
-        val accepted = current.addSample(sample) { x, y -> ch.fasrv.fanotes.desk.onWorksheet(currentPlacements(pixelsPerPageUnit()), x, y) }
+        val accepted = current.addSample(sample) { _, _ -> pageStays() }
         settleGrownPage(before)
         return accepted
     }
@@ -4872,6 +5012,7 @@ class InkSurfaceView @JvmOverloads constructor(
 
     /** Where each sheet page starts, in page px (the layout the paper draws). */
     internal fun sheetTops(): List<Double> = currentPlacements(pixelsPerPageUnit()).map { it.top }
+    internal fun sheetBoxes(): List<ch.fasrv.fanotes.desk.WorksheetPlacement> = currentPlacements(pixelsPerPageUnit())
 
     private fun openWorksheetId(): String? = backdrop.firstOrNull { it.worksheetId.isNotEmpty() }?.worksheetId
 
@@ -4977,6 +5118,12 @@ class InkSurfaceView @JvmOverloads constructor(
     private companion object {
         const val TILE_PAGE = 192
         const val SELECTION_DRAG_SLOP_DP = 5f
+        /** A finger trembles more than the pen, and needs more room beside a line. */
+        const val FINGER_DRAG_SLOP_DP = 8f
+        const val FINGER_TAP_TRAVEL_DP = 12f
+        const val FINGER_TAP_BESIDE_DP = 14f
+        const val PEN_TAP_BESIDE_DP = 8f
+        const val FINGER_GRAB_DP = 48f
         /** How far outside its strokes a selection can still be grabbed. Small, so that a wider lasso can start beside it. */
         const val SELECTION_GRAB_DP = 10f
         val NO_SHAPE_SNAP_BRUSHES = setOf("marker", "highlighter", "watercolor", "spray", "paintbrush")
@@ -5068,6 +5215,37 @@ private data class GuideDrag(
 )
 
 private data class GuideFinger(val pointerId: Int, val grabX: Double, val grabY: Double)
+
+private fun strokeOf(points: List<StrokePoint>, style: ch.fasrv.fanotes.ink.StrokeStyle) =
+    InkStroke(points, style.baseWidth, style.pressureEnabled, style.color, purpose = style.purpose, brush = style.brush, opacity = style.opacity ?: brushOpacity(style.brush) ?: 1.0, colorEffect = style.colorEffect)
+
+/**
+ * The pieces of a stroke that lie on a page of [width] x [height] px that [stays]: each ends or starts exactly on the edge
+ * the pen crossed, as on Kanti+ and on a PDF page. Below the page there is paper. A stroke that never left it comes back
+ * as it is.
+ */
+private fun strokeOnThePaper(points: List<StrokePoint>, width: Double, height: Double, stays: Boolean): List<List<StrokePoint>> {
+    if (!stays || points.all { it.x in 0.0..1.0 && it.y >= 0.0 }) return listOf(points)
+    val clip = ch.fasrv.fanotes.ink.PdfPageStrokeClip(ch.fasrv.fanotes.ink.PdfInkPage(0, 0.0, width, 1e9))
+    val pieces = ArrayList<MutableList<StrokePoint>>()
+    for (point in points) {
+        val step = clip.add(point.x * width, point.y * height)
+        val edge = step.edge?.let { (x, y) -> point.copy(x = x / width, y = y / height) }
+        if (step.start) pieces += ArrayList<StrokePoint>()
+        if (edge != null) pieces.lastOrNull()?.add(edge)
+        if (step.append) pieces.last() += point
+    }
+    return pieces
+}
+
+/** Ends the stroke under the pen. Over the edge of a page that [stays] it is cut there; all pieces are one step to undo. */
+internal fun InkSession.endStrokeOnThePaper(style: ch.fasrv.fanotes.ink.StrokeStyle, now: String, stays: Boolean): List<InkStroke> {
+    val live = livePoints
+    val pieces = strokeOnThePaper(live, document.sourceWidth, document.sourceHeight, stays)
+    if (pieces.singleOrNull() === live) return listOfNotNull(endStroke(style, now))
+    cancelStroke()
+    return pieces.map { strokeOf(it, style) }.also { commitHandwriting(it, now) }
+}
 
 data class BackdropSlice(
     val topPagePx: Float,

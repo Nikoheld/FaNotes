@@ -255,9 +255,10 @@ class FanoteMigrationRemovalTest {
         val inner = DirectoryVault(root)
         var saved = false
         val io = object : VaultIo by inner {
-            override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
-                inner.writeVerified(path, open, size, sha256)
+            override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+                val written = inner.createVerified(path, open, size, sha256)
                 if (path.startsWith(FANOTE_LEGACY_BACKUP_DIR) && path.endsWith("Skript.famd") && !saved) { saved = true; put(root, "Skript.famd", ink("2")) }
+                return written
             }
         }
         runCatching { migration(io, at = { if (it.state == MigrationItemState.WRITTEN) throw MigrationKilled() }).run() }

@@ -22,9 +22,10 @@ import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import { archivesReplacing, replacedByArchive } from './archivePaths'
 import { isTelling, otherNotes, recognisesNote, sameText, TELLING_BYTES, type OtherNotes, type ProofFile } from './shareProof'
 import { hasOwnText, notePrint } from './share'
-import { chosenShareSource, isDoubt, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, SHARE_CHANGED_MESSAGE, type ChosenShareSource, isDoubt, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { inkIsOfAnother } from './shareOwner'
 import { ENTRY_NOTE_MD } from '../fanote/manifest'
-import { noteSyncKind, stripFamdPayload } from '../famd'
+import { famdBytesDamaged, noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LiveFile, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
 import { LiveRevisions } from './liveRevisions'
@@ -1210,6 +1211,28 @@ export class UserShareManager {
     return run.catch(() => undefined)
   }
 
+  /** Shared notes and PDFs whose `X.famd` is the handwriting of the other file of their name (docs/FANOTE_FORMAT.md 11.6). */
+  private readonly withoutInk = new Set<string>()
+
+  private familyOf(path: string) {
+    return this.withoutInk.has(path) ? new Set([path]) : noteFamily(path)
+  }
+
+  /** Asked before each sync of the share. Without an answer nothing is sent this time, or a share could get the ink of another note. */
+  private async askWhoseInk(entry: Opened) {
+    const foreign = await this.isInkOfAnother(entry)
+    if (foreign === null) return
+    if (foreign) this.withoutInk.add(entry.view.sourcePath!)
+    else this.withoutInk.delete(entry.view.sourcePath!)
+  }
+
+  /** Null: a share for which this is no question. */
+  private async isInkOfAnother(entry: Opened) {
+    const { role, kind, sourcePath, vault } = entry.view
+    if (role !== 'owner' || kind !== 'note' || vault !== 'here' || !sourcePath || !/\.(?:md|markdown|pdf)$/iu.test(sourcePath) || this.archiveOfShare(entry)) return null
+    return inkIsOfAnother(sourcePath)
+  }
+
   private rootFor(entry: Opened): { dir: string; family: Set<string> | null; logical?: Set<string> } | null {
     // Everything that touches files or joins a note live asks here first: a share of another vault has nothing in this one.
     if (entry.view.vault !== 'here') return null
@@ -1224,7 +1247,7 @@ export class UserShareManager {
     // `X.pdf` or `X.md` next to it can be other notes and are not part of this share.
     const archive = this.archiveOfShare(entry)
     if (archive) return { dir: dirname(archive), family: new Set([archive]), logical: new Set([source]) }
-    return { dir: dirname(source), family: noteFamily(source) }
+    return { dir: dirname(source), family: this.familyOf(source) }
   }
 
   /**
@@ -1531,6 +1554,7 @@ export class UserShareManager {
     try {
       const written: string[] = []
       const removed: string[] = []
+      await this.askWhoseInk(entry)
       const may = await this.gate(cycle, entry)
       if (generation !== this.generation || this.session !== session) return
       if (may !== 'stop') await this.pull(cycle, entry, root.dir, written, removed)
@@ -1830,6 +1854,11 @@ export class UserShareManager {
     let damaged = false
     const files = this.listLocal(entry, scan, maxBytes, oversized)
     let conflicted = false
+    let besides: Set<string> | null = null
+    const noteBeside = (famd: string) => {
+      besides ??= new Set(scan.filter((file) => /\.(?:md|markdown|pdf)$/iu.test(file.path)).map((file) => foldName(stripNoteExtension(file.path))))
+      return besides.has(foldName(stripNoteExtension(famd)))
+    }
     const copyHashes = new Map(Object.values(local.copies ?? {}).map((copy) => [copy.path, copy.sha256]))
     for (const [rel, file] of files) {
       if (stale()) return false
@@ -1859,9 +1888,12 @@ export class UserShareManager {
         continue
       }
       // Cut off or damaged (a sync or a copy that is not done yet): the other side keeps the last whole version of this file.
-      if (noteSyncKind(rel, bytes) === 'unreadable') { damaged = true; continue }
+      // A `.famd` of a later app version is whole and goes along.
+      if (/\.famd$/iu.test(rel) ? famdBytesDamaged(bytes, noteBeside(path)) : noteSyncKind(rel, bytes) === 'unreadable') { damaged = true; continue }
       // Replaced while it was read: not sent.
       if (await this.gate(cycle, entry) !== 'send' || stale()) return false
+      // Its handwriting can have become that of another file since it was asked for (askWhoseInk).
+      if (/\.famd$/iu.test(rel) && await this.isInkOfAnother(entry)) continue
       // Drawn on while it was read: the save that follows starts another pass.
       if (first && this.hooks.hasUnsaved?.(path) !== false) continue
       const text = live && this.isLiveText(live, path) ? decodeText(bytes) : null
@@ -2222,7 +2254,7 @@ export class UserShareManager {
     if (this.canWriteAt(path) !== null) return true
     const account = this.engine.getSession()?.accountId
     if (this.listed || !account || this.persisted?.accountId !== account) return false
-    return Object.values(this.persisted.shares).some(({ own }) => own && (own.folder ? path.startsWith(`${own.path}/`) : own.path === path || noteFamily(own.path).has(path)))
+    return Object.values(this.persisted.shares).some(({ own }) => own && (own.folder ? path.startsWith(`${own.path}/`) : own.path === path || this.familyOf(own.path).has(path)))
   }
 
   /** Whether the note is open together in any share, being joined, or not yet closed again. */
@@ -2235,7 +2267,7 @@ export class UserShareManager {
 
   /** Takes the note's files out of the file sync (in `paths`) until the returned function is called. */
   private guardFiles(paths: Map<string, number>, shareId: string, path: string, archive: string | null) {
-    const guarded = [...noteFamily(path), ...(archive ? [archive] : [])].map((member) => `${shareId}\n${member}`)
+    const guarded = [...this.familyOf(path), ...(archive ? [archive] : [])].map((member) => `${shareId}\n${member}`)
     for (const guard of guarded) paths.set(guard, (paths.get(guard) ?? 0) + 1)
     return () => {
       for (const guard of guarded) {
@@ -2381,7 +2413,7 @@ export class UserShareManager {
       if (there.live !== channelId) note.mergeFile(base, there.text)
       await rememberQuietly(remember(there.text))
     }
-    const members = [...noteFamily(path), ...(archive ? [archive] : [])].map((member) => `${info.shareId}\n${member}`)
+    const members = [...this.familyOf(path), ...(archive ? [archive] : [])].map((member) => `${info.shareId}\n${member}`)
     for (const member of members) this.liveRevisions.set(member, running)
     // An upload that waited for the room to catch up goes on.
     note.channel.onStatus((status) => { if (status === 'live') this.notifyLocalChange() })
@@ -2511,14 +2543,14 @@ export class UserShareManager {
    * Shares a vault note or folder with a user. The files go up right away and appear on the other side at once.
    * `replaces`: an ended share (declined, left) that this one takes the place of.
    */
-  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission; replaces?: string; /** The archive that holds the note (from the tree entry). */ archivePath?: string }) {
+  async share(options: { path: string; kind: 'note' | 'folder'; username: string; permission: SharePermission; replaces?: string; /** The archive that holds the note (from the tree entry). */ archivePath?: string; /** Which note it is, from a dialog that looked already (findPickedShare). */ chosen?: ChosenShareSource }) {
     const session = this.requireSession()
     const identity = this.identity
     if (!identity) throw new Error('Wähle zuerst einen Benutzernamen, damit andere dir etwas teilen können und du teilen kannst.')
     // Which note this is, looked at before anything waits.
-    const chosen = await chosenShareSource(options.path, options.kind === 'note' ? options.archivePath : undefined).catch(() => undefined)
+    const chosen = options.chosen ?? await chosenShareSource(options.path, options.kind === 'note' ? options.archivePath : undefined).catch(() => undefined)
     // Converted, renamed or gone since the tree was read: such a share would not know its note and never send anything.
-    if (shareSourceLookup() && (!chosen || chosen.vaultId !== this.vaultId)) throw new Error('Die Notiz hat sich gerade geändert. Bitte erneut teilen.')
+    if (shareSourceLookup() && (!chosen || chosen.vaultId !== this.vaultId)) throw new Error(SHARE_CHANGED_MESSAGE)
     // The path is one of the vault that is open now, also when the user opens another one before the server answers.
     const cycle = this.cycle()
     const mark = cycle ? await this.markOf(cycle) : ''

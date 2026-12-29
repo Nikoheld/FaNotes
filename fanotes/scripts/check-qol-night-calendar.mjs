@@ -85,6 +85,21 @@ try {
   assert.equal(q.readStoredView({ getItem: () => { throw new Error('blocked') }, setItem: () => undefined }), 'week')
   assert.doesNotThrow(() => q.storeView({ getItem: () => null, setItem: () => { throw new Error('blocked') } }, 'day'))
 
+  // the calendar used last, for each notes folder
+  const calendars = [{ id: 'a', visible: false }, { id: 'b', visible: true }, { id: 'c', visible: true }]
+  assert.equal(q.readLastCalendar(fake, '/one'), null)
+  q.storeLastCalendar(fake, '/one', 'c')
+  assert.equal(q.readLastCalendar(fake, '/one'), 'c')
+  assert.equal(q.readLastCalendar(fake, '/two'), null, 'another folder has its own')
+  assert.equal(q.readLastCalendar({ getItem: () => { throw new Error('blocked') }, setItem: () => undefined }, '/one'), null)
+  assert.doesNotThrow(() => q.storeLastCalendar({ getItem: () => null, setItem: () => { throw new Error('blocked') } }, '/one', 'c'))
+  assert.equal(q.calendarForNewEvent(calendars, 'c'), 'c')
+  assert.equal(q.calendarForNewEvent(calendars, null), 'b', 'nothing remembered: the first one shown')
+  assert.equal(q.calendarForNewEvent(calendars, 'a'), 'b', 'hidden')
+  assert.equal(q.calendarForNewEvent(calendars, 'gone'), 'b', 'gone')
+  assert.equal(q.calendarForNewEvent([{ id: 'a', visible: false }, { id: 'b', visible: false }], 'b'), 'a', 'all hidden: as before')
+  assert.equal(q.calendarForNewEvent([], 'b'), undefined)
+
   // quick due dates (Wed 2026-09-16)
   const wed = new Date(2026, 8, 16, 18, 0)
   const starts = (shown, now) => model.wallKey(q.newEventStart(shown, now))

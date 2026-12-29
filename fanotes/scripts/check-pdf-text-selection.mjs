@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import ts from 'typescript'
 import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
+import { fixtureLoaded } from './lib/fixture-page.mjs'
 
 const root = new URL('..', import.meta.url)
 const board = readFileSync(new URL('../src/components/PdfNoteView.tsx', import.meta.url), 'utf8')
@@ -113,7 +114,7 @@ try {
   })
   await send(socket, 'Runtime.enable')
   await send(socket, 'Page.enable')
-  await new Promise((resolve) => setTimeout(resolve, 200))
+  await fixtureLoaded((expression) => evaluate(socket, expression), `document.getElementById('b') && window.releasePdfTextSelection`)
 
   const boxes = await evaluate(socket, `(() => {
     const box = (id) => {

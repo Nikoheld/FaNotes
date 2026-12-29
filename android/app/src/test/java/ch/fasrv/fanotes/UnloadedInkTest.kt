@@ -322,7 +322,7 @@ class UnloadedInkTest {
         val before = copies().size
         show("A.md", split)
         assertEquals(20, strokes(split))
-        assertEquals(WORK_KEPT_NOTICE, model.message.value)
+        assertEquals(WORK_KEPT_NOTICE.replace("{1}", "B"), model.message.value)
         assertEquals(before + 1, copies().size)
         val newest = copies().maxByOrNull { it.lastModified() }!!.readText()
         assertTrue(newest.startsWith("{\"format\":\"fanotes-recovery-v1\",\"path\":\"B.md\",\"savedAt\":\""))

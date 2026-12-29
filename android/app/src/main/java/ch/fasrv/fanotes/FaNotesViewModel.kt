@@ -169,6 +169,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.SharingStarted
@@ -209,7 +210,7 @@ private const val SWITCH_WAIT_MS = 15_000L
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
 internal const val PHOTO_IMPOSSIBLE_NOTICE = "Das Foto kann nicht aufgenommen werden. Schaffe zuerst Speicherplatz."
 private const val PHOTO_WAITS_NOTICE = "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist."
-internal const val WORK_KEPT_NOTICE = "Die Notiz konnte nicht gespeichert werden. Deine Arbeit liegt in einer Sicherungskopie auf diesem Tablet: Befehl „Sicherungskopien“."
+internal const val WORK_KEPT_NOTICE = "„{1}“ konnte nicht gespeichert werden. Deine Arbeit liegt in einer Sicherungskopie auf diesem Tablet: Befehl „Sicherungskopien“."
 internal const val RECOVERY_RESTORED_NOTICE = "Als neue Notiz geöffnet. Die Sicherungskopie bleibt, bis du sie löschst."
 internal const val RECOVERY_PARTIAL_NOTICE = "Nicht alles ließ sich wiederherstellen. Die neue Notiz enthält, was lesbar war. Die Sicherungskopie bleibt."
 internal const val RECOVERY_NOTHING_NOTICE = "In dieser Sicherungskopie ist nichts lesbar. Sie bleibt, bis du sie löschst."
@@ -605,6 +606,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadTree() {
         val turn = relocations.size
+        val still = relocationsRunning.value == 0
         val watched = movedEntries.takeIf { listUndo.value != null }.orEmpty().map { it to it.now(relocations) }
         var gone = emptyList<MovedEntry>()
         val loaded = try {
@@ -622,8 +624,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         vaultUnreachableNotice = null
-        // Renamed by the app while the list was read: that says nothing.
-        if (relocations.size == turn) gone.forEach { it.lost = true }
+        // Moved or renamed by the app while the list was read: that says nothing.
+        if (still && relocationsRunning.value == 0 && relocations.size == turn) gone.forEach { it.lost = true }
         tree.value = loaded.first
         folderColors.value = loaded.second
         lastOwnTreeLoadMs = System.currentTimeMillis()
@@ -1016,12 +1018,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         // An eraser whose end never came: what it took stays taken, and nothing waits for it again.
         if (ink.erasing) ink.endErase()
-        if (ink.livePoints.isNotEmpty() && ink.endStroke(style.value, isoNow()) != null) edited()
+        if (ink.livePoints.isEmpty()) return
+        val stays = !ink.fixedSheet && if (ink === splitSession) splitHasSheet() else noteHasSheet()
+        if (ink.endStrokeOnThePaper(style.value, isoNow(), stays).isNotEmpty()) edited()
     }
+
+    /** The open note names a sheet or picture; in the second pane: [splitHasSheet]. */
+    internal fun noteHasSheet() = open.value?.let { it.kind != NoteKind.PDF && it.worksheets.isNotEmpty() } == true
+    internal fun splitHasSheet() = splitNote?.let { it.kind != NoteKind.PDF && it.worksheets.isNotEmpty() } == true
 
     fun pageGrew(prevWidth: Double, prevHeight: Double, nextWidth: Double, nextHeight: Double, padX: Double, padY: Double) {
         if (prevWidth == nextWidth && prevHeight == nextHeight && padX == 0.0 && padY == 0.0) return
-        if (backdrop.value.isEmpty()) {
+        // Also beside a sheet or picture. A PDF note's boxes and links lie on its pages.
+        if (open.value?.kind != NoteKind.PDF) {
             val source = open.value
             if (source != null && (noteLinks.value.isNotEmpty() || noteTextFields.value.isNotEmpty())) {
                 val payload = (source.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
@@ -2172,7 +2181,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 message.value = "Diese Notiz wurde inzwischen anderswo geändert. Deine Version liegt in „${error.conflictPath.substringAfterLast('/')}“."
             } catch (error: Exception) {
                 graph.deviceJournal.saveFailed(path, error)
-                message.value = if (WorkCopy().write(left.note, left.text, left.document)) WORK_KEPT_NOTICE else SAVE_FAILED_NOTICE
+                message.value = if (WorkCopy().write(left.note, left.text, left.document)) workKept(left.note.title) else SAVE_FAILED_NOTICE
             } finally {
                 hold.release()
             }
@@ -2338,6 +2347,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     return
                 } catch (error: Exception) {
                     if (error !is kotlinx.coroutines.CancellationException) graph.deviceJournal.saveFailed(note.path, error)
+                    // The note was left meanwhile, with this very work in its recovery copy: the notice says so already, and the
+                    // state shown is the next note's by now. Newer work, or any other end of the autosave, is told as always.
+                    if (!untilUnchanged && revision <= takenOver) throw kotlinx.coroutines.CancellationException("The work is in the recovery copy.")
                     // A cancelled save is not a failure: the newer save that cancelled it writes the note.
                     savePhase.value = if (error is kotlinx.coroutines.CancellationException) "saving" else "error"
                     // The moved boxes were not written; keep them pending for the retry.
@@ -2402,6 +2414,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var workCopy = WorkCopy()
     private var splitWorkCopy = WorkCopy()
 
+    /** Up to which edit ([editRevision]) the work of a left note is in its recovery copy: an autosave of it that fails later says nothing. */
+    private var takenOver = -1
+
+    private fun workKept(title: String) = ch.fasrv.fanotes.desk.chromeFormat(WORK_KEPT_NOTICE, title) { ch.fasrv.fanotes.desk.ChromeText.ui(it) }
+
     /** The note that was given up to its recovery copy, until another one is shown. */
     private var keptAway: String? = null
 
@@ -2429,7 +2446,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 unsaved.value = false
                 graph.busy.clear(EDITOR_BUSY_OWNER)
                 saveErrorNotice = null
-                message.value = WORK_KEPT_NOTICE
+                takenOver = revision
+                message.value = workKept(note.title)
                 return
             }
         }
@@ -2460,7 +2478,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (generation != splitSaveGeneration) continue
                 splitUnsaved.value = false
-                message.value = WORK_KEPT_NOTICE
+                message.value = workKept(note.title)
                 return true
             }
         }
@@ -2646,10 +2664,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun relocating(asked: String, move: (String) -> String): Pair<String, String> {
         val hold = graph.noteGate.hold(setOf(asked) + editorFiles(asked))
+        relocationsRunning.value += 1
         try {
             val path = withContext(Dispatchers.IO) { hold.take(); placeNow(asked) }
             return path to relocatingHeld(path) { move(path) }
         } finally {
+            relocationsRunning.value -= 1
             hold.release()
         }
     }
@@ -2827,8 +2847,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val renamed = mutableListOf<Pair<String, String>>()
         var back = 0
         // The list as it is on the disk now: the old folder can have gone meanwhile. Every move reads it again.
+        relocationsRunning.first { it == 0 }
         loadTree()
         for (item in items.asReversed()) {
+            // While one runs it is not known what is where (see relocationsRunning).
+            if (relocationsRunning.value != 0) {
+                relocationsRunning.first { it == 0 }
+                loadTree()
+            }
             if (graph.vaultId != vault) return
             val now = item.now(relocations)
             val name = shownEntryName(now)
@@ -2908,6 +2934,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** Moves one entry to the trash; false when saving or trashing failed (a message is set). */
     private suspend fun trashNow(asked: String, announce: Boolean): Boolean {
         val hold = graph.noteGate.hold(setOf(asked) + editorFiles(asked))
+        relocationsRunning.value += 1
         try {
             val path = try {
                 withContext(Dispatchers.IO) { hold.take(); placeNow(asked) }
@@ -2918,6 +2945,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             return trashHeld(path, announce)
         } finally {
+            relocationsRunning.value -= 1
             hold.release()
         }
     }
@@ -3051,6 +3079,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Every move and rename of this run, old to new path, in order (see [writeSplit]). */
     private val relocations = ArrayList<Pair<String, String>>()
+
+    /**
+     * Moves, renames and trashings that run now: their files can be in the new place while [relocations] does not have it
+     * yet, or be about to go. Whoever has to know what is where waits for 0.
+     */
+    private val relocationsRunning = MutableStateFlow(0)
 
     /**
      * Writes the split note's edit, one save at a time and never cancelled halfway. A note whose files changed since
@@ -3570,7 +3604,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     saveToLeave()
                     val unsavedSplit = splitNote.takeIf { splitUnsaved.value }
                     if (!leaveSplit()) return@launch stay()
-                    if (unsavedSplit != null && message.value == WORK_KEPT_NOTICE) splitKept = splitNote
+                    if (unsavedSplit != null && message.value == workKept(unsavedSplit.title)) splitKept = splitNote
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -7618,7 +7652,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         scheduleSplitSave()
                         return@launch
                     }
-                    message.value = WORK_KEPT_NOTICE
+                    message.value = workKept(leaving.title)
                     written = false
                 }
                 if (generation != splitGeneration) return@launch
@@ -9282,6 +9316,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         /** Where a note is read for the page: not where the tree is read, a note opens while the tree is still under way. */
         @androidx.annotation.VisibleForTesting
         internal var noteIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+
+        /** For tests: the time the calendar's reminder line goes by. */
+        @Volatile internal var reminderClock: () -> java.time.ZonedDateTime = java.time.ZonedDateTime::now
     }
 }
 

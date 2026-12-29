@@ -2,6 +2,7 @@
 // is worked out once, off the window's thread when it is big (`noteWorkClient.ts`), and remembered by its content hash: the
 // pull, the write and the next push ask about the same bytes again and again.
 import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
+import { isZeroedFile } from '../zeroedFile'
 import { sha256Hex } from './crypto'
 import { isMetaJsonPath } from './metaMerge'
 import { fromWorkError, type JudgedBytes } from './noteWork'
@@ -13,7 +14,7 @@ const remembered = new Map<string, Omit<JudgedBytes, 'canonical'>>()
 
 export type JudgedNote = JudgedBytes & { rawSha256: string }
 
-/** What decides how a path is judged. Null: the bytes are taken as they are, whatever they hold. */
+/** What decides how a path is judged. Null: the bytes are taken as they are, unless only zeros are left of them. */
 const judgedAs = (path: string) => (isFanoteSyncPath(path) ? 'fanote' : isMetaJsonPath(path) ? 'meta' : isFamdSyncPath(path) ? 'famd' : null)
 
 /**
@@ -23,6 +24,7 @@ const judgedAs = (path: string) => (isFanoteSyncPath(path) ? 'fanote' : isMetaJs
 export const judgeNote = async (path: string, bytes: Uint8Array, { rawSha256, fresh = false }: { rawSha256?: string; fresh?: boolean } = {}): Promise<JudgedNote> => {
   const raw = rawSha256 ?? await sha256Hex(bytes)
   const as = judgedAs(path)
+  if (!as && isZeroedFile(path, bytes)) return { kind: 'unreadable', rawSha256: raw, sha256: raw, identity: '', asIs: true, canonical: null }
   if (!as) return { kind: bytes.byteLength ? 'present' : 'blank', rawSha256: raw, sha256: raw, identity: raw, asIs: true, canonical: null }
   const key = `${as}:${raw}`
   const known = fresh ? undefined : remembered.get(key)

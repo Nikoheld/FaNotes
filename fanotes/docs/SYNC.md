@@ -227,7 +227,8 @@ metadata only). Anything the local manifest calls synced that the server lacks (
 upload) is forgotten and uploaded again. There is no timer for this; idle devices do nothing extra.
 
 **Change detection** uses size and mtime, plus the status-change time (ctime) so an external edit that
-restores the mtime is still found and compared by content.
+restores the mtime is still found and compared by content. The time of the sync's own write is
+remembered too, so a version that has just arrived is not read a second time.
 
 Skipped: the local history (`.fanotes/history`), the tablet trash (`.fanotes/trash`), tree cache, onboarding state, hidden files
 other than `.fanotes/`, editor lock files (`.~lock.*`, `~$*`, `*.tmp`), `.DS_Store`,

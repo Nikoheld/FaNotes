@@ -3,7 +3,7 @@
 // (never production); a second device (the sync engine in this process) owns a 300-note vault with ink notes and PDFs.
 // Phases: download+apply (first sync into an empty vault), poll (cycles with nothing changed), remote (the other
 // device changed 20 notes, the desktop pulls and applies them), upload (20 notes and 20 new files written on the desktop).
-// Recorded per phase: renderer long tasks (PerformanceObserver) and the main process event-loop delay
+// Recorded per phase: the window's pauses (lib/window-pauses.mjs) and the main process event-loop delay
 // (perf_hooks.monitorEventLoopDelay, read over the main process inspector).
 //   FANOTES_SYNC_STALLS_REPORT=1   print the per-phase table
 //   FANOTES_SYNC_STALLS_BASELINE=1 report only, do not assert
@@ -15,6 +15,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { connect, createProfile, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
 import { buildVault } from './lib-latency-vault.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 import { vaultFiles } from './lib/vault-files.mjs'
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -86,7 +87,8 @@ try {
   ws.onmessage = (message) => { const data = JSON.parse(message.data); pending.get(data.id)?.(data); pending.delete(data.id) }
   const mainEval = (expression) => new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } })) })
   await mainEval(`globalThis.__loop = process.mainModule.require('perf_hooks').monitorEventLoopDelay({ resolution: 5 }); __loop.enable(); 1`)
-  await page.evaluate(() => { window.__tasks = []; new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' }) })
+  await page.evaluate(pauseMeter)
+  await page.evaluate(() => { window.__tasks = []; window.__onPause((entry) => { window.__tasks.push(Math.round(entry.duration)) }) })
   const closePhase = async (name, ms) => {
     const main = JSON.parse((await mainEval(`(() => { const h = __loop; const r = { max: Math.round(h.max / 1e6), p99: Math.round(h.percentile(99) / 1e6) }; h.reset(); return JSON.stringify(r) })()`)).result.result.value)
     const tasks = await page.evaluate(() => window.__tasks.splice(0))

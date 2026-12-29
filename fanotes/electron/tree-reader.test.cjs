@@ -106,15 +106,31 @@ test('an unreadable root is still an error', async () => {
   await assert.rejects(reader().readTreeDirectory('/nonexistent-fanotes-root', '/nonexistent-fanotes-root'), { code: 'ENOENT' })
 })
 
-test('a companion .famd is merged into its note and moves the note time forward', () => {
+test('a companion .famd is merged into its note and moves the note time forward', async () => {
   const entries = [
     { name: 'a.md', kind: 'file', extension: 'md', modifiedAt: '2024-01-01T00:00:00.000Z' },
     { name: 'a.famd', kind: 'file', extension: 'famd', modifiedAt: '2024-02-01T00:00:00.000Z' },
     { name: 'lone.famd', kind: 'file', extension: 'famd', modifiedAt: '2024-02-01T00:00:00.000Z' },
   ]
-  const result = omitFamdCompanions(entries)
+  const result = await omitFamdCompanions(entries)
   assert.deepEqual(result.map((entry) => entry.name), ['a.md', 'lone.famd'])
   assert.equal(result[0].modifiedAt, '2024-02-01T00:00:00.000Z')
+})
+
+test('handwriting that is not that of the note beside it stands in the list on its own', async () => {
+  const time = '2024-01-01T00:00:00.000Z'
+  const entries = () => [
+    { name: 'a.md', relativePath: 'O/a.md', kind: 'file', extension: 'md', modifiedAt: time },
+    { name: 'a.pdf', relativePath: 'O/a.pdf', archivePath: 'O/a.fanote', kind: 'file', extension: 'pdf', modifiedAt: time },
+    { name: 'a.famd', relativePath: 'O/a.famd', kind: 'file', extension: 'famd', modifiedAt: '2024-02-01T00:00:00.000Z' },
+    { name: 'b.md', relativePath: 'O/b.md', kind: 'file', extension: 'md', modifiedAt: time },
+    { name: 'b.famd', relativePath: 'O/b.famd', kind: 'file', extension: 'famd', modifiedAt: time },
+  ]
+  const asked = []
+  const result = await omitFamdCompanions(entries(), async (famd, note, archiveBeside) => { asked.push([famd, note.relativePath, archiveBeside]); return famd === 'O/a.famd' })
+  assert.deepEqual(asked, [['O/a.famd', 'O/a.md', true], ['O/b.famd', 'O/b.md', false]], 'a loose note is asked before one in an archive')
+  assert.deepEqual(result.map((entry) => entry.name), ['a.md', 'a.pdf', 'a.famd', 'b.md'])
+  assert.equal(result[0].modifiedAt, time, 'its time is not the note\'s')
 })
 
 test('entries sort folders first and numbers naturally', () => {

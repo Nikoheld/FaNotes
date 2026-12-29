@@ -164,22 +164,22 @@ function createAccessHost(options) {
         // one, also with the same number.
         const what = changed ? path.basename(String(changed)) : name
         if (closed || ![name, path.basename(markFile(userData())), path.basename(folder)].includes(what)) return
-        if (what !== path.basename(folder)) { lookSoon(); return }
-        watchedId = null
-        again()
+        if (what === path.basename(folder)) lost(); else lookSoon()
       })
-      watcher = mine
-      watched = true
-      watchedId = id
-      mine.on('error', () => {
+      // Closed at once: Windows says without a pause that the folder was deleted, some thousand times a second.
+      const lost = () => {
         quiet(() => mine.close())
         if (watcher !== mine) return
         watched = false
         watchedId = null
         watcher = null
-        // Windows can say this way that the folder was deleted.
         again()
-      })
+      }
+      watcher = mine
+      watched = true
+      watchedId = id
+      // Windows can say this way too that the folder was deleted.
+      mine.on('error', lost)
     })
   }
 

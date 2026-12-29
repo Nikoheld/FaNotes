@@ -1,5 +1,5 @@
 // Night QoL round "calendar & tasks": small pure helpers behind the calendar and homework views.
-import { addDays, addWallMinutes, dateKey, parseDateKey, parseWall, snapMinutes, wallKey, wallMinutesBetween, type CalendarEvent, type CalendarViewId } from './calendarModel'
+import { addDays, addWallMinutes, dateKey, parseDateKey, parseWall, snapMinutes, wallKey, wallMinutesBetween, type CalendarDef, type CalendarEvent, type CalendarViewId } from './calendarModel'
 
 const HISTORY_LIMIT = 30
 
@@ -70,6 +70,22 @@ export const readStoredView = (store: KeyValueStore | null | undefined, fallback
 export const storeView = (store: KeyValueStore | null | undefined, view: CalendarViewId) => {
   try { store?.setItem(VIEW_KEY, view) } catch { /* a blocked store only forgets the view */ }
 }
+
+const lastCalendarKey = (folder: string) => `fanotes.calendar.last:${folder}`
+
+/** The calendar the last new event of this notes folder was saved in. Remembered on this device only. */
+export const readLastCalendar = (store: KeyValueStore | null | undefined, folder: string): string | null => {
+  try { return store?.getItem(lastCalendarKey(folder)) ?? null } catch { return null }
+}
+
+export const storeLastCalendar = (store: KeyValueStore | null | undefined, folder: string, calendarId: string) => {
+  try { store?.setItem(lastCalendarKey(folder), calendarId) } catch { /* a blocked store only forgets the calendar */ }
+}
+
+/** Where a new event goes: the calendar used last while it is there and shown, otherwise the first one shown. */
+export const calendarForNewEvent = (calendars: ReadonlyArray<Pick<CalendarDef, 'id' | 'visible'>>, last: string | null): string | undefined => (
+  (calendars.find((calendar) => calendar.visible && calendar.id === last) ?? calendars.find((calendar) => calendar.visible) ?? calendars[0])?.id
+)
 
 /** Date for the quick chips of the homework composer and the "move" button. Always a local `YYYY-MM-DD`. */
 export type QuickDue = 'today' | 'tomorrow' | 'nextWeek'

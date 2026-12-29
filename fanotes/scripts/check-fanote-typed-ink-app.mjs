@@ -4,14 +4,14 @@
 // left beside its archives: the app puts them in, and no version of a drawing is gone. A text box on the sheet goes with
 // the drawing: both are in the first archive of the note and on the screen again after it. Rename, move, delete and undo of
 // such a note take its handwriting along; its `.famd` alone never stands for the note. Handwriting that is not certainly the
-// note's is neither shown nor written with it.
+// note's is neither shown nor written with it, and stands in the file list on its own, also beside a PDF that was converted.
 // Electron under Xvfb, temp profile, synthetic vault. Needs `npx vite build` first. FANOTES_SHOTS=<folder> keeps pictures.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 
-const { connect, createProfile, createReporter, dismissNotices, launch, makePdf, openFile, quit, sleep, stop, until } = await import('./lib/desktop-flow.mjs')
+const { connect, createProfile, createReporter, dismissNotices, launch, makePdf, openFile, quit, showSidebar, sleep, stop, until } = await import('./lib/desktop-flow.mjs')
 const require = createRequire(import.meta.url)
 const store = require('../electron/fanote-store.cjs')
 const famd = require('../electron/famd.cjs')
@@ -91,6 +91,14 @@ const session = (profile) => {
     open: async (name, text) => {
       await openFile(state.page, name, 'Kurs')
       await state.page.locator('.cm-content', { hasText: text }).first().waitFor({ timeout: 30_000 })
+    },
+    /** By its path: loose handwriting has the name of the note it lies beside. */
+    openPath: async (file, text = null) => {
+      await showSidebar(state.page)
+      const row = state.page.locator(`[data-path="${file}"]`).first()
+      if (!await row.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)) await state.page.locator(`[data-path="${file.split('/')[0]}"]`).first().click()
+      await row.dblclick({ timeout: 10_000 })
+      if (text) await state.page.locator('.cm-content', { hasText: text }).first().waitFor({ timeout: 30_000 })
     },
     /** Ink on the screen, not only in a file: it is painted a moment after the text. */
     seesInk: (wanted = true) => until(async () => ((await inkPixels()) > 50) === wanted, 'ink on the screen', 12_000, 250).then(() => true, () => false),
@@ -327,10 +335,8 @@ const fifth = session(unsure)
 try {
   await fifth.start()
   const call = (name, ...values) => fifth.page.evaluate(([method, args]) => window.fanotes[method](...args), [name, values])
-  // "Zettel (PDF)" is in the list as well.
-  const exactly = (name) => new RegExp(`^\\s*${name}\\s*$`, 'u')
   for (const name of ['Zettel', 'Allein']) {
-    await fifth.open(exactly(name), `Text ${name}`)
+    await fifth.openPath(`Kurs/${name}.md`, `Text ${name}`)
     ok(`unclear, ${name}: the app does not show it with the text`, await fifth.seesInk(false) && await call('readFamdInk', `Kurs/${name}.md`) === null && await call('readNoteCompanion', `Kurs/${name}.md`).then((all) => !all?.ink))
     // Reading only. Leaving the note saves its page statistics.
     await sleep(4_500)
@@ -338,11 +344,12 @@ try {
     await sleep(1_500)
     const stats = await call('readNotePageStats', `Kurs/${name}.md`)
     ok(`unclear, ${name}: the page statistics are kept, not in the file`, Boolean(stats) && untouched() === '', JSON.stringify({ stats: Boolean(stats), changed: untouched() }))
-    await fifth.open(exactly(name), `Text ${name}`)
+    await fifth.openPath(`Kurs/${name}.md`, `Text ${name}`)
     await fifth.type(' getippt')
     await fifth.draw(260)
     const own = await packed(async () => { const now = (await filesOf(unsure))[`${name}.fanote`]; return now?.strokes === 1 && now.text.includes('getippt') ? now : null }, `${name}: text and a stroke`)
     ok(`unclear, ${name}: what is typed and drawn goes into the note's archive, not into the file`, Boolean(own) && untouched() === '', JSON.stringify({ own, changed: untouched() }))
+    ok(`unclear, ${name}: it stands in the file list on its own`, await fifth.page.locator(`[data-path="Kurs/${name}.famd"]`).count() === 1)
     await call('mergeNoteTextFields', `Kurs/${name}.md`, { upserts: [], deletes: [] })
     await call('writeNoteLinks', `Kurs/${name}.md`, [])
     ok(`unclear, ${name}: nor do text boxes and links`, untouched() === '', untouched())
@@ -350,7 +357,7 @@ try {
   await fifth.quit()
   // The next start imports again: still nobody's.
   await fifth.start()
-  await fifth.open(exactly('Zettel'), 'getippt')
+  await fifth.openPath('Kurs/Zettel.md', 'getippt')
   ok('unclear: the note has its own stroke after a restart', await fifth.seesInk() && (await call('readFamdInk', 'Kurs/Zettel.md'))?.drawingJson.includes('fremd') === false)
   await sleep(20_000)
   const files = await filesOf(unsure)
@@ -376,6 +383,76 @@ try {
   ok('text saved along with the statistics counts as typed', pass.left?.some((entry) => entry.path === 'Kurs/Nebenher.md' && entry.reason === 'busy') && fs.existsSync(unsureFile('Kurs/Nebenher.md')), JSON.stringify(pass))
   await fifth.quit()
 } catch (error) { await stopped('unclear', fifth, error) } finally { await fifth.stop(); unsure.dispose() }
+
+// 6: a PDF that was converted here, and then files another device wrote for it: handwriting and side pages without the old strokes, and a
+// new typed note of the same name. The handwriting is seen in the list and opens, no note takes it, and Settings goes on naming the pages.
+const twin = createProfile('fanotes-typed-ink-f-', { experimentalFanoteFormat: true })
+const twinFile = (name) => path.join(twin.vault, ...name.split('/'))
+const SIDE = '.fanotes/pdf-side/Kurs/Plan.pdf.famd'
+const later = (name, data) => { fs.mkdirSync(path.dirname(twinFile(name)), { recursive: true }); fs.writeFileSync(twinFile(name), data); age(twinFile(name)) }
+const pagesWith = (id) => famd.serializeFamd('', { updatedAt: EARLY, ink: { schemaVersion: 1, kind: 'fanotes-pdf-side-pages', pdf: 'Kurs/Plan.pdf', updatedAt: EARLY, ink: [{ page: 1, width: 595, height: 842, ink: { sourceWidth: 595, sourceHeight: 842, strokes: [stroke(id, 0.3)] } }] } }, 'v1')
+later('Kurs/Plan.pdf', makePdf())
+later('Kurs/Plan.famd', companion('', [stroke('alt', 0.2)], EARLY))
+later(SIDE, pagesWith('seite-alt'))
+const sixth = session(twin)
+try {
+  await sixth.start()
+  await until(() => fs.existsSync(twinFile('Kurs/Plan.fanote')) && !fs.existsSync(twinFile('Kurs/Plan.famd')) && !fs.existsSync(twinFile(SIDE)), 'the PDF is converted', 60_000, 300)
+  await sixth.quit()
+  const LATE_FILES = { 'Kurs/Plan.famd': companion('', [stroke('neu', 0.4)], LATE), [SIDE]: pagesWith('seite-neu') }
+  for (const [name, text] of Object.entries(LATE_FILES)) later(name, text)
+  const same = () => Object.entries(LATE_FILES).filter(([name, text]) => !fs.existsSync(twinFile(name)) || fs.readFileSync(twinFile(name), 'utf8') !== text).map(([name]) => name).join()
+  await sixth.start()
+  // Now, so it is open while it is still loose: it is converted 15 s after its last change.
+  fs.writeFileSync(twinFile('Kurs/Plan.md'), '# Plan\n\nText Plan\n')
+  const call = (name, ...values) => sixth.page.evaluate(([method, args]) => window.fanotes[method](...args), [name, values])
+  const row = (name) => sixth.page.locator(`[data-path="${name}"]`).first()
+  await sixth.openPath('Kurs/Plan.md', 'Text Plan')
+  const shown = await until(async () => await row('Kurs/Plan.famd').count() === 1 && await row('Kurs/Plan.pdf').count() === 1, 'three rows', 20_000, 300).then(() => true, () => false)
+  ok('converted PDF: the text, the PDF and the loose handwriting stand in the list', shown, await sixth.page.locator('[data-path^="Kurs/"]').evaluateAll((all) => all.map((one) => one.dataset.path).join()))
+  ok('converted PDF: the text does not show the handwriting', await sixth.seesInk(false) && await call('readFamdInk', 'Kurs/Plan.md') === null)
+  const looseText = () => (fs.existsSync(twinFile('Kurs/Plan.md')) ? fs.readFileSync(twinFile('Kurs/Plan.md'), 'utf8') : null)
+  ok('converted PDF: that was the loose text', looseText() !== null)
+  // The app opened the handwriting by itself at the start, as the first page of the list, and wrote that page's own statistics.
+  await sleep(2_000)
+  const page = fs.readFileSync(twinFile('Kurs/Plan.famd'), 'utf8')
+  const contentOf = (source) => { const { markdown, payload: { pageStats, updatedAt, worksheets, ...rest } } = famd.parseFamd(source); return JSON.stringify([markdown, rest]) }
+  ok('converted PDF: the page of the handwriting has its strokes and no text', contentOf(page) === contentOf(LATE_FILES['Kurs/Plan.famd']), page)
+  LATE_FILES['Kurs/Plan.famd'] = page
+  await sixth.type(' getippt')
+  ok('converted PDF: what is typed is saved, and not into the handwriting', await until(() => looseText()?.includes('getippt'), 'the loose text', 10_000, 100).then(() => true, () => false) && same() === '', JSON.stringify({ text: looseText(), changed: same() }))
+  // Then the text becomes an archive of another name, in the open window.
+  const own = await until(async () => (await filesOf(twin))['Plan (Markdown).fanote'], 'the text is converted', 60_000, 500).catch(() => null)
+  await sleep(3_000)
+  ok('converted PDF: the text is converted without the handwriting', Boolean(own?.text.includes('getippt')) && !own.strokes && same() === '', JSON.stringify({ own, changed: same() }))
+  ok('converted PDF: and still does not show it', await sixth.seesInk(false) && await call('readFamdInk', 'Kurs/Plan (Markdown).md') === null && await call('readFamdInk', 'Kurs/Plan.md') === null)
+  await sixth.draw(300)
+  await sixth.box(420, 'Kasten')
+  const drawn = await packed(async () => { const now = (await filesOf(twin))['Plan (Markdown).fanote']; return now?.strokes === 1 && (await boxesIn(twin, 'Plan (Markdown).fanote')).join() === 'Kasten' ? now : null }, 'Plan: a stroke and a text box')
+  ok('converted PDF: its own stroke and box go into its own archive', Boolean(drawn) && same() === '', JSON.stringify({ drawn, changed: same() }))
+  await sixth.shot('twin-text')
+  const strokeIds = async (note) => { const ink = await call('readFamdInk', note).catch(() => null); return ink ? (typeof ink.drawingJson === 'string' ? JSON.parse(ink.drawingJson) : ink).strokes.map((one) => one.id).join() : null }
+  ok('converted PDF: the PDF shows its own handwriting', await strokeIds('Kurs/Plan.pdf') === 'alt', await strokeIds('Kurs/Plan.pdf'))
+  await sixth.openPath('Kurs/Plan.famd')
+  ok('converted PDF: the loose handwriting opens as a page', await sixth.seesInk() && await strokeIds('Kurs/Plan.famd') === 'neu')
+  await sixth.shot('twin-handwriting')
+  const settings = async () => {
+    await sixth.page.locator('button[aria-label="Einstellungen öffnen"]').first().click()
+    await sixth.page.locator('.settings-nav button', { hasText: 'Experimentell' }).first().click()
+    const text = await until(async () => { const all = (await sixth.page.locator('.fanote-format-devices').allInnerTexts()).join('\n'); return all.includes(SIDE) ? all : null }, 'the side pages in Settings', 40_000, 500).catch(() => '')
+    await sixth.shot('twin-settings')
+    await sixth.page.keyboard.press('Escape')
+    return text
+  }
+  const says = (text) => text.includes(`Kurs/Plan.pdf\n`) && text.includes(`„${SIDE}“`)
+  const first = await settings()
+  ok('converted PDF: Settings names the PDF and the file of its side pages', says(first), first)
+  await sixth.quit()
+  await sixth.start()
+  const again = await settings()
+  ok('converted PDF: and again after a restart', says(again) && fs.readFileSync(twinFile(SIDE), 'utf8') === LATE_FILES[SIDE], again)
+  await sixth.quit()
+} catch (error) { await stopped('twin', sixth, error) } finally { await sixth.stop(); twin.dispose() }
 
 console.log(`handwriting of typed notes in the app: ${failed() ? `${failed()} failed` : 'ok'}`)
 process.exit(failed() ? 1 : 0)

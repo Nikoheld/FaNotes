@@ -3,8 +3,8 @@
 // Real Electron under Xvfb with a temp profile, signed in to the real fanotes-site/server.mjs on a spare local port
 // (never production). A second device (the sync engine in this process) seeds the vault; the desktop downloads it,
 // then a note is typed into for FANOTES_AUTOSAVE_STALLS_SECONDS (default 60).
-// Recorded: main-process event-loop delay (perf_hooks.monitorEventLoopDelay read over the main inspector), renderer
-// long tasks, how often the sync state / tree cache / page stats / session files were rewritten, and the main
+// Recorded: main-process event-loop delay (perf_hooks.monitorEventLoopDelay read over the main inspector), the
+// window's pauses (lib/window-pauses.mjs), how often and why the sync state / tree cache / page stats / session files were rewritten, and the main
 // process CPU time. The check fails when the main loop is blocked for more than FANOTES_AUTOSAVE_STALLS_MAX_LOOP_MS (50).
 //   FANOTES_AUTOSAVE_STALLS_NOTES=3000       files seeded
 //   FANOTES_AUTOSAVE_STALLS_REPORT=1         print the table / top main-thread functions
@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { createServer } from 'vite'
 import { connect, createProfile, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 import { vaultFiles } from './lib/vault-files.mjs'
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -154,7 +155,8 @@ try {
   await sleep(1500)
   await page.locator('.cm-content, [contenteditable=true], textarea').first().click()
   await page.keyboard.press('Control+End')
-  await page.evaluate(() => { window.__tasks = []; new PerformanceObserver((entries) => { for (const entry of entries.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' }) })
+  await page.evaluate(pauseMeter)
+  await page.evaluate(() => { window.__tasks = []; window.__onPause((entry) => { window.__tasks.push(Math.round(entry.duration)) }) })
   await cdp('Profiler.enable')
   await cdp('Profiler.setSamplingInterval', { interval: 500 })
   await cdp('Profiler.start')
@@ -171,6 +173,24 @@ try {
     // A snapshot file is written once; its name says how many there are (file events repeat).
     if (key === 'history snapshot') { if (seenSnapshots.has(name)) return; seenSnapshots.add(name); snapshotLog.push(`${Math.round((Date.now() - startedAt) / 1000)}s ${name}`) }
     writes.set(key, (writes.get(key) ?? 0) + 1) }
+  // What each written sync state says about the files, compared with the one before: why it was written.
+  const stateWrites = { uploads: 0, corrections: 0, others: 0, sameAgain: [], unseen: 0 }
+  let known = null
+  const lookAtState = (leaf) => {
+    let files
+    try { files = JSON.parse(fs.readFileSync(path.join(syncDir, leaf), 'utf8')).files } catch { return }
+    if (!files) return
+    const newest = (entries) => Math.max(0, ...Object.values(entries).map((entry) => entry.revision ?? 0))
+    if (known) {
+      const changed = Object.entries(files).filter(([file, entry]) => JSON.stringify(entry) !== JSON.stringify(known[file]))
+      const sent = changed.filter(([file, entry]) => entry.revision !== known[file]?.revision)
+      stateWrites[sent.length ? 'uploads' : changed.length ? 'corrections' : 'others'] += 1
+      // The server counts every upload of the account; the other device rests. More than the files show: one went up twice in a cycle.
+      stateWrites.unseen += Math.max(0, newest(files) - newest(known) - sent.length)
+      stateWrites.sameAgain.push(...sent.filter(([file, entry]) => entry.sha256 && entry.sha256 === known[file]?.sha256).map(([file, entry]) => `${file} revision ${entry.revision}`))
+    }
+    known = files
+  }
   const watchers = []
   const watch = (dir, label, recursive = false) => {
     if (!fs.existsSync(dir)) return
@@ -178,7 +198,10 @@ try {
     watcher.on('error', () => undefined)
     watchers.push(watcher)
   }
-  watch(syncDir, (n) => (/^state-[0-9a-f]{32}\.json$/u.test(n) ? 'sync/vault-state' : /^state-/u.test(n) ? 'sync/merge-base-slot' : `sync/${n}`))
+  const isVaultState = (leaf) => /^state-[0-9a-f]{32}\.json$/u.test(leaf)
+  const stateNow = fs.existsSync(syncDir) ? fs.readdirSync(syncDir).find(isVaultState) : null
+  if (stateNow) lookAtState(stateNow)
+  watch(syncDir, (n) => { if (isVaultState(n)) lookAtState(n); return isVaultState(n) ? 'sync/vault-state' : /^state-/u.test(n) ? 'sync/merge-base-slot' : `sync/${n}` })
   watch(path.join(profile.userData, 'tree-cache-v1'), () => 'tree-cache-v1')
   watch(path.join(profile.userData, 'page-stats'), () => 'page-stats')
   watch(path.join(profile.userData, 'fanote-work'), (n) => (/session\.json$/u.test(n) ? 'fanote-work/session.json' : 'fanote-work/other'), true)
@@ -201,7 +224,7 @@ try {
   const profileResult = await cdp('Profiler.stop')
   const main = JSON.parse((await mainEval(`(() => { const h = __loop; const c = process.cpuUsage(__cpu0); return JSON.stringify({ max: Math.round(h.max / 1e6), p99: Math.round(h.percentile(99) / 1e6), p50: +(h.percentile(50) / 1e6).toFixed(1), cpuMs: Math.round((c.user + c.system) / 1000), wallMs: Date.now() - __t0 }) })()`)).result.result.value)
   const tasks = await page.evaluate(() => window.__tasks.splice(0))
-  Object.assign(result, { notes: NOTES, seconds: SECONDS, mainLoopMaxMs: main.max, mainLoopP99Ms: main.p99, mainLoopP50Ms: main.p50, mainCpuPercent: Math.round((main.cpuMs / main.wallMs) * 100), longTasks: tasks.length, worstTaskMs: Math.max(0, ...tasks), writes: Object.fromEntries(writes) })
+  Object.assign(result, { stateWrites, notes: NOTES, seconds: SECONDS, mainLoopMaxMs: main.max, mainLoopP99Ms: main.p99, mainLoopP50Ms: main.p50, mainCpuPercent: Math.round((main.cpuMs / main.wallMs) * 100), longTasks: tasks.length, worstTaskMs: Math.max(0, ...tasks), writes: Object.fromEntries(writes) })
   const nodes = new Map(profileResult.result.profile.nodes.map((node) => [node.id, node]))
   const self = new Map()
   const deltas = profileResult.result.profile.timeDeltas
@@ -233,8 +256,23 @@ if (!baseline) {
   // What the main process writes while typing (fs events of files appearing or replaced; the limits are generous
   // multiples of what the fixed code does, far under what the stuttering build did).
   const written = (key) => result.writes[key] ?? 0
-  // One write per quiet moment (a sync cycle that uploaded the note), not three per cycle and not one per autosave.
-  assert.ok(written('sync/vault-state') <= Math.ceil(SECONDS / 7) + 1, `the sync state was written ${written('sync/vault-state')} times in ${SECONDS} s`)
+  // The sync state, one write for each thing that happened, whatever the speed of the machine. How often the note goes up depends on
+  // how fast it types here: 7 to 9 times on GitHub, up to 13 elsewhere, and other devices are meant to see text while someone types.
+  if (!FANOTE) {
+    const { uploads, corrections, others, sameAgain, unseen } = result.stateWrites
+    assert.ok(uploads >= 3, `only ${uploads} uploads were seen in ${SECONDS} s of typing`)
+    assert.deepEqual(sameAgain, [], 'a file went up again without a change')
+    assert.equal(unseen, 0, `${unseen} uploads more than the sync state shows: a file went up twice in one cycle`)
+    // An upload cycle starts when no save came for LOCAL_DEBOUNCE_MS (engine.ts, 2.5 s), and the next one needs a new save and the same
+    // rest again. The one more is the regular round of every minute (AUTO_INTERVAL_MS).
+    const mostUploads = Math.floor(SECONDS / 2.5) + 1
+    assert.ok(uploads <= mostUploads, `${uploads} uploads in ${SECONDS} s, the timers allow ${mostUploads}`)
+    // The note was saved between the listing of the vault and the reading of the file: the next cycle finds the text it has sent
+    // already and corrects size and time only. At most once per upload.
+    assert.ok(corrections <= uploads, `${corrections} corrections of the sync state for ${uploads} uploads`)
+    // Without any change of a file: the key for the upload records before the first upload, and the time of the last sync every 5 minutes.
+    assert.ok(others <= 2, `the sync state was written ${others} times although no file had changed`)
+  }
   assert.ok(written('history note snapshot') <= 2, `${written('history note snapshot')} note history snapshots in ${SECONDS} s`)
   assert.ok(written('history snapshot') <= 1, `${written('history snapshot')} history snapshots in ${SECONDS} s`)
   assert.ok(written('tree-cache-v1') <= Math.ceil(SECONDS / 60) + 1, `the tree cache was written ${written('tree-cache-v1')} times`)

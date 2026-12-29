@@ -7,12 +7,15 @@ import { companionNotePath, isPdfNotePath } from '../famd'
 import { parseNoteTextFields, type NoteTextField } from '../noteTextField'
 import { parsePdfSidePages } from '../pdfSidePages'
 import { readWholeCompanion } from '../sync/share'
+import { readOwnInk } from '../sync/shareOwner'
 import type { PublicSharePage } from './publicShareLive'
 
 /** Null: this page is not for here. Rejects when the handwriting is there (or named by the text) but cannot be read. */
-export const readSharedNotePage = async (path: string): Promise<PublicSharePage | null> => {
+export const readSharedNotePage = (path: string): Promise<PublicSharePage | null> => readOwnInk(path, async (foreign) => {
   const api = window.fanotes
   if (!api?.readFamdInk || !api.saveDrawing || !api.readNoteCompanion || !api.writeNoteTextFields) return null
+  // Neither shown to the others nor written over with what they drew.
+  if (foreign) return null
   if (isPdfNotePath(path)) {
     if (!api.readPdfSidePages) return null
     let side: string | null
@@ -29,7 +32,7 @@ export const readSharedNotePage = async (path: string): Promise<PublicSharePage 
   const companion = await readWholeCompanion(path, await api.readFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path))
   if (!drawing && companion?.ink) drawing = JSON.parse(inkJsonForRewrite(companion.ink)) as Record<string, unknown>
   return { drawing, fields: parseNoteTextFields(companion?.textFields ?? []) }
-}
+})
 
 export const writeSharedNotePage = async (path: string, page: { drawing?: Record<string, unknown>; fields?: PublicSharePage['fields'] }) => {
   const api = window.fanotes

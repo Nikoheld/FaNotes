@@ -226,8 +226,14 @@ try {
     await openCalendar('Tag')
     await page.locator('.cal-today').first().click()
     const block = page.locator('.cal-event', { hasText: 'Protokoll Labor' })
-    await block.scrollIntoViewIfNeeded()
-    await sleep(700)
+    // The day opens scrolled to an hour before now, and beyond the hours in sight an event goes no further: put the block
+    // near the top, so the drop place is in sight at any time of day. Two frames let the smooth scroll of "Heute" begin;
+    // this instant one ends it.
+    await block.evaluate(async (node) => {
+      for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame)
+      const grid = node.closest('.cal-scroll')
+      grid.scrollTo({ top: grid.scrollTop + node.getBoundingClientRect().top - grid.getBoundingClientRect().top - 48, behavior: 'instant' })
+    })
     const box = await block.boundingBox()
     await page.mouse.move(box.x + 30, box.y + 8)
     await page.mouse.down()

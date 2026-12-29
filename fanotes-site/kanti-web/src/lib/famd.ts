@@ -313,6 +313,16 @@ export const stripPayload = (source: string): string => {
   return text
 }
 
+/**
+ * A Markdown file as its text and the drawing an old note has in the file itself. `text + drawing` is the file, byte for
+ * byte; `drawing` is empty for a file without one, also when it ends with blank lines.
+ */
+export const splitPayload = (source: string): { text: string; drawing: string } => {
+  const text = stripPayload(source)
+  const drawing = source.slice(text.length)
+  return drawing.trim() ? { text, drawing } : { text: source, drawing: '' }
+}
+
 export interface FamdRead { version: 1 | 2 | null; markdown: string; payload: Json | null; error?: string }
 
 export const readFamd = (source: string): FamdRead => {

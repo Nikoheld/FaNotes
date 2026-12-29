@@ -10,6 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildOcrIndexVault } from './ocr-index-fixture.mjs'
 import { connectApp } from './lib/connect-app.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core')
@@ -129,9 +130,10 @@ const dumpIndex = (page) => page.evaluate(async () => {
 const session = async (label, { probe = false, limitMs = 1_800_000, settleMs = 8000 } = {}) => {
   const app = await launch(label)
   app.page.on('console', (m) => { if (m.text().startsWith('[ocr-debug]')) console.log(m.text()) })
+  await app.page.evaluate(pauseMeter)
   await app.page.evaluate(() => {
     window.__bench = { long: [], frames: 0, maxGap: 0, last: 0, events: [] }
-    try { new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__bench.long.push(e.duration) }).observe({ type: 'longtask', buffered: true }) } catch { /* unsupported */ }
+    window.__onPause((e) => { window.__bench.long.push(e.duration) })
     try { new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__bench.events.push([e.name, e.processingStart - e.startTime, e.duration]) }).observe({ type: 'event', durationThreshold: 16, buffered: true }) } catch { /* unsupported */ }
   })
   const started = Date.now()

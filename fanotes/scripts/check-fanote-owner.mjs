@@ -159,7 +159,7 @@ const today = async (root, entry) => {
   const famd = famdName(entry)
   await write(root, famd, famdText(entry.famd))
   const mains = [...loose.map((note) => note.file), ...(entry.pdf ? [entry.pdf] : [])]
-  const loc = { physical: async (relative) => path.join(root, relative) }
+  const loc = { physical: async (relative) => path.join(root, relative), candidates: (dir) => [path.join(root, dir)] }
   const index = await companionOwnerOf(loc, mains, famd)
   if (index < 0) return `note:${archives[0]?.file ?? famd}`
   if (mains[index] === entry.pdf) return 'pdf'
