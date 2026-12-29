@@ -188,9 +188,10 @@ try {
   assert.ok(Math.abs(report.bodyBottom - report.viewport) <= 1, JSON.stringify(report))
   assert.ok(Math.abs(report.shellBottom - report.viewport) <= 1, JSON.stringify(report))
   assert.ok(Math.abs(report.gap) <= 1, JSON.stringify(report))
-  assert.ok(report.strip > 0 && report.strip <= 32, JSON.stringify(report))
-  assert.ok(report.strip <= report.dock, JSON.stringify(report))
-  assert.ok(report.dock <= 32, JSON.stringify(report))
+  // Unified editing toolbars (#1672) center the 28 px Marker strip in a 36 px dock.
+  assert.equal(report.strip, 28, JSON.stringify(report))
+  assert.equal(report.dock, 36, JSON.stringify(report))
+  assert.equal(metrics.strip.top - metrics.dock.top, metrics.dock.bottom - metrics.strip.bottom, JSON.stringify(report))
   console.log('chrome-compact-launch ok')
 } finally {
   if (chrome.exitCode === null) chrome.kill('SIGTERM')
