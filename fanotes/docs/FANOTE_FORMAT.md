@@ -1297,8 +1297,10 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      file. When the note itself is gone, what it had from the backup alone becomes a page of its own and the run says
      "X is gone". "Convert back" leaves an `X.famd` that holds every stroke of the archive's one and more, and that no
      other note claims, where it is and puts the note back beside it under its own name (11.5 would give the whole
-     family another name); side pages with other content still do that, and then an `X.famd` a cut-off removal left
-     there, byte for byte the one written under the new name and claimed by no text, goes.
+     family another name). A text note with an `X.pdf` of the name keeps the bigger file only if it repeats the note's
+     text. Side pages with other content still give another name, and then an `X.famd` a cut-off removal left there,
+     byte for byte the one written under the new name, goes, but only when no other PDF has the old name and no text
+     claims it.
      What still differs from rule 4 and from the desktop: the copy at the old place moves only when a document of the
      same kind has the name again; a new text where the PDF was, or the other way round, takes it. Where the plan
      decides which of the two an `X.famd` belongs to, Android takes a text's claim from the mirror alone, not from its

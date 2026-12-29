@@ -756,6 +756,45 @@ class FanoteGiveBackTest {
         v.drop()
     }
 
+    /** A new version of the PDF has the name, with the very same handwriting: that file is its own, not a leftover. */
+    @Test
+    fun convertBackUnderAnotherNameLeavesTheHandwritingOfAnotherPdfOfTheName() {
+        // The second time the new version is converted too, and the first note is open during the first "convert back".
+        for (converted in listOf(false, true)) {
+            val v = V("X.pdf" to pdf, "X.famd" to famd("", "p1"))
+            v.mig().run()
+            v.put("X.pdf", otherPdf)
+            v.put("X.famd", famd("", "p1"))
+            if (converted) {
+                v.mig().run()
+                v.mig(inUse = { it == "X.fanote" }).revert()
+            }
+            v.mig().revert()
+            val where = "converted=$converted\n${v.shown()}"
+            assertTrue(v.io.read("X.pdf")!!.contentEquals(otherPdf) && v.io.exists("X.famd") && v.io.exists("X (2).famd"), where)
+            assertEquals(setOf("p1"), ids(v.io.read("X.famd")!!.decodeToString()), where)
+            v.drop()
+        }
+    }
+
+    /** A text note whose handwriting does not mirror it: the bigger file does not stay under the name beside a new PDF. */
+    @Test
+    fun convertBackKeepsTheTextsOwnHandwritingFromANewPdfOfTheName() {
+        for (drawnText in listOf(true, false)) {
+            // A drawn text with a line added outside, or typed text beside a drawing without text.
+            val text = if (drawnText) drawn + "a line from another program\n" else typed
+            val inFile = if (drawnText) drawn else ""
+            val v = V("X.md" to text.encodeToByteArray(), "X.famd" to famd(inFile, "n1"))
+            v.mig().run()
+            v.put("X.famd", famd(inFile, "n1", "n2"))
+            v.put("X.pdf", pdf)
+            v.mig().revert()
+            v.settle()
+            assertTrue(v.vis().any { it.kind == FanoteKind.MARKDOWN && "n1" in it.ids }, "drawn=$drawnText\n${v.shown()}")
+            v.drop()
+        }
+    }
+
     /** The run after the give-up is killed at any step, before its archive is there; only then another document gets the name. */
     @Test
     fun whatWentBackToItsPlaceMovesOnAlsoAfterAKilledRun() {

@@ -2545,7 +2545,7 @@ class FanoteMigration(
         }
         // Handwriting at its place that holds all the note had is its own, continued since (the sync brought it): the note
         // comes back beside it, and the older one, which is in it, is not written.
-        val kept = files(oldStem).filter { goesOn(item, it) }.mapTo(HashSet()) { it.path }
+        val kept = files(oldStem).let { all -> all.filter { goesOn(item, it, all) } }.mapTo(HashSet()) { it.path }
         val written = { stem: String -> files(stem).filterNot { it.path in kept } }
         val tried = listOfNotNull(item.revertTo?.substringBeforeLast('.'), oldStem) + (2..999).map { "$oldStem ($it)" }
         var stem = tried.firstOrNull { isFree(it, oldStem, written(it), names, kept) }
@@ -2557,17 +2557,20 @@ class FanoteMigration(
 
     /**
      * Whether the `.famd` at the place of [back] holds everything [back] has, strokes included, and more. For a PDF's own
-     * also: no text of the name claims it. Never side pages: a PDF that keeps its name comes to lie beside a text of the
+     * also: no text of the name claims it. For a text's beside an `X.pdf`: it repeats the note's text. Never side pages: a PDF that keeps its name comes to lie beside a text of the
      * name again, whose handwriting the next run would have to tell from the PDF's.
      */
-    private fun goesOn(item: MigrationItem, back: Back): Boolean {
+    private fun goesOn(item: MigrationItem, back: Back, all: List<Back>): Boolean {
         if (back.shared || !back.path.endsWith(FAMD_EXTENSION, true) || back.path.startsWith(PDF_SIDE_DIR)) return false
         val there = hashOf(back.path) ?: return false
         if (there == back.sha) return false
         val older = back.open().use { it.readBytes().decodeToString() }
         if (!inkHasMarks(runCatching { parseFamd(older).payload }.getOrNull())) return false
         if (!famdHoldsAll(older, textOf(back.path) ?: return false)) return false
-        return !item.main.endsWith(".pdf", true) || textsBeside(back.path).none { claimsFile(it, back.path) }
+        if (item.main.endsWith(".pdf", true)) return textsBeside(back.path).none { claimsFile(it, back.path) }
+        if (!exists(back.path.substringBeforeLast('.') + ".pdf")) return true
+        val prose = all.firstOrNull { it.path == item.main }?.open?.invoke()?.use { it.readBytes().decodeToString() } ?: return false
+        return famdMirrors(prose, textOf(back.path) ?: return false)
     }
 
     /**
@@ -2618,14 +2621,14 @@ class FanoteMigration(
     /**
      * "Convert back" gave a PDF another name, and the `.famd` a cut-off removal left at the old one is byte for byte the
      * one just written under the new name: it is what is left of that note and goes (11.3). Left there it would count for
-     * the text of the name. One that a text claims stays.
+     * the text of the name. One that a text claims stays, and one beside another PDF of the old name is that one's.
      */
     private fun dropLeftover(item: MigrationItem, written: List<Back>, names: RevertNames) {
         if (!item.main.endsWith(".pdf", true)) return
         val old = ownFamdOf(item) ?: return
         val new = written.firstOrNull { !it.shared && it.path.endsWith(FAMD_EXTENSION, true) && !it.path.startsWith(PDF_SIDE_DIR) } ?: return
         if (old.equals(new.path, true) || old in names.written || hashOf(old) != new.sha) return
-        if (textsBeside(old).any { claimsFile(it, old) }) return
+        if (exists(item.main) || textsBeside(old).any { claimsFile(it, old) }) return
         hooks.legacyRestored(old)
         // The hash is the last call before the delete.
         if (hashOf(old) == new.sha) deleteProblem(old)?.let { throw it }
