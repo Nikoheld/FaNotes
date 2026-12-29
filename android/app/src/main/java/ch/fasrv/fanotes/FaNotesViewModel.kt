@@ -1018,12 +1018,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         // An eraser whose end never came: what it took stays taken, and nothing waits for it again.
         if (ink.erasing) ink.endErase()
-        if (ink.livePoints.isNotEmpty() && ink.endStroke(style.value, isoNow()) != null) edited()
+        if (ink.livePoints.isEmpty()) return
+        val stays = !ink.fixedSheet && if (ink === splitSession) splitHasSheet() else noteHasSheet()
+        if (ink.endStrokeOnThePaper(style.value, isoNow(), stays).isNotEmpty()) edited()
     }
+
+    /** The open note names a sheet or picture; in the second pane: [splitHasSheet]. */
+    internal fun noteHasSheet() = open.value?.let { it.kind != NoteKind.PDF && it.worksheets.isNotEmpty() } == true
+    internal fun splitHasSheet() = splitNote?.let { it.kind != NoteKind.PDF && it.worksheets.isNotEmpty() } == true
 
     fun pageGrew(prevWidth: Double, prevHeight: Double, nextWidth: Double, nextHeight: Double, padX: Double, padY: Double) {
         if (prevWidth == nextWidth && prevHeight == nextHeight && padX == 0.0 && padY == 0.0) return
-        if (backdrop.value.isEmpty()) {
+        // Also beside a sheet or picture. A PDF note's boxes and links lie on its pages.
+        if (open.value?.kind != NoteKind.PDF) {
             val source = open.value
             if (source != null && (noteLinks.value.isNotEmpty() || noteTextFields.value.isNotEmpty())) {
                 val payload = (source.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
