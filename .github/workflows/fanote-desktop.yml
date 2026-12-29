@@ -65,8 +65,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
-  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  # A git download that crawls or stands still (under 500 kB/s for 60 s) ends, and actions/checkout tries it twice more.
+  GIT_HTTP_LOW_SPEED_LIMIT: '500000'
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
@@ -106,7 +106,18 @@ jobs:
       - name: Conversion, backup, journal, convert back
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
       - name: A killed conversion is finished after somebody wrote on (a PDF and a note of one name, every kill point)
-        run: node scripts/check-fanote-resume.mjs
+        # Four parts side by side, all cases: what starts with "the PDF", with "the typed", with whose handwriting it is, and everything else.
+        run: |
+          part() { node "$1" scripts/check-fanote-resume.mjs; }
+          part --test-name-pattern='^the PDF has' & pdf=$!
+          part --test-name-pattern='^the typed note' & typed=$!
+          part --test-name-pattern='^handwriting of|^side pages of' & whose=$!
+          failed=0
+          part --test-skip-pattern='^the PDF has|^the typed note|^handwriting of|^side pages of' || failed=1
+          wait "$pdf" || failed=1
+          wait "$typed" || failed=1
+          wait "$whose" || failed=1
+          exit "$failed"
       - name: Importer for old-format notes (kill points, names, locked/damaged/changing files, full disk, network share)
         run: node scripts/check-fanote-import.mjs
       - name: List of the old note names (before the old file goes, kill points, damaged list, two devices)

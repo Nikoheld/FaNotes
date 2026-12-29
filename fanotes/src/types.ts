@@ -882,6 +882,8 @@ export type UnsavedReport = {
   notes: Array<{ path: string; content: string; base?: string; unsaved: boolean }>
   /** Handwriting that was never sent because its note is paused. */
   ink?: Array<Record<string, unknown>>
+  /** Pages beside a PDF, oldest first; `known`: the text of the file they come from. */
+  sidePages?: Array<{ path: string; source: string; known: string | null }>
   stories?: Array<{ path: string; content: string }>
   /** Parts that failed, with the message of the error. */
   failed?: Array<{ path: string; message: string }>
@@ -937,6 +939,10 @@ export type ShareSourceAnswer = {
   /** With a proven archive: since when it lies where it is (ms), as far as the file system tells. */
   restsSince?: number
   rival?: string
+  /** Which file it is: a loose file, or the archive this device made of it. */
+  seen?: string
+  /** The hash of what is in the archive. */
+  content?: string
   hidden?: boolean
 }
 
@@ -1003,7 +1009,7 @@ export type FaNotesApi = {
   readNoteTagSources?: (paths: readonly string[]) => Promise<Array<{ tags?: string[]; text?: string; key?: string | null } | null>>
   rememberNoteTags?: (records: ReadonlyArray<{ path: string; key: string; tags: string[] }>) => Promise<void>
   /** Which file stands for a shared path, or what became of the archive a share remembers (electron/share-source.cjs). */
-  shareSource?: (relativePath: string, archivePath?: string, held?: string, files?: readonly string[]) => Promise<ShareSourceAnswer>
+  shareSource?: (relativePath: string, archivePath?: string, held?: string, files?: readonly string[], wanted?: string) => Promise<ShareSourceAnswer>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>
   loadSpellingResources: () => Promise<SpellingResources>
@@ -1077,8 +1083,9 @@ export type FaNotesApi = {
     confidence: number
   }>
   /** `expect`: fingerprints (noteTextFingerprint) of the texts the file may hold; another one refuses the save (NOTE_STALE).
-   * `statisticsOnly`: nobody edited the note, only its page statistics moved on (desktop: the sync does not wait for it). */
-  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean; /** The version of the handwriting (`inkVersion`) the one in `content` was made from. */ inkBase?: string }) => Promise<{ modifiedAt: string }>
+   * `statisticsOnly`: nobody edited the note, only its page statistics moved on (desktop: the sync does not wait for it).
+   * `untouched`: the text is the one the tab read or saved last, so the file keeps its own to the last byte and nothing else is added to the note (desktop). */
+  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean; untouched?: boolean; /** The version of the handwriting (`inkVersion`) the one in `content` was made from. */ inkBase?: string }) => Promise<{ modifiedAt: string }>
   handwritingLearning?: (op?: 'snapshot' | 'scan' | 'enabled' | 'templates' | 'retrieve', value?: unknown) => Promise<import('./lib/personalHandwritingClient').LearningSnapshot | null>
   readRecognitionModel?: () => Promise<string | null>
   writeRecognitionModel?: (content: string) => Promise<{ modifiedAt: string }>
@@ -1140,7 +1147,8 @@ export type FaNotesApi = {
   readPdfSidePages?: (relativePath: string) => Promise<string | null>
   /** Ink frame of a PDF note: 'legacy' (pages shown without their own /Rotate) or 'page'. `record` writes the frame into the note when it has none yet. */
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
-  writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
+  /** `known`: the text of the file these pages come from, null for none; what the file has gained since stays. The answer is the text of the file when that is not `source`. */
+  writePdfSidePages?: (relativePath: string, source: string, known?: string | null) => Promise<boolean | string>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
   /** Which file a PDF note has now; other words once that file was replaced or rewritten. */
   notePdfFile?: (relativePath: string) => Promise<string>
@@ -1527,6 +1535,10 @@ export type FanoteConvertStatus = {
   revertPending?: boolean
   /** Conversion runs that are not converted back yet. */
   runsToRevert?: number
+  /** Handwriting and side pages of a note that is not converted, put beside it because another file is at their place. */
+  apart?: Array<{ note: string; path: string }>
+  /** Handwriting and side pages (`path`) of a note that were in the backup only, where the file is gone or damaged. */
+  lost?: Array<{ note: string; path: string; backup: string }>
 }
 export type FanoteBatchResult = {
   migrationId: string | null
@@ -1544,7 +1556,7 @@ export type FanoteBatchResult = {
   skipped?: Array<{ path: string; reason: string; bytes?: number }>
 }
 /** Shared roots to leave alone, the sync server's per-file limit, and whether the user started the run. */
-export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean; /** Old list files that cannot be united with their archive (looseLists.ts), path -> SHA-256: only these become a copy of their own. */ listCopies?: Record<string, string> }
+export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean; /** Notes the window has open. */ open?: string[]; /** Old list files that cannot be united with their archive (looseLists.ts), path -> SHA-256: only these become a copy of their own. */ listCopies?: Record<string, string> }
 export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; /** Of `gone`: notes whose folder is not there. */ goneFolders?: number; failed: Array<{ path: string; error: string; /** The folder that is not there. Asked again, its notes count as gone. */ folder?: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
 export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
 /** `archives`: new notes may be .fanote (a local vault, or the account is converted); never under `excluded` roots or "Mit mir geteilt/". */

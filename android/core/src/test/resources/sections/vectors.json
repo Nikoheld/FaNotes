@@ -21970,6 +21970,3041 @@
     "textMoves": {},
     "hiddenTextFields": []
    }
+  },
+  {
+   "name": "long stroke: fold the first section under a margin line",
+   "input": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.02252252252252252,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.9459459459459459,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "toggle",
+    "id": "a"
+   },
+   "result": null,
+   "output": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.20420420420420424,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.23423423423423428,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.35435435435435436,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.3656156156156157,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.5315315315315317,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.5503003003003005,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.02252252252252252,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.9459459459459459,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": true,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": {
+       "widthPx": 900,
+       "heightPx": 747.9999999999999,
+       "strokes": [
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.3,
+           "y": 0.16042780748663113,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.3,
+           "y": 0.22727272727272724,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        },
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.5,
+           "y": 0.5989304812834226,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.5,
+           "y": 0.6791443850267381,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        }
+       ],
+       "sections": [
+        {
+         "id": "a1",
+         "top": 0.3582887700534761,
+         "bodyTop": 0.4224598930481285,
+         "collapsed": false,
+         "parentId": "a",
+         "left": 0.12,
+         "width": 0.7,
+         "title": "Teil",
+         "hidden": null
+        }
+       ]
+      }
+     },
+     {
+      "id": "b",
+      "top": 0.13963963963963963,
+      "bodyTop": 0.16666666666666669,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.4294294294294295,
+      "bodyTop": 0.4564564564564566,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "moves": {},
+    "hidden": [],
+    "textMoves": {},
+    "hiddenTextFields": []
+   }
+  },
+  {
+   "name": "long stroke: fold the last section under an arrow into it",
+   "input": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.85,
+        "y": 0.6381381381381381,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.85,
+        "y": 0.9384384384384384,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "toggle",
+    "id": "c"
+   },
+   "result": null,
+   "output": {
+    "width": 900,
+    "height": 2644,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.056732223903177004,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0642965204236006,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18608169440242056,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20499243570347953,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3101361573373676,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.33282904689863846,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.4886535552193646,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.518910741301059,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6399394856278365,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6512859304084719,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.85,
+        "y": 0.6429652042360061,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.85,
+        "y": 0.9455370650529501,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11346444780635401,
+      "bodyTop": 0.14069591527987896,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24205748865355523,
+      "bodyTop": 0.2602118003025719,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4236006051437216,
+      "bodyTop": 0.4508320726172466,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7155824508320726,
+      "bodyTop": 0.7428139183055976,
+      "collapsed": true,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": {
+       "widthPx": 900,
+       "heightPx": 358.0000000000003,
+       "strokes": [
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.3,
+           "y": 0.5586592178770939,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.3,
+           "y": 0.6983240223463688,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "moves": {},
+    "hidden": [],
+    "textMoves": {},
+    "hiddenTextFields": []
+   }
+  },
+  {
+   "name": "long stroke: unfold under a margin line",
+   "input": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.20420420420420424,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.23423423423423428,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.35435435435435436,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.3656156156156157,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.5315315315315317,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.5503003003003005,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.02252252252252252,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.9459459459459459,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": true,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": {
+       "widthPx": 900,
+       "heightPx": 747.9999999999999,
+       "strokes": [
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.3,
+           "y": 0.16042780748663113,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.3,
+           "y": 0.22727272727272724,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        },
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.5,
+           "y": 0.5989304812834226,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.5,
+           "y": 0.6791443850267381,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        }
+       ],
+       "sections": [
+        {
+         "id": "a1",
+         "top": 0.3582887700534761,
+         "bodyTop": 0.4224598930481285,
+         "collapsed": false,
+         "parentId": "a",
+         "left": 0.12,
+         "width": 0.7,
+         "title": "Teil",
+         "hidden": null
+        }
+       ]
+      }
+     },
+     {
+      "id": "b",
+      "top": 0.13963963963963963,
+      "bodyTop": 0.16666666666666669,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.4294294294294295,
+      "bodyTop": 0.4564564564564566,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "toggle",
+    "id": "a"
+   },
+   "result": null,
+   "output": {
+    "width": 900,
+    "height": 3412,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.043962485345838215,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.04982415005861664,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.37866354044548656,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.40211019929660025,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.49589683470105506,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.5046893317702228,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.6342321219226261,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.6488862837045722,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.017584994138335287,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.738569753810082,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.14419695193434937,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.1588511137162954,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.2403282532239156,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.25791324736225085,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.08792497069167643,
+      "bodyTop": 0.10902696365767876,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.18757327080890973,
+      "bodyTop": 0.20164126611957797,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.328253223915592,
+      "bodyTop": 0.3493552168815944,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.5545134818288394,
+      "bodyTop": 0.5756154747948419,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "moves": {},
+    "hidden": [],
+    "textMoves": {},
+    "hiddenTextFields": []
+   }
+  },
+  {
+   "name": "long stroke: a body made shorter",
+   "input": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.02252252252252252,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.9459459459459459,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "resize",
+    "id": "b",
+    "deltaPx": -900
+   },
+   "result": null,
+   "output": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.06381381381381379,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.5150150150150149,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.7890390390390392,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.807807807807808,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.02252252252252252,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.9459459459459459,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.2582582582582582,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.42042042042042044,
+      "bodyTop": 0.44744744744744747,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.686936936936937,
+      "bodyTop": 0.7139639639639641,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "moves": {},
+    "hidden": [],
+    "textMoves": {},
+    "hiddenTextFields": []
+   }
+  },
+  {
+   "name": "long stroke: a header moved up",
+   "input": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.02252252252252252,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.9459459459459459,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "header",
+    "id": "b",
+    "deltaPx": -200
+   },
+   "result": null,
+   "output": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.43543543543543545,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.46546546546546547,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.5855855855855855,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.5968468468468467,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.7627627627627628,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.7815315315315317,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.02252252252252252,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.9459459459459459,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.37087087087087084,
+      "bodyTop": 0.3978978978978979,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.6606606606606606,
+      "bodyTop": 0.6876876876876877,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "moves": {},
+    "hidden": [],
+    "textMoves": {},
+    "hiddenTextFields": []
+   }
+  },
+  {
+   "name": "long stroke: a section moved down with a stroke that reaches past its end",
+   "input": {
+    "width": 900,
+    "height": 2664,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05630630630630631,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.0638138138138138,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.18468468468468469,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.20345345345345342,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.3078078078078078,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.3303303303303303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.484984984984985,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.515015015015015,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.6351351351351351,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.6463963963963963,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.8123123123123124,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.8310810810810813,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.16891891891891891,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.7882882882882883,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.11261261261261261,
+      "bodyTop": 0.13963963963963963,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.24024024024024024,
+      "bodyTop": 0.25825825825825827,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4204204204204204,
+      "bodyTop": 0.4474474474474474,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.7102102102102102,
+      "bodyTop": 0.7372372372372373,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "reorder",
+    "id": "a",
+    "toIndex": 2
+   },
+   "result": null,
+   "output": {
+    "width": 900,
+    "height": 3446,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.04352872896111434,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.049332559489262906,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.4915844457341847,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.5060940220545561,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.5867672663958213,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.6041787579802671,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.1369704004643065,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.16018572257690078,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.253047011027278,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.2617527568195009,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.3900174114915846,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.404526987811956,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.4793964016250727,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.9582124201973303,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "b",
+      "top": 0.08705745792222869,
+      "bodyTop": 0.10795124782356356,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.31108531630876385,
+      "bodyTop": 0.3319791062100988,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "a",
+      "top": 0.43586767266395837,
+      "bodyTop": 0.4567614625652932,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.5345327916424841,
+      "bodyTop": 0.5484619849100407,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     }
+    ],
+    "moves": {},
+    "hidden": [],
+    "textMoves": {},
+    "hiddenTextFields": []
+   }
+  },
+  {
+   "name": "long stroke: already below the end, the next edit takes it in",
+   "input": {
+    "width": 900,
+    "height": 2306,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.06504770164787511,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.07372072853425844,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.21335646140503037,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.2350390286209887,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.35559410234171723,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.38161318300086733,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.5602775368603643,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.5949696444058976,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.7337380745880311,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.7467476149176061,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.026019080659150044,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 1.2,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.13009540329575023,
+      "bodyTop": 0.16131830008673023,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.2775368603642671,
+      "bodyTop": 0.2983521248915872,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4856895056374675,
+      "bodyTop": 0.5169124024284475,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.8204683434518647,
+      "bodyTop": 0.8516912402428448,
+      "collapsed": true,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": {
+       "widthPx": 900,
+       "heightPx": 358.0000000000003,
+       "strokes": [
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.3,
+           "y": 0.5586592178770939,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.3,
+           "y": 0.6983240223463688,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "toggle",
+    "id": "a"
+   },
+   "result": null,
+   "output": {
+    "width": 900,
+    "height": 2911,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.05152868430092752,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.058399175541051174,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.18687736173136377,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.2143593266918584,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.32428718653383704,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.3345929233940225,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.020611473720371008,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 0.9506011679835108,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.10305736860185503,
+      "bodyTop": 0.12779113706630021,
+      "collapsed": true,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": {
+       "widthPx": 900,
+       "heightPx": 748.0000000000002,
+       "strokes": [
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.3,
+           "y": 0.16042780748663105,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.3,
+           "y": 0.22727272727272713,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        },
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.5,
+           "y": 0.5989304812834222,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.5,
+           "y": 0.679144385026738,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        }
+       ],
+       "sections": [
+        {
+         "id": "a1",
+         "top": 0.3582887700534759,
+         "bodyTop": 0.4224598930481284,
+         "collapsed": false,
+         "parentId": "a",
+         "left": 0.12,
+         "width": 0.7,
+         "title": "Teil",
+         "hidden": null
+        }
+       ]
+      }
+     },
+     {
+      "id": "b",
+      "top": 0.12779113706630021,
+      "bodyTop": 0.15252490553074532,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.39299209893507375,
+      "bodyTop": 0.41772586739951906,
+      "collapsed": true,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": {
+       "widthPx": 900,
+       "heightPx": 358.0000000000003,
+       "strokes": [
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.3,
+           "y": 0.5586592178770939,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.3,
+           "y": 0.6983240223463688,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "moves": {},
+    "hidden": [],
+    "textMoves": {},
+    "hiddenTextFields": []
+   }
+  },
+  {
+   "name": "long stroke: a title edit leaves the page as it is",
+   "input": {
+    "width": 900,
+    "height": 2306,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.06504770164787511,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.07372072853425844,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.21335646140503037,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.2350390286209887,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.35559410234171723,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.38161318300086733,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.5602775368603643,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.5949696444058976,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.7337380745880311,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.7467476149176061,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.026019080659150044,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 1.2,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.13009540329575023,
+      "bodyTop": 0.16131830008673023,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.2775368603642671,
+      "bodyTop": 0.2983521248915872,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4856895056374675,
+      "bodyTop": 0.5169124024284475,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.8204683434518647,
+      "bodyTop": 0.8516912402428448,
+      "collapsed": true,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": {
+       "widthPx": 900,
+       "heightPx": 358.0000000000003,
+       "strokes": [
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.3,
+           "y": 0.5586592178770939,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.3,
+           "y": 0.6983240223463688,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "pictures": []
+   },
+   "op": {
+    "kind": "title",
+    "id": "b",
+    "value": "Neu"
+   },
+   "result": null,
+   "output": {
+    "width": 900,
+    "height": 2306,
+    "strokes": [
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.2,
+        "y": 0.06504770164787511,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.2,
+        "y": 0.07372072853425844,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.3,
+        "y": 0.21335646140503037,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.3,
+        "y": 0.2350390286209887,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.5,
+        "y": 0.35559410234171723,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.5,
+        "y": 0.38161318300086733,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.4,
+        "y": 0.5602775368603643,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.4,
+        "y": 0.5949696444058976,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.6,
+        "y": 0.7337380745880311,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.6,
+        "y": 0.7467476149176061,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     },
+     {
+      "color": "#202333",
+      "baseWidth": 3,
+      "pressureEnabled": false,
+      "points": [
+       {
+        "x": 0.08,
+        "y": 0.026019080659150044,
+        "t": 0,
+        "pressure": 0.5
+       },
+       {
+        "x": 0.08,
+        "y": 1.2,
+        "t": 0,
+        "pressure": 0.5
+       }
+      ]
+     }
+    ],
+    "sections": [
+     {
+      "id": "a",
+      "top": 0.13009540329575023,
+      "bodyTop": 0.16131830008673023,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Kapitel 1",
+      "hidden": null
+     },
+     {
+      "id": "a1",
+      "top": 0.2775368603642671,
+      "bodyTop": 0.2983521248915872,
+      "collapsed": false,
+      "parentId": "a",
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Teil",
+      "hidden": null
+     },
+     {
+      "id": "b",
+      "top": 0.4856895056374675,
+      "bodyTop": 0.5169124024284475,
+      "collapsed": false,
+      "left": 0.12,
+      "width": 0.7,
+      "title": "Neu",
+      "hidden": null
+     },
+     {
+      "id": "c",
+      "top": 0.8204683434518647,
+      "bodyTop": 0.8516912402428448,
+      "collapsed": true,
+      "left": 0.12,
+      "width": 0.7,
+      "hidden": {
+       "widthPx": 900,
+       "heightPx": 358.0000000000003,
+       "strokes": [
+        {
+         "color": "#202333",
+         "baseWidth": 3,
+         "pressureEnabled": false,
+         "points": [
+          {
+           "x": 0.3,
+           "y": 0.5586592178770939,
+           "t": 0,
+           "pressure": 0.5
+          },
+          {
+           "x": 0.3,
+           "y": 0.6983240223463688,
+           "t": 0,
+           "pressure": 0.5
+          }
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "moves": {},
+    "hidden": [],
+    "textMoves": {},
+    "hiddenTextFields": []
+   }
   }
  ],
  "textFieldMoves": [

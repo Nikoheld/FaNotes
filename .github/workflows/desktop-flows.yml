@@ -101,8 +101,10 @@ on:
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
       - 'fanotes/scripts/check-ink-copy-electron.mjs'
       - 'fanotes/scripts/check-lasso-colours-electron.mjs'
+      - 'fanotes/scripts/check-lasso-tap-electron.mjs'
       - 'fanotes/scripts/check-lasso-two-devices-electron.mjs'
       - 'fanotes/scripts/check-tool-width-keys-electron.mjs'
+      - 'fanotes/scripts/check-open-note-keys-electron.mjs'
       - 'fanotes/scripts/check-pen-keys-at-once-electron.mjs'
       - 'fanotes/scripts/check-pen-one-bar-electron.mjs'
       - 'fanotes/scripts/check-pen-escape-electron.mjs'
@@ -147,6 +149,7 @@ on:
       - 'fanotes/scripts/check-ai-secrets.cjs'
       - 'fanotes/scripts/harden-appimage.cjs'
       - 'fanotes/scripts/check-folder-moves-desktop.mjs'
+      - 'fanotes/scripts/lib/slow-tree.cjs'
       - 'fanotes/scripts/check-qol-tree*.mjs'
       - 'fanotes/scripts/check-note-switch-electron.mjs'
       - 'fanotes/scripts/check-tree-grab-electron.mjs'
@@ -243,8 +246,8 @@ concurrency:
 # The checks are in fanotes/scripts/desktop-flows.json; run-desktop-flows.mjs divides them evenly by their usual time.
 # Every check starts its own app with its own temp profile, so it runs the same in any shard and in any order.
 env:
-  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
-  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  # A git download that crawls or stands still (under 500 kB/s for 60 s) ends, and actions/checkout tries it twice more.
+  GIT_HTTP_LOW_SPEED_LIMIT: '500000'
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:

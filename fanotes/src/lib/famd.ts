@@ -4,8 +4,11 @@ import { parseNoteLinks, serializeNoteLinks, type NoteLinkRecord } from './noteL
 import { parseNoteTextFields, parseNoteTextFieldTombstones, type NoteTextField, type NoteTextFieldTombstone } from './noteTextField'
 import { parseAnnotations, payloadHoldsPlacedText, type NoteAnnotation } from '../../electron/noteAnnotation.mjs'
 import { parseOfficeSource, type OfficeSource } from '../../electron/officeSource.mjs'
+import { famdIsDamaged } from '../../electron/famdDamage.mjs'
+import { newerFamd } from '../../electron/famdOwner.mjs'
 import { parsePageStats, type PageStats } from './pageStats'
 import { isPaperStyle } from './paperStyles'
+import { isZeroedFile } from './zeroedFile'
 import { canonicalMetaBytes, isMetaJsonPath } from './sync/metaMerge'
 import type { PaperStyle } from '../types'
 import {
@@ -331,9 +334,34 @@ const fanoteIdentityBytes = (bytes: Uint8Array, logicalOfEntry: (entry: ZipEntry
   }
 }
 
-/** Blank means no prose and no ink. A truncated famd is unreadable and must not be uploaded. */
+/** Whether an `unreadable` note is only that because a newer app version wrote its payload: not damaged, all of it is there. */
+export const noteIsNewer = (path: string, bytes: Uint8Array): boolean => {
+  try {
+    if (isFamdSyncPath(path)) return newerFamd(syncTextDecoder.decode(bytes))
+    if (!isFanoteSyncPath(path)) return false
+    const { directory } = openFanote(bytes)
+    const unread = [ENTRY_NOTE_MD, ...FAMD_ENTRIES].flatMap((name) => {
+      const entry = directory.byName.get(name)
+      const data = entry && extractZipEntry(bytes, entry)
+      return data && entrySyncKind(name, data) === 'unreadable' ? [data] : []
+    })
+    return unread.length > 0 && unread.every((data) => newerFamd(syncTextDecoder.decode(data)))
+  } catch {
+    return false
+  }
+}
+
+/** For shares: whether these bytes are a damaged `.famd`. `companion`: a note or PDF of its name lies beside it. */
+export const famdBytesDamaged = (bytes: Uint8Array, companion: boolean): boolean => {
+  let text: string
+  try { text = syncTextDecoder.decode(bytes) } catch { return true }
+  return famdIsDamaged(text, { parseFamd, companion })
+}
+
+/** Blank means no prose and no ink. A truncated famd, and any file with zeros for its content, is unreadable and must not be uploaded. */
 export const noteSyncKind = (path: string, bytes: Uint8Array): NoteSyncKind => {
   if (!bytes.byteLength) return 'blank'
+  if (isZeroedFile(path, bytes)) return 'unreadable'
   if (isFanoteSyncPath(path)) return fanoteSyncKind(bytes)
   if (!isFamdSyncPath(path)) return 'present'
   let text: string
@@ -401,6 +429,7 @@ export const judgeNoteBytes = (path: string, bytes: Uint8Array): NoteJudgement =
 
 const judgeFamdBytes = (bytes: Uint8Array, withCanonical: boolean): NoteJudgement => {
   if (!bytes.byteLength) return { kind: 'blank', identity: bytes, canonical: bytes }
+  if (isZeroedFile('note.famd', bytes)) return { kind: 'unreadable', identity: null, canonical: bytes }
   let text: string
   let parsed: ReturnType<typeof parseFamd>
   try {

@@ -217,4 +217,69 @@ const planCompanion = ({ loose, held, markdown }) => {
   return payloadOf(famd.parseFamd(next.toString('utf8'))) === payloadOf(right) ? { next: null, copy: null } : { next, copy: null }
 }
 
-module.exports = { planCompanion, strokesOf }
+/** No content: times, statistics, undo steps, and what the merge calls derived (`INK_DERIVED` in src/lib/sync/autoMerge.ts). */
+const NO_CONTENT = new Set(['updatedAt', 'pageStats', 'inkHistory',
+  'searchTranscript', 'transcriptUpdatedAt', 'transcriptMode', 'recognitionPreference', 'detectedRecognitionMode',
+  'mathSolverEnabled', 'mathSolverHistory', 'overlayQuality', 'overlayQualityZoom'])
+/** Say where the strokes lie: missing on one side only is another place too, also on an empty sheet. */
+const PLACE = ['sourceWidth', 'sourceHeight', 'sourceOriginX', 'sourceOriginY']
+const SIDE_PAGES = 'fanotes-pdf-side-pages'
+const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const says = (value) => value !== undefined && value !== null && !(Array.isArray(value) && !value.length)
+
+/** Every item of `held` is in `loose` with the same content, equal ones as often. */
+const hasItems = (loose, held) => {
+  const count = new Map()
+  for (const item of loose) { const key = stable(isRecord(item) ? without(item, 'updatedAt') : item); count.set(key, (count.get(key) ?? 0) + 1) }
+  return held.every((item) => {
+    const key = stable(isRecord(item) ? without(item, 'updatedAt') : item)
+    const left = count.get(key) ?? 0
+    count.set(key, left - 1)
+    return left > 0
+  })
+}
+/** Every field of `held` is in `loose`: a list with all its items, anything else with the same value. */
+const hasFields = (loose, held, own = {}) => Object.entries(held).every(([key, value]) => {
+  if (NO_CONTENT.has(key) || !says(value)) return true
+  if (own[key]) return own[key](loose[key], value)
+  if (Array.isArray(value)) return Array.isArray(loose[key]) && hasItems(loose[key], value)
+  return stable(loose[key]) === stable(value)
+})
+const hasInk = (loose, held) => {
+  if (!isRecord(held)) return stable(loose) === stable(held)
+  if (!isRecord(loose)) return false
+  if (PLACE.some((key) => stable(loose[key]) !== stable(held[key]))) return false
+  if (held.kind !== SIDE_PAGES) return hasFields(loose, held)
+  const pages = (list) => new Map((Array.isArray(list) ? list : []).map((entry) => [entry?.page, entry]))
+  return hasFields(loose, held, {
+    ink: (mine, theirs) => {
+      if (!Array.isArray(theirs)) return stable(mine) === stable(theirs)
+      const [here, there] = [pages(mine), pages(theirs)]
+      // The same page twice: nobody can say which of them counts.
+      return Array.isArray(mine) && there.size === theirs.length && here.size === mine.length
+        && [...there].every(([page, entry]) => isRecord(entry) && isRecord(here.get(page)) && hasFields(here.get(page), entry, { ink: hasInk }))
+    },
+  })
+}
+
+/** Whether both have the same typed text. */
+const sameTyped = (one, other) => { try { return lines(famd.stripFamdPayload(one)) === lines(famd.stripFamdPayload(other)) } catch { return false } }
+
+/**
+ * Whether the `.famd` text `loose` contains everything of `held` (FANOTE_FORMAT.md 11.3): only then it may take its place in
+ * the archive of a PDF. By content, never by id alone, and also the fields this version does not know. False in doubt.
+ */
+const containsHandwriting = (loose, held) => {
+  try {
+    if (!sameTyped(loose, held)) return false
+    const [mine, theirs] = [famd.parseFamd(loose, { raw: true }), famd.parseFamd(held, { raw: true })]
+    if (!mine.payload || (!theirs.payload && famd.famdLooksStored(held))) return false
+    if (!theirs.payload) return true
+    // The frame says how the strokes of a turned page are read. Also without any: new ones would lie elsewhere (11.3).
+    if (stable(mine.payload.pdfFrame) !== stable(theirs.payload.pdfFrame)) return false
+    // As stored: what this version would drop counts too. The two files may be packed in another way.
+    return hasFields(mine.stored, without(theirs.stored, 'schema'), { ink: hasInk })
+  } catch { return false }
+}
+
+module.exports = { containsHandwriting, planCompanion, sameTyped, strokesOf }

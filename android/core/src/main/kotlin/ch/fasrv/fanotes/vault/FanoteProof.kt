@@ -37,12 +37,15 @@ internal fun famdMirrors(prose: String, famd: String): Boolean {
  * note share the name, the `.famd` goes with the one it belongs to (11.3); a note keeps it in doubt. [awaited] as for
  * [famdOwner]. Throws for a note whose files cannot be read: nothing of it is sent then.
  */
-fun looseContentFiles(io: VaultIo, main: String, awaited: Collection<String> = emptyList()): Map<String, String> {
+fun looseContentFiles(io: VaultIo, main: String, awaited: Collection<String> = emptyList()): Map<String, String> =
+    looseContentFiles(io, main, if (main.endsWith(FAMD_EXTENSION, true)) null else famdName(io, main, awaited, onlyAsked = true))
+
+/** [looseContentFiles] with the answer [name] the caller has already; null where 11.3 does not ask. */
+internal fun looseContentFiles(io: VaultIo, main: String, name: FamdName?): Map<String, String> {
     val lower = main.lowercase()
     val stem = main.substringBeforeLast('.')
     val famd = "$stem$FAMD_EXTENSION"
     val files = LinkedHashMap<String, String>()
-    val name = if (lower.endsWith(FAMD_EXTENSION)) null else famdName(io, main, awaited, onlyAsked = true)
     when {
         lower.endsWith(FAMD_EXTENSION) -> files[ENTRY_NOTE_FAMD] = main
         lower.endsWith(".pdf") -> {

@@ -5,7 +5,7 @@ import { companionNotePath, stripFamdPayload } from '../famd'
 import { pdfSheetLayoutOf } from '../pdfInkSheet'
 import { parsePdfSidePages } from '../pdfSidePages'
 import { ShareIncompleteError } from './shareSource'
-import { inkIsOfAnother } from './shareOwner'
+import { readOwnInk } from './shareOwner'
 import { readWholeCompanion, registerShareFiles, sharePageFromCompanion, type ShareEntry, type ShareFileRef, type SharePayload, type ShareTextLayout } from './share'
 
 export const SHARE_IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
@@ -73,7 +73,7 @@ export const describeShareFile = async (path: string, layout?: ShareTextLayout, 
   if (extension !== 'pdf' && extension !== 'famd') return null
   const unreadable = <T,>(fallback: T) => (error: unknown): T => { if (strict) throw error; return fallback }
   const content = extension === 'pdf'
-    ? await inkIsOfAnother(path) ? '' : stripFamdPayload(await api.readFile(companionNotePath(path, '.famd')).catch(unreadable('')))
+    ? await readOwnInk(path, async (foreign) => (foreign ? '' : stripFamdPayload(await api.readFile(companionNotePath(path, '.famd')).catch(unreadable('')))))
     : await api.readFile(path)
   const companion = await readWholeCompanion(path, content).catch(unreadable(null))
   const page = sharePageFromCompanion(companion?.ink, companion?.textFields, content, layout)

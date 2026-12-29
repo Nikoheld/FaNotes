@@ -536,6 +536,9 @@
     <string name="phrase_oauth_failed">The OAuth handshake failed.</string>
     <string name="phrase_password_easy">This password is too easy to guess.</string>
     <string name="phrase_password_long">The password is too long.</string>
+    <string name="phrase_pdf_missing">The PDF of this note is missing.</string>
+    <string name="phrase_pdf_unchecked">FaNotes could not check whether this is still the same PDF.</string>
+    <string name="phrase_pdf_other">There is another PDF under this name now.</string>
     <string name="phrase_password_mismatch">The two new passwords do not match.</string>
     <string name="phrase_password_short">The password needs at least 10 characters.</string>
     <string name="phrase_push_invalid">The push token is invalid.</string>

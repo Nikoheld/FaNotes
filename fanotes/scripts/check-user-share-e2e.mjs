@@ -72,6 +72,17 @@ try {
   await registerAccount(pageF, 'ben.k')
   const onDisk = (name) => fs.readdirSync(path.join(owner.vault, 'Mathe')).includes(name)
   if (flag) ok('owner: the notes were converted to .fanote', await until(async () => onDisk('Vektoren.fanote') && !onDisk('Vektoren.md'), 'converted', 60_000).then(() => true, () => false), fs.readdirSync(path.join(owner.vault, 'Mathe')).join(','))
+  // `Plain` is the last one, and the share takes the file that the list knows when its dialog opens. So it is shared once it is
+  // converted and the list knows that: only the menu of an archive has the export.
+  const inVault = (name) => fs.readdirSync(owner.vault).includes(name)
+  const listed = async () => {
+    await rowFor(pageO, 'Plain').click({ button: 'right' })
+    const known = await pageO.locator('.file-tree__context-menu [role="menuitem"]', { hasText: 'Im alten Format exportieren' }).isVisible()
+    await pageO.keyboard.press('Escape')
+    await pageO.locator('.file-tree__context-menu').waitFor({ state: 'detached', timeout: 5000 })
+    return known
+  }
+  if (flag) ok('owner: Plain too, and the file list knows it', await until(async () => inVault('Plain.fanote') && !inVault('Plain.md') && await listed(), 'Plain converted', 60_000).then(() => true, () => false), fs.readdirSync(owner.vault).join(','))
 
   const target = process.env.FANOTES_USERSHARE_NOTE || 'Vektoren'
   const folder = target === 'Plain' ? null : 'Mathe'
@@ -117,6 +128,58 @@ try {
   await sleep(1500)
   ok('the declined entry is removed', !/abgelehnt/u.test(await shareDialogState(pageO)), (await shareDialogState(pageO)).slice(0, 200))
   await pageO.keyboard.press('Escape')
+
+  // ---- the note is converted while the dialog is open: the same note is shared, without opening the dialog again ----
+  if (flag) {
+    // A file written a moment ago waits before it is converted; on a slow machine that can be over before the dialog is there.
+    let name = ''
+    for (let round = 1; round <= 4 && !name; round += 1) {
+      const next = `Neu${round}`
+      fs.writeFileSync(path.join(owner.vault, `${next}.md`), `# ${next}\n\nwird umgewandelt\n`)
+      await contextOn(pageO, next)
+      await pageO.locator('.file-tree__share-choice', { hasText: 'Mit FaNotes-Benutzer teilen' }).click()
+      await pageO.locator('.share-user-dialog input[type=text]').waitFor()
+      await sleep(500)
+      if (inVault(`${next}.md`) && !inVault(`${next}.fanote`)) name = next
+      else await pageO.keyboard.press('Escape')
+    }
+    ok('dialog open: the note is still an old file', Boolean(name), fs.readdirSync(owner.vault).join(','))
+    ok('dialog open: it is converted meanwhile', await until(async () => inVault(`${name}.fanote`) && !inVault(`${name}.md`), 'converted behind the dialog', 90_000).then(() => true, () => false), fs.readdirSync(owner.vault).join(','))
+    await pageO.locator('.share-user-dialog input[type=text]').fill('ben.k')
+    await foundFriend()
+    await pageO.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
+    ok('dialog open: the first click shares it', await until(async () => /wartet auf Annahme/u.test(await shareDialogState(pageO)), 'shared from the open dialog', 60_000).then(() => true, () => false), (await shareDialogState(pageO)).slice(0, 300))
+    await pageO.locator('.share-user-list button', { hasText: 'Widerrufen' }).first().click()
+    await until(async () => !/wartet auf Annahme/u.test(await shareDialogState(pageO)), 'taken back', 20_000)
+    await pageO.keyboard.press('Escape')
+    await until(async () => (await pageF.locator('.shared-with-me__request').count()) === 0, 'no request left', 60_000)
+  }
+
+  // ---- the link form in the settings, with a note chosen: renamed meanwhile, then replaced by another one of its name ----
+  const abs = (name) => path.join(owner.vault, name)
+  for (const name of ['Erste', 'Zweite']) fs.writeFileSync(abs(`${name}.md`), `# ${name}\n\nzum Teilen\n`)
+  await rowFor(pageO, 'Zweite').waitFor({ timeout: 15_000 })
+  await pageO.keyboard.press('Control+,')
+  await pageO.waitForSelector('.settings-nav', { timeout: 15_000 })
+  await pageO.locator('.settings-nav nav button[aria-label="Teilen"]').first().click()
+  const choice = pageO.locator('select[aria-label="Notiz oder Ordner"]')
+  const publishLink = async (name, change) => {
+    await choice.selectOption(`${name}.md`)
+    await sleep(1_000)
+    change()
+    await pageO.locator('.settings-content button', { hasText: 'Link erstellen' }).click()
+    const notice = pageO.locator('.settings-content .share-notice[role="status"]')
+    await until(async () => (await notice.count()) > 0, `an answer for ${name}`, 30_000).catch(() => undefined)
+    return `${await notice.innerText().catch(() => '')} | ${await choice.inputValue()} | ${await pageO.locator('input[aria-label="Freigabe-Link"]').count()}`
+  }
+  const replaced = await publishLink('Erste', () => { fs.renameSync(abs('Erste.md'), path.join(base, 'Erste.md')); fs.writeFileSync(abs('Erste.md'), '# Andere\n\ngeht niemanden etwas an\n') })
+  ok('link form: another note has the name, no link is made and the note has to be chosen again', replaced === 'Die Notiz hat sich gerade geändert. Bitte erneut teilen. |  | 0', replaced)
+  const renamed = await publishLink('Zweite', () => fs.renameSync(abs('Zweite.md'), abs('Zweite neu.md')))
+  // (The list gets the new name a moment later.)
+  const chosenNow = await until(async () => (await choice.inputValue()) === 'Zweite neu.md', 'the new name in the list', 15_000).then(() => true, () => false)
+  ok('link form: a renamed note is shared under its new name', renamed.startsWith('Die Freigabe wurde erstellt. | ') && renamed.endsWith(' | 1') && chosenNow, `${renamed} ${await choice.inputValue()}`)
+  await pageO.keyboard.press('Escape')
+  await pageO.waitForSelector('.settings-nav', { state: 'detached', timeout: 5000 }).catch(() => undefined)
 
   // ---- route 1: with a user -------------------------------------------------------------------------------
   await contextOn(pageO, target)

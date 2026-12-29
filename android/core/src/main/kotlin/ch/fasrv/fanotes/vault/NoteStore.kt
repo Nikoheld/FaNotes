@@ -540,15 +540,16 @@ class NoteStore(
      * [peekNote] for an upload: the file [path] itself and no other ([readNote] follows a file that is gone to an
      * archive), and only with all it holds. Throws when it is gone, cannot be read or was not read completely (text cut
      * at the read limit, handwriting too large, not here yet or damaged): an upload never sends less than the note.
+     * [sidecar] is the `.famd` a loose note is read with; null: none is looked at, the one beside it is another note's ([shareFilesOf]).
      */
-    fun peekExactNote(path: String): OpenNote {
+    fun peekExactNote(path: String, sidecar: String? = companionPath(normalize(path), FAMD_EXTENSION)): OpenNote {
         val normalized = normalize(path)
         if (!io.exists(normalized)) throw java.io.IOException("$normalized is gone")
         val limit = noteReadLimit()
         val snapshot = if (isFanotePath(normalized) && (fanote == null || fanote.sessionIfOpen(normalized) == null)) {
             readFanoteNoteSnapshot(io, normalized, limit, exact = true)
         } else null
-        val note = snapshot ?: readNote(normalized, limit, exact = true)
+        val note = snapshot ?: readNote(normalized, limit, exact = true, sidecar = sidecar)
         if (note.inkTooLarge || note.inkPending) throw java.io.IOException("$normalized was not read completely")
         return note
     }
@@ -576,7 +577,7 @@ class NoteStore(
         return read
     }
 
-    internal fun readNote(path: String, limit: Long, exact: Boolean, copies: Boolean = true): OpenNote {
+    internal fun readNote(path: String, limit: Long, exact: Boolean, copies: Boolean = true, sidecar: String? = companionPath(normalize(path), FAMD_EXTENSION)): OpenNote {
         val normalized = normalize(path)
         if (isFanotePath(normalized)) return readFanoteNote(normalized, limit, exact)
         // A path from before the conversion (a link, a reminder, a tab kept open) opens its archive, so an edit never
@@ -587,7 +588,7 @@ class NoteStore(
         if (fileKindOf(normalized) != null || StoryFiles.isStoryFolder(normalized)) {
             throw IllegalArgumentException("Dieser Eintrag ist keine Notiz.")
         }
-        val famdPath = if (extension == FAMD_EXTENSION) normalized else companionPath(normalized, FAMD_EXTENSION)
+        val famdPath = if (extension == FAMD_EXTENSION) normalized else sidecar ?: companionPath(normalized, FAMD_EXTENSION)
         val markdownPath = when (extension) {
             ".pdf" -> null
             FAMD_EXTENSION -> companionPath(normalized, ".md").takeIf { io.exists(it) }
@@ -598,8 +599,8 @@ class NoteStore(
         // Before the handwriting: a PDF that comes between the two is then seen as another one.
         val pdf = if (extension == ".pdf") OpenedPdf.at(io, normalized) else null
         // A sidecar over the read limit is never decoded: the phone could not hold the file and the parsed document.
-        val famdSize = io.size(famdPath)
-        var famdBytes = if (famdSize > allowedBytes(famdPath, famdSize, limit)) {
+        val famdSize = if (sidecar != null) io.size(famdPath) else -1L
+        var famdBytes = if (sidecar == null) null else if (famdSize > allowedBytes(famdPath, famdSize, limit)) {
             tooLarge = true
             null
         } else try {
@@ -631,7 +632,7 @@ class NoteStore(
             else -> try { io.read(markdownPath) } catch (_: OutOfMemoryError) { tooLarge = true; null }
         }
         // The text, or the handwriting beside it, is there but was not handed over (an offline cloud folder).
-        if (exact && ((markdownPath != null && mdBytes == null) || (!tooLarge && !famdFound && io.exists(famdPath)))) {
+        if (exact && ((markdownPath != null && mdBytes == null) || (sidecar != null && !tooLarge && !famdFound && io.exists(famdPath)))) {
             throw java.io.IOException("$normalized could not be read")
         }
         // Ink that lives only inside the markdown, with no sidecar yet, is still the note.
@@ -657,15 +658,20 @@ class NoteStore(
         val marker = noteInkId(markdown)
         val inkId = marker ?: UUID.randomUUID().toString()
         // An upload ([exact]) gets the note's own file or nothing: a record beside a missing or damaged one may be older.
-        val copy = if (!copies || exact && stored == null || tooLarge || marker == null || documentHasMarks(own) || emptiedOnPurpose(own)) InkCopy.None else inkCopies.pageFor(marker, title, limit)
+        val copy = if (!copies || sidecar == null || exact && stored == null || tooLarge || marker == null || documentHasMarks(own) || emptiedOnPurpose(own)) InkCopy.None else inkCopies.pageFor(marker, title, limit)
         val document = (copy as? InkCopy.Page)?.document ?: own
         // The text names handwriting, and what lies beside it holds none: damaged, or not here yet.
-        if (exact && !tooLarge && extension != ".pdf" && stored == null && marker != null && copy !is InkCopy.Page) {
+        if (exact && sidecar != null && !tooLarge && extension != ".pdf" && stored == null && marker != null && copy !is InkCopy.Page) {
             throw java.io.IOException("The handwriting of $normalized could not be read")
+        }
+        // What lies beside it holds no page, whatever the text says: a PDF has no ink line, and a text may have lost its own. Damaged,
+        // cut off, empty, or of a newer version. A whole file without strokes has a payload.
+        if (exact && sidecar != null && !tooLarge && extension != FAMD_EXTENSION && famdFound && famd?.payload == null) {
+            throw java.io.IOException("The handwriting beside $normalized could not be read")
         }
         // A marker is only written together with its sidecar, so a marker without one means it has not arrived.
         val inkPending = copy === InkCopy.Unreadable ||
-            !tooLarge && extension != ".pdf" && extension != FAMD_EXTENSION && !famdFound && embedded == null && marker != null && copy !is InkCopy.Page
+            sidecar != null && !tooLarge && extension != ".pdf" && extension != FAMD_EXTENSION && !famdFound && embedded == null && marker != null && copy !is InkCopy.Page
         val markdownNote = extension != ".pdf" && extension != FAMD_EXTENSION
         val stamp = if (tooLarge) null else NoteDiskStamp(
             famd = famdSha,
@@ -806,7 +812,7 @@ class NoteStore(
         val written = writeFamdFile(withMarker, payload, ink, famdEncodingForSaveBytes(famdOnDisk), famdOnDisk, famdOnDiskSha)
         val famdBytes = written.bytes
         requireIntact(famdPath, famdBytes)
-        val mdBytes = if (markdownNote) markdownFileText(mdOnDisk, fileBody).encodeToByteArray() else null
+        val mdBytes = if (markdownNote) markdownFileBytes(note, mdOnDisk, fileBody, famdBeside = famdOnDisk != null || io.exists(famdPath)) else null
         val assetPath = inkCopyPath(note.inkId)
         val previous = if (historyPath == famdPath) famdOnDisk else mdOnDisk
         // A page that was only in the record goes into the history before a save that has less of it.
@@ -983,7 +989,7 @@ class NoteStore(
         requireIntact(copyFamd, famdBytes)
         if (note.kind == NoteKind.PDF && had == null) {
             // Only the PDF this was drawn on. Without it nothing is written: the caller keeps the work in a recovery copy.
-            val pdf = (if (note.pdf != null) note.pdf.find(io, note) else io.read(note.path)) ?: throw IllegalStateException("The PDF of this note is missing.")
+            val pdf = (if (note.pdf != null) note.pdf.find(io, note) else io.read(note.path)) ?: throw IllegalStateException(note.pdf?.whyNotFound(io, note.path) ?: if (io.exists(note.path)) PDF_UNCHECKED else PDF_MISSING)
             io.write(copyPath, pdf)
         }
         io.write(copyFamd, famdBytes)
@@ -1049,6 +1055,18 @@ class NoteStore(
         return applyLineEnding(text, if (existing != null) detectLineEnding(existing.decodeToString()) else "lf")
     }
 
+    /**
+     * The Markdown file to write. With an `X.famd` beside it the ink block in the file [onDisk] stays (InkInsideText.kt).
+     * One that was there when the note was read counts too: a look that fails now must not cut the block out.
+     */
+    private fun markdownFileBytes(note: OpenNote, onDisk: ByteArray?, body: String, famdBeside: Boolean): ByteArray {
+        if (famdBeside || note.diskStamp?.famd != null) {
+            if (onDisk == null && io.exists(note.path)) throw java.io.IOException("${note.path} could not be read")
+            textWithBlock(onDisk)?.let { return it.withText(it.withLineEndings(body)) }
+        }
+        return markdownFileText(onDisk, body).encodeToByteArray()
+    }
+
     private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean, before: ((java.io.File?, List<NoteFileChange>) -> Unit)?): OpenNote {
         // Same rule as the sidecar path: a temp-file replace would bypass a read-only flag.
         if (io.isReadOnly(note.path)) throw java.nio.file.ReadOnlyFileSystemException()
@@ -1062,7 +1080,7 @@ class NoteStore(
             onSaved(copyPath)
             throw NoteChangedOnDiskException(copyPath)
         }
-        val bytes = markdownFileText(onDisk, body).encodeToByteArray()
+        val bytes = markdownFileBytes(note, onDisk, body, famdBeside = io.exists(companionPath(note.path, FAMD_EXTENSION)))
         val previous = onDisk?.decodeToString()
         if (previous != null) runCatching { recordNoteHistory(io, note.path, previous, companion = null) }
         before?.invoke(null, listOf(NoteFileChange(note.path, onDisk, bytes)))
@@ -1834,6 +1852,10 @@ class NoteStore(
             inkId,
         )
         save(copy, note.document, body, now)
+        // The ink block of the text file goes along (never into a copy without an `X.famd`: it would be shown there).
+        if (io.exists(companionPath(newPath, FAMD_EXTENSION))) guardedText(io, normalized)?.let { source ->
+            io.write(newPath, source.withText(io.read(newPath) ?: throw java.io.IOException("$newPath could not be read")))
+        }
         return newPath
     }
 

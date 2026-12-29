@@ -370,7 +370,14 @@ const runOnce = () => {
   assert.match(board, /scrollend/)
   assert.match(board, /onScrollEnd/)
   assert.match(board, /applyPaperZoomStayPut/)
-  assert.doesNotMatch(board, /sheet\.getBoundingClientRect\(\)/)
+  // The place of the pen on the page comes from one box, the overlay's own: a second box measured beside it (the page's,
+  // the window's) was where the ink jumped and snapped back. The size of a page on screen may be measured, for example to
+  // tell how far a tap reaches; its place may not.
+  assert.doesNotMatch(board, /sheet\.getBoundingClientRect\(\)(?!\.(?:width|height)\b)/)
+  const pointer = board.match(/\n  const pointFromEvent = useCallback\([\s\S]*?\n  \}, \[/)?.[0] ?? ''
+  assert.match(pointer, /const surface = readOriginSurface\(originEl\)/)
+  assert.match(pointer, /pdfOverlayPointFromClient\(event\.clientX, event\.clientY, surface\)/)
+  assert.doesNotMatch(pointer, /getBoundingClientRect|tapView\(/)
   // The slice box, bitmap and paint change in one synchronous pass; a scheduled
   // redraw after a box change is the one-frame "ink jumps, then comes back".
   assert.match(board, /planInkWindowNow\(\)\n        redraw\(true\)/)

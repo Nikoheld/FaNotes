@@ -1,4 +1,5 @@
 import { keepTextAroundBlock, locateEmbeddedJsonComment, stringifyForComment, unknownFields } from './embeddedJsonComment'
+import { isZeroedText } from './zeroedFile'
 
 export const CALENDAR_NOTE_PATH = 'Kalender.md'
 export const CALENDAR_NOTE_TITLE = 'Kalender'
@@ -204,9 +205,10 @@ export const isMissingNoteError = (error: unknown): boolean => {
 
 /**
  * No marker means a fresh calendar. A marker that does not close or does not
- * parse is left untouched: treating it as empty would overwrite the file.
+ * parse, or a file of zeros after a power cut, is left untouched: treating it as empty would overwrite the file.
  */
 export const loadCalendarMarkdown = (markdown: string): CalendarMarkdownLoad => {
+  if (typeof markdown === 'string' && isZeroedText(markdown)) return { ok: false }
   if (typeof markdown !== 'string' || !markdown.includes(CALENDAR_MARKER_START)) {
     return { ok: true, document: emptyCalendarDocument() }
   }

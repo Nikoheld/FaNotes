@@ -538,6 +538,9 @@
     <string name="phrase_oauth_failed">Échec du handshake OAuth.</string>
     <string name="phrase_password_easy">Ce mot de passe est trop facile à deviner.</string>
     <string name="phrase_password_long">Le mot de passe est trop long.</string>
+    <string name="phrase_pdf_missing">Le PDF de cette note manque.</string>
+    <string name="phrase_pdf_unchecked">FaNotes n’a pas pu vérifier s’il s’agit toujours du même PDF.</string>
+    <string name="phrase_pdf_other">Un autre PDF porte maintenant ce nom.</string>
     <string name="phrase_password_mismatch">Les deux nouveaux mots de passe ne correspondent pas.</string>
     <string name="phrase_password_short">Le mot de passe doit contenir au moins 10 caractères.</string>
     <string name="phrase_push_invalid">Le jeton push n’est pas valide.</string>

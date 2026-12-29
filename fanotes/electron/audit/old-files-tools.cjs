@@ -10,8 +10,8 @@ const { inVault, readRecorded, readReverted } = require('./readers/conversions.c
 const { time, vaultIdOf } = require('./readers/profile.cjs')
 const { sha256 } = require('./readers/vault.cjs')
 const { kindOf } = require('./vault-audit.cjs')
-const { famdMirrorsMarkdown, famdProblem, fold, pdfProblem, sameEntry } = require('../fanote-import.cjs')
-const { planCompanion } = require('../fanote-companion.cjs')
+const { LABELS, claimsInk, famdProblem, fold, hasTypedText, pdfProblem, sameEntry } = require('../fanote-import.cjs')
+const { containsHandwriting, planCompanion, sameTyped } = require('../fanote-companion.cjs')
 const { parseFamd } = require('../famd.cjs')
 const layout = require('../fanote-layout.cjs')
 const store = require('../fanote-store.cjs')
@@ -95,6 +95,14 @@ module.exports = ({ NAMES, LIMIT, CURSOR, count, page, unseen, whole }) => {
     try { const texts = await picture.contents.entriesOf(archive.file, other); return other.every((name, index) => texts[index] !== null && sameEntry(name, entries.get(name), Buffer.from(texts[index]))) } catch { return false }
   }
 
+  /** The archives in the folder with a name that a note called `stem` can have got (archivesNamed of the importer). */
+  const namedLike = (picture, dir, stem, kind) => (picture.archivesByFolder.get(fold(dir)) ?? []).filter((item) => {
+    const own = fold(item.path)
+    const start = fold(`${dir}${stem}`)
+    const label = own.startsWith(start) ? own.slice(start.length, -layout.FANOTE_EXTENSION.length) : null
+    return (label === '' || LABELS[kind].test(label ?? 'x')) && kindOf(picture, item) === kind
+  })
+
   /**
    * Whose handwriting without a file of its own is, by the importer's rules (noteOfCompanion and joinFor; docs/FANOTE_FORMAT.md
    * 11.6). Null: nobody's, so it becomes a note of its own. `beside`: a text stands beside it that it is no drawing of, so
@@ -125,16 +133,23 @@ module.exports = ({ NAMES, LIMIT, CURSOR, count, page, unseen, whole }) => {
       try { plan = planCompanion({ loose, held: held === null ? null : Buffer.from(held), markdown: Buffer.from(markdown ?? '') }) } catch { return stays('damaged', item) }
       return { result: plan.copy ? 'kept-beside' : plan.next ? 'joins' : 'already-there', to: item.path }
     }
-    const intoPdf = () => {
+    const intoPdf = async () => {
       const begun = Date.parse(payload?.ink?.createdAt)
       const certain = []
       let open = null
-      for (const at of new Set([...pdfs.map((item) => item.to), plain])) {
+      for (const at of new Set([...pdfs.map((item) => item.to), plain, ...namedLike(picture, dir, stem, 'pdf').map((item) => item.path)])) {
         const item = archiveAt(at)
         if (!item || kindOf(picture, item) !== 'pdf') continue
         const { entries } = contents.head(item.file)
-        // With this very handwriting in it, it was found before: it has another one.
-        if (Object.hasOwn(entries, layout.ENTRY.noteFamd)) continue
+        if (Object.hasOwn(entries, layout.ENTRY.noteFamd)) {
+          // Other handwriting: replaced when it is the one this device put there and the file contains all of it.
+          const held = String((await contents.entriesOf(item.file, [layout.ENTRY.noteFamd]))[0] ?? '')
+          if (hasTypedText(text) && !sameTyped(text, held)) continue
+          open = item
+          if (pdfs.some((from) => from.to === at && from.sha256 && from.sha256 === entries[layout.ENTRY.documentPdf]?.sha256) && containsHandwriting(text, held)
+            && readRecorded(picture.root, conversions.backups).some((item) => item.file === file && item.sha256 === entries[layout.ENTRY.noteFamd].sha256)) certain.push(item)
+          continue
+        }
         open = item
         if (pdfs.some((from) => from.to === at && from.sha256 && from.sha256 === entries[layout.ENTRY.documentPdf]?.sha256
           && (payload?.pdfFrame || (begun >= Date.parse(from.startedAt) - 60_000 && begun <= (from.finishedAt ? Date.parse(from.finishedAt) : Infinity))))) certain.push(item)
@@ -144,28 +159,30 @@ module.exports = ({ NAMES, LIMIT, CURSOR, count, page, unseen, whole }) => {
     }
 
     try {
-      if (beside) return intoPdf()
+      if (beside) return await intoPdf()
       // Its text went into an archive of another name.
       for (const { from, to } of records) {
         const item = /\.(?:md|markdown)$/iu.test(from) && fold(to) !== fold(plain) ? archiveAt(to) : null
         if (!item || kindOf(picture, item) !== 'markdown' || !usable(item)) continue
         const [markdown] = await contents.entriesOf(item.file, [layout.ENTRY.noteMd])
-        if (markdown !== null && famdMirrorsMarkdown(text, markdown)) return await intoText(item)
+        if (markdown !== null && claimsInk(text, markdown)) return await intoText(item)
+      }
+      for (const item of namedLike(picture, dir, stem, 'markdown')) {
+        if (fold(item.path) === fold(plain) || !usable(item)) continue
+        const [markdown] = await contents.entriesOf(item.file, [layout.ENTRY.noteMd])
+        if (markdown !== null && claimsInk(text, markdown)) return await intoText(item)
       }
       const typed = archiveAt(plain)
-      if (!typed) return intoPdf()
+      if (!typed) return await intoPdf()
       const kind = kindOf(picture, typed)
       if (!kind || (kind === 'markdown' && !usable(typed))) return stays('note-not-readable', typed)
-      if (kind !== 'markdown') return intoPdf()
+      if (kind !== 'markdown') return await intoPdf()
       const [markdown] = await contents.entriesOf(typed.file, [layout.ENTRY.noteMd])
-      const ofText = famdMirrorsMarkdown(text, markdown ?? '') || (typeof payload?.ink?.id === 'string' && layout.inkIdsIn(markdown ?? '').includes(payload.ink.id))
-      if (!ofText) {
-        const pdf = intoPdf()
+      if (!claimsInk(text, markdown ?? '')) {
+        const pdf = await intoPdf()
         if (pdf && pdf.reason !== 'unclear-whose-ink') return pdf
         if (payload?.pdfFrame && pdfs.some((item) => archiveAt(item.to))) return pdf
-        const start = fold(`${dir}${stem} (`)
-        const named = near.some((item) => fold(item.path).startsWith(start) && /^(?:pdf(?: \d+)?|\d+)\)\.fanote$/u.test(fold(item.path).slice(start.length)) && kindOf(picture, item) === 'pdf')
-        if (payload?.pdfFrame || pdfs.length || named) return stays('unclear-whose-ink', typed)
+        if (payload?.pdfFrame || pdfs.length || namedLike(picture, dir, stem, 'pdf').length) return stays('unclear-whose-ink', typed)
       }
       return await intoText(typed)
     } catch (error) { return stays(passing(wordOf(error)) ? 'not-readable-now' : 'note-not-readable') }
@@ -195,12 +212,16 @@ module.exports = ({ NAMES, LIMIT, CURSOR, count, page, unseen, whole }) => {
     const before = (picture.families.get(note.family) ?? []).some((item) => item !== note && (item.form === 'archive' || RANK.indexOf(item.extension) < RANK.indexOf(note.extension)))
     return { result: 'imported', ...(before ? { otherName: true } : {}) }
   }
-  /** Handwriting on a PDF that is not here, beside a text it is no drawing of: it waits, and the text goes alone. */
+  /** Handwriting on a PDF that is not here or was converted, beside a text it is no drawing of: it waits, and the text goes alone. */
   const waitingInk = (picture, note) => {
     if (!note.companion || note.extension === '.pdf') return false
     const ink = picture.contents.ink(note.companion)
-    if (!ink.framed) return false
-    try { return !famdMirrorsMarkdown(ink.body, readBytes(note.file.place, 4 * MB).bytes.toString('utf8')) } catch { return false }
+    const { dir, name } = layout.splitPath(note.path)
+    const stem = layout.stemOf(name)
+    const converted = () => picture.conversions.items.some(({ from, to, state }) => state === 'removed' && to && from === `${dir}${stem}.pdf`)
+      || picture.conversions.backups.some((run) => run.imported.some(({ from, to }) => to && from === `${dir}${stem}.pdf`)) || namedLike(picture, dir, stem, 'pdf').length > 0
+    if (!ink.framed && (ink.body?.trim() || !converted())) return false
+    try { return !claimsInk(readBytes(note.companion.place, store.MAX_ARCHIVE_BYTES).bytes.toString('utf8'), readBytes(note.file.place, 4 * MB).bytes.toString('utf8')) } catch { return false }
   }
 
   /** What becomes of that handwriting: the PDF may be here, inside an archive. */

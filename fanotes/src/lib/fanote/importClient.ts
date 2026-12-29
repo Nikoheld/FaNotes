@@ -5,6 +5,7 @@
 import type { FanoteImportHostApi, FanoteImportLeft, FanoteImportResult } from '../../types'
 import type { FanoteFormatView } from '../sync/api'
 import type { SyncEngine } from '../sync/engine'
+import { pdfOfSidePages } from './importNotice'
 import { freeLooseListNames, uniteVaultLists } from './looseLists'
 
 export type OldNotesEngine = Pick<SyncEngine, 'getState' | 'getSession' | 'syncNow' | 'markDeleted' | 'fanoteFormatState' | 'vaultHasSyncHistory' | 'whileQuiet' | 'heldLegacyPaths' | 'uploadLimitBytes'>
@@ -101,6 +102,8 @@ export type OldNotesImporterOptions = {
   sharedRoots?: () => Promise<string[] | null>
   /** Called once per import that did something, or that found notes which cannot be imported (each note once). */
   onImported?: (result: OldNotesImport) => void
+  /** Other handwriting files than before stand in the file list as pages of their own. */
+  onLooseInk?: () => void
   busyAgainMs?: number
   askMs?: number
   /** How long an exhausted unchanged sequence suppresses automatic hints (default: the ten-minute sweep). */
@@ -401,8 +404,11 @@ export class OldNotesImporter {
   }
 
   private setLeft(left: FanoteImportLeft[]) {
+    const ink = (notes: FanoteImportLeft[]) => notes.filter((note) => note.reason === 'unclear' && !pdfOfSidePages(note.path)).map((note) => note.path).sort().join('\0')
+    const moved = ink(this.left) !== ink(left)
     this.left = left
     for (const listener of [...this.listeners]) listener()
+    if (moved) this.options.onLooseInk?.()
   }
 
   /** Asked whenever somebody is signed in, also with the sync off: a note can be shared without it. Null: not known. */
@@ -418,8 +424,9 @@ export class OldNotesImporter {
       if (done.imported || done.duplicates) this.options.onImported?.({ ...done, conflicts: 0, renamed: [], reread: [], left: [], backup: null })
       return
     }
-    // An empty note is nothing to look at, and another device may know where handwriting belongs: Settings names them.
-    const fresh = left.filter((note) => !SILENT.has(note.reason) && note.reason !== 'empty' && note.reason !== 'unclear' && !this.announced.has(`${note.path}\0${note.reason}`))
+    // An empty note is nothing to look at, and another device may know where handwriting belongs: Settings names them. Side pages
+    // are in no list anybody sees, so they are said here too.
+    const fresh = left.filter((note) => !SILENT.has(note.reason) && note.reason !== 'empty' && (note.reason !== 'unclear' || pdfOfSidePages(note.path)) && !this.announced.has(`${note.path}\0${note.reason}`))
     for (const note of fresh) this.announced.add(`${note.path}\0${note.reason}`)
     if (done.imported || done.duplicates || fresh.length) this.options.onImported?.({ ...done, left: fresh })
   }

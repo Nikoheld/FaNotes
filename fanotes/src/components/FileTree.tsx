@@ -9,6 +9,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type ReactNode,
@@ -71,7 +72,7 @@ import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
 import { canPopOut } from '../lib/notePopout'
 import { holdTypingForNewNote, noNewNote, takeNewNoteTyping, typingNotTaken, type HeldKey } from '../lib/editorHandoff'
-import { watchDrags, whenPointerLeavesSidebar, withoutSidebarDrag } from '../lib/sidebarDrag'
+import { sidebarDragIsOn, watchDrags, whenPointerLeavesSidebar, withoutSidebarDrag } from '../lib/sidebarDrag'
 import { windowTop } from '../lib/windowTop'
 
 type MaybePromise<T = void> = T | Promise<T>
@@ -372,7 +373,6 @@ type TreeRowProps = {
   isSelected: boolean
   ariaSelected: boolean | undefined
   multiSelect: boolean
-  moveBusy: boolean
   api: TreeRowApi
   view: RowsInView
 }
@@ -389,7 +389,7 @@ const sameRowEntry = (left: VaultEntry, right: VaultEntry) => left === right || 
  * Handlers come in through `api`, which is stable and always calls the latest closure of the tree.
  * Out of view a row is only its button with the name (same element, same height); icons and actions come when it is near.
  */
-const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNew, isDropTarget, isSelected, ariaSelected, multiSelect, moveBusy, api, view }: TreeRowProps) {
+const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNew, isDropTarget, isSelected, ariaSelected, multiSelect, api, view }: TreeRowProps) {
   const rowRef = useRef<HTMLDivElement>(null)
   const drawn = useRowInView(view, rowRef)
   const isFolder = entry.kind === 'folder'
@@ -416,7 +416,7 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
             aria-current={isActive ? 'page' : undefined}
             className="file-tree__entry-button"
             data-path={entry.relativePath}
-            draggable={!moveBusy}
+            draggable
             onMouseDown={(event) => { if (isFolder) api.mouseDown(event) }}
             onClick={(event) => api.click(event, entry.relativePath)}
             onDoubleClick={() => { if (!isFolder) api.doubleClick(entry.relativePath) }}
@@ -506,8 +506,20 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
   return sameRowEntry(previousEntry, nextEntry) && (Object.keys(previousRest) as Array<keyof typeof previousRest>).every((key) => previousRest[key] === nextRest[key])
 })
 
+/**
+ * The list as it was when a row was picked up, until the drag is over: a list that arrives meanwhile (after a move just before,
+ * or from the sync) would put another folder under the pointer. Another vault is shown at once.
+ */
+function useStillWhileDragged(entries: VaultEntry[], vaultKey: string | undefined) {
+  const [, showLatest] = useReducer((turn: number) => turn + 1, 0)
+  const shown = useRef({ entries, vaultKey })
+  if (!sidebarDragIsOn() || shown.current.vaultKey !== vaultKey) shown.current = { entries, vaultKey }
+  useEffect(() => (shown.current.entries === entries ? undefined : withoutSidebarDrag(showLatest)), [entries])
+  return shown.current.entries
+}
+
 export const FileTree = memo(function FileTree({
-  entries,
+  entries: latestEntries,
   activePath = null,
   splitPath = null,
   onOpen,
@@ -565,6 +577,7 @@ export const FileTree = memo(function FileTree({
   revealPath = null,
   renameRequest = null,
 }: FileTreeProps) {
+  const entries = useStillWhileDragged(latestEntries, expansionStorageKey)
   const [expanded, setExpanded] = useState<Set<string>>(() => readExpandedFolders(expansionStorageKey))
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const contextMenuRef = useRef<HTMLDivElement>(null)
@@ -576,14 +589,17 @@ export const FileTree = memo(function FileTree({
   const [renameBusy, setRenameBusy] = useState(false)
   const [dragPath, setDragPath] = useState<string | null>(null)
   const [dropFolder, setDropFolder] = useState<string | null>(null)
-  const [moveBusy, setMoveBusy] = useState(false)
+  /** The moves go one after the other; each entry waits for the one before. */
+  const movesRef = useRef<Promise<void>>(Promise.resolve())
+  const movedRef = useRef<Array<{ from: string; to: string }>>([])
   const renameInputRef = useRef<HTMLInputElement>(null)
   const treeRef = useRef<HTMLElement>(null)
   /** The row the pointer is down on; forgotten when the press ends or its drag begins (`dragstart` comes before `pointercancel`). */
   const pressedPathRef = useRef<string | null>(null)
   const rowsInView = useRowsInView(() => treeRef.current?.closest('.file-tree-wrap') ?? null)
   const treeScrollTop = useRef<number | null>(null)
-  const dragSourceRef = useRef<{ path: string; kind: VaultEntry['kind']; items?: Array<{ path: string; kind: VaultEntry['kind'] }> } | null>(null)
+  /** `since`: how many moves were done when the row was picked up; the later ones may have given it another path. */
+  const dragSourceRef = useRef<{ path: string; kind: VaultEntry['kind']; since: number; items?: Array<{ path: string; kind: VaultEntry['kind'] }> } | null>(null)
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const anchorRef = useRef<string | null>(null)
   const expandedRef = useRef(expanded)
@@ -679,13 +695,14 @@ export const FileTree = memo(function FileTree({
   }, [activePath])
 
   useEffect(() => {
-    if (!revealPath) return
-    setExpanded((current) => {
+    if (!revealPath) return undefined
+    // A row dragged at that moment keeps every row where it is (as above).
+    return withoutSidebarDrag(() => setExpanded((current) => {
       const next = new Set(current)
       parentFolders(revealPath).forEach((path) => next.add(path))
       next.add(revealPath)
       return next
-    })
+    }))
   }, [revealPath])
 
   // The row only exists once the refreshed tree arrives, which is after revealPath is set.
@@ -694,13 +711,14 @@ export const FileTree = memo(function FileTree({
   useEffect(() => {
     if (!revealPath) { scrolledRevealRef.current = null; return undefined }
     if (scrolledRevealRef.current === revealPath) return undefined
-    const frame = window.requestAnimationFrame(() => {
+    let forget = () => {}
+    const frame = window.requestAnimationFrame(() => { forget = withoutSidebarDrag(() => {
       const button = treeRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(revealPath)}"]`)
       if (!button) return
       scrolledRevealRef.current = revealPath
       revealTreeRow(button.closest<HTMLElement>('.file-tree__row'), true)
-    })
-    return () => window.cancelAnimationFrame(frame)
+    }) })
+    return () => { window.cancelAnimationFrame(frame); forget() }
   }, [revealPath, entries])
 
   // A new note or folder asks for its name right away. The row exists only after the refreshed tree
@@ -974,7 +992,7 @@ export const FileTree = memo(function FileTree({
   }, [dropFolder])
 
   const beginDrag = (entry: VaultEntry, event: DragEvent) => {
-    if (renaming || moveBusy) {
+    if (renaming) {
       event.preventDefault()
       return
     }
@@ -982,7 +1000,7 @@ export const FileTree = memo(function FileTree({
     const multi = selected.size > 1 && selected.has(entry.relativePath)
     const items = multi ? topLevelSelection().map((path) => ({ path, kind: kindOf(path) })) : undefined
     const payload = { path: entry.relativePath, kind: entry.kind }
-    dragSourceRef.current = items ? { ...payload, items } : payload
+    dragSourceRef.current = { ...payload, since: movedRef.current.length, ...(items ? { items } : {}) }
     // `links` lets an open note take the dropped notes as wiki links.
     event.dataTransfer.setData(FANOTES_DRAG_TYPE, JSON.stringify({ ...payload, links: (items ?? [payload]).filter((item) => item.kind === 'file').map((item) => item.path) }))
     event.dataTransfer.setData('text/plain', entry.relativePath)
@@ -1052,6 +1070,7 @@ export const FileTree = memo(function FileTree({
     }
     const source = dragSourceRef.current ?? parseDragSource(event)
     const items = dragSourceRef.current?.items
+    const since = dragSourceRef.current?.since ?? movedRef.current.length
     const dest = source
       ? (items ? destForSource(source, targetKind, targetPath) : canMoveTo(source.path, source.kind, dropFolderFor(targetKind, targetPath))
         ? dropFolderFor(targetKind, targetPath)
@@ -1059,37 +1078,42 @@ export const FileTree = memo(function FileTree({
       : null
     endDrag()
     if (!source || dest === null) return
-    if (items) {
-      clearSelection()
-      const moving = items.filter((item) => canMoveTo(item.path, item.kind, dest))
-      const move = onMoveMany?.(moving.map((item) => item.path))
-      for (const item of moving) await performMove(item, dest, move)
-      return
-    }
-    await performMove(source, dest)
+    if (items) clearSelection()
+    const moving = items ? items.filter((item) => canMoveTo(item.path, item.kind, dest)) : [source]
+    // Asked for now, also when it has to wait: it belongs to the vault that is open at the drop.
+    const move = onMoveMany?.(moving.map((item) => item.path)) ?? onMove
+    // The one before may still be moving or its list being read. A drop at that moment used to be lost without a word.
+    const turn = movesRef.current.then(async () => {
+      for (const item of moving) await performMove(item, dest, move, since)
+    })
+    movesRef.current = turn.catch(() => undefined)
+    await turn
   }
 
+  /** Where an entry is now that was at `path` when `since` moves were done. */
+  const pathNow = (path: string, since: number) => movedRef.current.slice(since).reduce((now, { from, to }) => (
+    now === from ? to : now.startsWith(`${from}/`) ? `${to}${now.slice(from.length)}` : now
+  ), path)
+
   /** Moves the entry and keeps the folders that were open (they get new paths). */
-  const performMove = async (source: { path: string; kind: VaultEntry['kind'] }, dest: string, move = onMove) => {
-    if (moveBusy) return
-    setMoveBusy(true)
-    try {
-      if (dest) toggleFolder(dest, true)
-      const openBefore = [...expandedRef.current].filter((open) => open === source.path || open.startsWith(`${source.path}/`))
-      const nextPath = await move(source.path, dest)
-      if (typeof nextPath === 'string' && nextPath && nextPath !== source.path && openBefore.length) {
-        setExpanded((current) => {
-          const next = new Set(current)
-          openBefore.forEach((open) => {
-            next.delete(open)
-            next.add(`${nextPath}${open.slice(source.path.length)}`)
-          })
-          return next
-        })
-      }
-    } finally {
-      setMoveBusy(false)
-    }
+  const performMove = async (dropped: { path: string; kind: VaultEntry['kind'] }, folder: string, move: typeof onMove, since: number) => {
+    const source = { path: pathNow(dropped.path, since), kind: dropped.kind }
+    const dest = pathNow(folder, since)
+    // Not while the next row is dragged already: the rows below would move under it.
+    if (dest) withoutSidebarDrag(() => toggleFolder(dest, true))
+    const openBefore = [...expandedRef.current].filter((open) => open === source.path || open.startsWith(`${source.path}/`))
+    const nextPath = await move(source.path, dest)
+    if (typeof nextPath !== 'string' || !nextPath || nextPath === source.path) return
+    movedRef.current.push({ from: source.path, to: nextPath })
+    if (!openBefore.length) return
+    withoutSidebarDrag(() => setExpanded((current) => {
+      const next = new Set(current)
+      openBefore.forEach((open) => {
+        next.delete(open)
+        next.add(`${nextPath}${open.slice(source.path.length)}`)
+      })
+      return next
+    }))
   }
 
   const createInFolder = (
@@ -1462,7 +1486,6 @@ export const FileTree = memo(function FileTree({
               isSelected={selected.has(entry.relativePath)}
               ariaSelected={multiSelect && selected.size ? selected.has(entry.relativePath) : undefined}
               multiSelect={multiSelect}
-              moveBusy={moveBusy}
               api={rowApi}
               view={rowsInView}
             />

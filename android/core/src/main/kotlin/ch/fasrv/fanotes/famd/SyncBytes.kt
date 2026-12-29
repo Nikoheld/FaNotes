@@ -77,6 +77,7 @@ fun isFamdSyncPath(path: String): Boolean {
 
 fun noteSyncKind(path: String, bytes: ByteArray): NoteSyncKind {
     if (bytes.isEmpty()) return NoteSyncKind.BLANK
+    if (isZeroedFile(path, bytes)) return NoteSyncKind.UNREADABLE
     if (ch.fasrv.fanotes.vault.isFanotePath(path)) return fanoteSyncKind(bytes)
     if (!isFamdSyncPath(path)) return NoteSyncKind.PRESENT
     // A note this large is not blank and is not parsed, but its payload is still checked in one pass (header, length,
@@ -104,6 +105,7 @@ fun noteSyncKind(path: String, bytes: ByteArray): NoteSyncKind {
 
 /** Bytes compared for "did this note change": page statistics and timestamps are ignored. */
 fun identitySyncBytes(path: String, bytes: ByteArray, onShape: (JsonShape) -> Unit = {}): ByteArray? {
+    if (isZeroedFile(path, bytes)) return null
     if (ch.fasrv.fanotes.vault.isFanotePath(path)) return fanoteIdentityBytes(bytes)
     // A `.fanotes/` data file is the same when its data is: another writer's layout or key order is not an edit.
     if (ch.fasrv.fanotes.sync.isMetaJsonPath(path)) return if (bytes.isEmpty()) bytes else ch.fasrv.fanotes.sync.canonicalMetaBytes(bytes) ?: bytes

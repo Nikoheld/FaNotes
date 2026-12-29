@@ -80,6 +80,8 @@ import {
   registerPaperViewMemoryFlush,
   registerPaperViewSettle,
   PAPER_CAMERA_MOVED_EVENT,
+  PAPER_CAMERA_TRAVEL_MS,
+  PAPER_CAMERA_TRAVELS_EVENT,
   rememberPaperView,
   savePaperViewMemory,
   scaledPaperCentre,
@@ -230,6 +232,9 @@ type PaperViewProps = {
 }
 
 const WHEEL_ARM_MS = 200
+const SCROLL_KEYS = new Set(['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'PageDown', 'PageUp', 'Home', 'End', ' '])
+/** A scroll key pressed in the sheet: the editor and the browser scroll some frames later, smoothly. */
+const KEY_TRAVEL_MS = 600
 
 /** How long a non-cancelable ctrl+wheel notch waits for Chromium's own scroll before it zooms (see zoomAfterStrayScroll). */
 const STRAY_SCROLL_WAIT_MS = 120
@@ -352,6 +357,9 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
     // scroll must not inherit it.
     let gestureArm = 0
     let gestureTimer = 0
+    // Where the user sent the camera, while it is on its way (a PDF page turned by key, button or number).
+    let travel: { until: number; arrive?: () => void } | null = null
+    const travelling = () => travel !== null && performance.now() < travel.until
     userAdjustedRef.current = false
     const ownCamera = () => {
       userOwned = true
@@ -583,14 +591,14 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
       // frame does not measure either. Claiming the camera does not need
       // those rectangles.
       if (zoomGestureActiveRef.current || gesturePlane?.classList.contains('is-zoom-gesture')) {
-        const fromGesture = userAdjustedRef.current || gestureArm > 0 || ((pointerHeld || touchHeld || performance.now() < touchMomentumUntil) && scrollArm)
+        const fromGesture = travelling() || userAdjustedRef.current || gestureArm > 0 || ((pointerHeld || touchHeld || performance.now() < touchMomentumUntil) && scrollArm)
         if (userAdjustedRef.current) userAdjustedRef.current = false
         if (gestureArm > 0) gestureArm = 0
         if (fromGesture) claimUserCamera()
         return
       }
       sealEditorOnce()
-      const fromGesture = userAdjustedRef.current || gestureArm > 0 || ((pointerHeld || touchHeld || performance.now() < touchMomentumUntil) && scrollArm)
+      const fromGesture = travelling() || userAdjustedRef.current || gestureArm > 0 || ((pointerHeld || touchHeld || performance.now() < touchMomentumUntil) && scrollArm)
       if (userAdjustedRef.current) userAdjustedRef.current = false
       if (gestureArm > 0) gestureArm = 0
       // Scrollbar and touch pan: the button is still down on a later frame.
@@ -640,6 +648,13 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
       scheduleSave()
     }
     scroller.addEventListener(PAPER_CAMERA_MOVED_EVENT, cameraMovedOnPurpose)
+    // The scrolls of the way come on later frames than the key or the click: without this the page turned to last was not
+    // remembered, and the note reopened one page before it or where it was opened.
+    const cameraTravels = (event: Event) => {
+      claimUserCamera()
+      travel = { until: performance.now() + PAPER_CAMERA_TRAVEL_MS, arrive: (event as CustomEvent<{ arrive?: () => void }>).detail?.arrive }
+    }
+    scroller.addEventListener(PAPER_CAMERA_TRAVELS_EVENT, cameraTravels)
     // The user takes the camera over with any input — also outside the
     // scroller: an outline jump or a search hit right after opening must not be
     // undone as a "foreign" scroll. The listeners attach after the pointerdown
@@ -651,7 +666,7 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
       window.requestAnimationFrame(() => { scrollArm = true })
       // The scrollbar is the scroller itself. A track click scrolls once, on
       // this turn, before the arming frame — and that spot is where the user left.
-      if (event.target === scroller) armGesture()
+      if (event.target === scroller) { travel = null; armGesture() }
       if (!restoring || paperCameraLanded(scroller, lastProgrammatic)) userInteracted = true
     }
     const releasePointer = () => { pointerHeld = false }
@@ -665,7 +680,7 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
     const markTouchMove = (event: TouchEvent) => {
       const point = event.touches[0]
       if (touchPanned || !touchStartAt || !point) return
-      if (Math.hypot(point.clientX - touchStartAt.x, point.clientY - touchStartAt.y) > 8) touchPanned = true
+      if (Math.hypot(point.clientX - touchStartAt.x, point.clientY - touchStartAt.y) > 8) { touchPanned = true; travel = null }
     }
     const markTouchEnd = () => {
       touchHeld = false
@@ -676,14 +691,21 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
     // The browser scrolls a wheel turn on the compositor and fires the scroll event on a later frame, after a zero-delay
     // timer has run: a turn armed for one task was never seen as the user's camera, so a note scrolled by the wheel
     // alone saved nothing and reopened at its old spot.
-    const markWheel = () => { armGesture(WHEEL_ARM_MS) }
+    const markWheel = () => { travel = null; armGesture(WHEEL_ARM_MS) }
     const markClick = () => { armGesture() }
     const markKeyInteraction = (event: KeyboardEvent) => {
-      if (!isPaperViewTakeoverKey(event)) return
-      userInteracted = true
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === 'PageUp' || event.key === 'Home' || event.key === 'End' || event.key === ' ') {
-        armGesture()
+      const scrolls = SCROLL_KEYS.has(event.key)
+      // A key that goes to this sheet (or to nothing: the browser scrolls the sheet then) scrolls it on later frames, and goes on as long as it is held.
+      const travels = () => {
+        if (scrolls && event.target instanceof Node && (event.target === document.body || scroller.contains(event.target))) travel = { until: performance.now() + KEY_TRAVEL_MS }
       }
+      if (!isPaperViewTakeoverKey(event)) {
+        if (event.repeat && userInteracted && !event.ctrlKey && !event.metaKey) travels()
+        return
+      }
+      userInteracted = true
+      if (scrolls) armGesture()
+      travels()
     }
     scroller.addEventListener('wheel', markWheel, { passive: true })
     window.addEventListener('click', markClick, true)
@@ -956,6 +978,7 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
         return
       }
       userAdjustedRef.current = false
+      travel = null
       const last = latestEntry ?? remembered
       const base = last && Math.abs(view.zoom - fittedZoom) > 0.006 ? { ...last, fit: undefined } : last
       // Zoom before the saved spot fits: keep that spot and only store the
@@ -978,12 +1001,19 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
         scheduleSave()
       })
     })
-    const unregisterFlush = registerPaperViewMemoryFlush(saveNow)
+    /** The note is left or the app closed on the way to a page: the page counts, not the spot between two pages. */
+    const arriveNow = () => {
+      if (!travelling()) return false
+      travel?.arrive?.()
+      travel = null
+      return true
+    }
+    const unregisterFlush = registerPaperViewMemoryFlush(() => { arriveNow(); saveNow() })
     const unregisterSettle = registerPaperViewSettle(() => {
       flushPendingZoomRef.current()
       const zooming = zoomGestureRef.current !== null
       if (zooming) commitZoomGestureRef.current()
-      if (zooming || saveTimer) saveNow()
+      if (arriveNow() || zooming || saveTimer) saveNow()
     })
     window.addEventListener('pagehide', saveNow)
     return () => {
@@ -999,6 +1029,7 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
       window.removeEventListener('pagehide', saveNow)
       scroller.removeEventListener('scroll', clampScroll)
       scroller.removeEventListener(PAPER_CAMERA_MOVED_EVENT, cameraMovedOnPurpose)
+      scroller.removeEventListener(PAPER_CAMERA_TRAVELS_EVENT, cameraTravels)
       scroller.removeEventListener('wheel', markWheel)
       window.removeEventListener('click', markClick, true)
       window.removeEventListener('pointerdown', markInteraction, true)
@@ -1612,7 +1643,7 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
         startFling()
       },
       onSwipe: (direction, origin) => {
-        if (origin.target instanceof Element && getComputedStyle(origin.target).touchAction.split(/\s+/u).includes('none')) return
+        if (origin.target instanceof Element && getComputedStyle(origin.target).touchAction.split(/\s+/u).includes('none')) return false
         const box = root.getBoundingClientRect()
         const x = origin.x - box.left
         if (direction === 'right' && x <= 36) onEdgeSwipeRef.current?.('back')
