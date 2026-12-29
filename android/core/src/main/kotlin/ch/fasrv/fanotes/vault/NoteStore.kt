@@ -803,7 +803,7 @@ class NoteStore(
         val written = writeFamdFile(withMarker, payload, ink, famdEncodingForSaveBytes(famdOnDisk), famdOnDisk, famdOnDiskSha)
         val famdBytes = written.bytes
         requireIntact(famdPath, famdBytes)
-        val mdBytes = if (markdownNote) markdownFileText(mdOnDisk, fileBody).encodeToByteArray() else null
+        val mdBytes = if (markdownNote) markdownFileBytes(note, mdOnDisk, fileBody, famdBeside = famdOnDisk != null || io.exists(famdPath)) else null
         val assetPath = inkCopyPath(note.inkId)
         val previous = if (historyPath == famdPath) famdOnDisk else mdOnDisk
         // A page that was only in the record goes into the history before a save that has less of it.
@@ -1032,6 +1032,18 @@ class NoteStore(
         return applyLineEnding(text, if (existing != null) detectLineEnding(existing.decodeToString()) else "lf")
     }
 
+    /**
+     * The Markdown file to write. With an `X.famd` beside it the ink block in the file [onDisk] stays (InkInsideText.kt).
+     * One that was there when the note was read counts too: a look that fails now must not cut the block out.
+     */
+    private fun markdownFileBytes(note: OpenNote, onDisk: ByteArray?, body: String, famdBeside: Boolean): ByteArray {
+        if (famdBeside || note.diskStamp?.famd != null) {
+            if (onDisk == null && io.exists(note.path)) throw java.io.IOException("${note.path} could not be read")
+            textWithBlock(onDisk)?.let { return it.withText(it.withLineEndings(body)) }
+        }
+        return markdownFileText(onDisk, body).encodeToByteArray()
+    }
+
     private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean, before: ((java.io.File?, List<NoteFileChange>) -> Unit)?): OpenNote {
         // Same rule as the sidecar path: a temp-file replace would bypass a read-only flag.
         if (io.isReadOnly(note.path)) throw java.nio.file.ReadOnlyFileSystemException()
@@ -1045,7 +1057,7 @@ class NoteStore(
             onSaved(copyPath)
             throw NoteChangedOnDiskException(copyPath)
         }
-        val bytes = markdownFileText(onDisk, body).encodeToByteArray()
+        val bytes = markdownFileBytes(note, onDisk, body, famdBeside = io.exists(companionPath(note.path, FAMD_EXTENSION)))
         val previous = onDisk?.decodeToString()
         if (previous != null) runCatching { recordNoteHistory(io, note.path, previous, companion = null) }
         before?.invoke(null, listOf(NoteFileChange(note.path, onDisk, bytes)))
@@ -1754,6 +1766,10 @@ class NoteStore(
             inkId,
         )
         save(copy, note.document, body, now)
+        // The ink block of the text file goes along (never into a copy without an `X.famd`: it would be shown there).
+        if (io.exists(companionPath(newPath, FAMD_EXTENSION))) guardedText(io, normalized)?.let { source ->
+            io.write(newPath, source.withText(io.read(newPath) ?: throw java.io.IOException("$newPath could not be read")))
+        }
         return newPath
     }
 

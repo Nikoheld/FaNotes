@@ -25,7 +25,9 @@ fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: St
         }
         "local" -> {
             val local = io.read(copyPath) ?: throw IllegalStateException("Die lokale Fassung fehlt.")
-            io.write(path, local)
+            // A drawing inside the note's text file stays, unless the chosen version has one of its own.
+            val kept = if (textWithBlock(local) == null) guardedText(io, path) else null
+            io.write(path, kept?.withText(local) ?: local)
             io.delete(copyPath)
         }
         "both" -> {
@@ -34,9 +36,16 @@ fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: St
             val local = io.read(copyPath)?.decodeToString() ?: throw IllegalStateException("Die lokale Fassung fehlt.")
             // The task list and the calendar are JSON: entry by entry, or not at all. Two blocks in one file cannot be read.
             val managed = managedKindOf(remote, local) ?: managedKindOfPath(path)
-            val both = if (managed == null) resolveMarkdownConflict(remote, local, "both")
-            else mergeManagedText(managed, null, local, remote) ?: throw IllegalStateException("Die beiden Fassungen lassen sich nicht sicher vereinen.")
-            io.write(path, both.encodeToByteArray())
+            val refused = "Die beiden Fassungen lassen sich nicht sicher vereinen."
+            val kept = if (managed == null) guardedText(io, path) else null
+            val both = if (kept != null) {
+                // Joined are the texts; the drawing inside the note's file stays behind them. A second, other one has no place there.
+                val other = textWithBlock(local.encodeToByteArray())
+                if (other != null && other.block.decodeToString().trim() != kept.block.decodeToString().trim()) throw IllegalStateException(refused)
+                kept.withText(kept.withLineEndings(resolveMarkdownConflict(kept.text.decodeToString(), other?.text?.decodeToString() ?: local, "both")))
+            } else if (managed == null) resolveMarkdownConflict(remote, local, "both").encodeToByteArray()
+            else (mergeManagedText(managed, null, local, remote) ?: throw IllegalStateException(refused)).encodeToByteArray()
+            io.write(path, both)
             io.delete(copyPath)
         }
         else -> throw IllegalArgumentException("Unbekannte Konfliktlösung.")
