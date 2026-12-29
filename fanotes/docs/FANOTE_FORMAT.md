@@ -1269,21 +1269,14 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      Side pages saved after their PDF went go into its archive only when that certainly holds all it had; else they stay
      loose and are reported, and once the note is done they are also copied as a page of handwriting into the list,
      because Android shows side pages nowhere.
-     A note that is not converted after all (given up, converted back before its archive was written, or its main file is
-     gone) gets the files it has only in the backup back into the vault, and nothing is written over: to their place when
-     it is free and the handwriting is known as the note's there, else handwriting as `X (Handschrift).famd` and side
-     pages as `.fanotes/pdf-side/X (andere Fassung).pdf.famd` (also copied into the list as a page). The name is listed
-     before the file is written. If that is not possible now, the run stays open. These files are taken from the backup
-     again only while the main file is still that note: a PDF with the same bytes; a text with the same bytes, or that the
-     handwriting it had claims, or that still has at least half of the lines it was planned with (trimmed, empty ones not
-     counted). Else, also in doubt, they are pages of their own under the names above, which stay and are reported, also
-     when the main file is replaced while the note is planned. Older handwriting is never taken where the note got newer of
-     its own since, and after "convert back" only while the copy still lies there unchanged. A copy goes once the archive
-     has its content: its last hash and the delete run while the note is claimed, which makes the app's loads and saves of
-     it wait. One that is open or was saved less than 15 s ago makes the note wait; one that was changed stays as a page
-     of its own. Android does not ask at all whether a folder is shared (it skips `Mit mir geteilt`), and it has no
-     importer: a run that was cut off goes on from its list, and what comes after a finished run is planned anew by the
-     next one from the files as they are.
+     Rule 4 of "Handwriting beside a converted PDF" holds here too for a note that is not converted after all and for
+     the plan that takes its files again, with these differences. Android does not ask whether a folder is shared (it skips
+     `Mit mir geteilt`), so no note is left out for that. Its settings keep no list of these pages: the run reports them,
+     and a side-pages copy is also shown as a page in the list. Older handwriting is never taken where the note got newer
+     of its own since, and after "convert back" only while the copy still lies there unchanged. The lock of a copy is the
+     claim on its note, which the app's loads and saves wait for; the sync and other apps do not take it, so the hash is
+     read last before the delete. Android has no importer: a run that was cut off goes on from its list, and what comes
+     after a finished run is planned anew by the next one from the files as they are.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.
