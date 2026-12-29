@@ -8,6 +8,7 @@ try {
   const { DEFAULT_SETTINGS } = await server.ssrLoadModule('/src/defaults.ts')
   const current = {
     ...DEFAULT_SETTINGS,
+    storiesEnabled: true,
     openAiApiKey: 'sk-local', homeworkApiSecret: 'hw-secret', openCodePassword: 'pw', grokBuildRefreshToken: 'rt', theme: 'dark',
   }
   const uploaded = lib.settingsForServerBackup(current)
@@ -17,6 +18,8 @@ try {
   assert.equal(restored.homeworkApiSecret, 'hw-secret', 'a restore keeps the homework API secret')
   assert.equal(restored.openAiApiKey, 'sk-local', 'a backup cannot replace a local key')
   assert.equal(restored.theme, 'dark')
+  assert.equal(restored.storiesEnabled, true, 'the story switch survives backup and restore')
+  assert.equal(lib.settingsAfterRestore(DEFAULT_SETTINGS, {}, current).storiesEnabled, false, 'older backups default to off')
   // Links and owner keys of link shares, and the ids that act as keys: not uploaded, and a restore neither deletes nor
   // replaces the ones of this device, whether the backup lacks them or (an older or crafted one) still holds them.
   const key = 'OwnerKey-0123456789abcdefghijklmnop'
