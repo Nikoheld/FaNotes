@@ -105,6 +105,7 @@ import { EditorExportControls } from './components/EditorExportControls'
 import { ToolbarActionButton, ToolbarActionRow, type ToolbarAction } from './components/ToolbarAction'
 import type { ToolbarSurfaceId } from './lib/toolbar/registry'
 import { ToolbarLayoutProvider, type ToolbarLayoutValue } from './lib/toolbar/layout'
+import { useFolderPins } from './lib/useFolderPins'
 import { toolbarProfilesAvailable, useToolbarProfiles } from './lib/toolbar/store'
 import { FormattingToolbar } from './components/FormattingToolbar'
 import { NoteLinkLayer } from './components/NoteLinkLayer'
@@ -646,7 +647,7 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
 /** The live links and the shares with people whose note went to the trash (undo gives them back). */
 /** `waiting`: the deletion as the shares that are not loaded yet will hear of it (shareMoves.ts). */
 type LostShareSources = { links: string[]; people: string[]; waiting?: string }
-type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; shareBindings: PublicShareBinding[]; shareSources: LostShareSources; session: number }
+type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; folderPins: string[]; shareBindings: PublicShareBinding[]; shareSources: LostShareSources; session: number }
 /** `notice`: a wide box for a sentence or two with a button; `stay`: until it is closed. */
 type ToastNotice = 'notice' | 'stay'
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; brief?: boolean; notice?: ToastNotice; action?: { label: string; run: () => void } }
@@ -2605,6 +2606,9 @@ export default function App({ startupBootstrap }: AppProps) {
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : brief ? briefHintMs(message) : kind === 'error' ? 6500 : 4000)
   }, [])
 
+  const { paths: folderPins, store: pinStore } = useFolderPins(bootstrap?.vaultPath, toast)
+  useEffect(() => pinStore.aliases(tree), [tree, folderPins, pinStore])
+
   // The opened note is drawn now. Without its editor (the calendar or another page was opened in front of it meanwhile) nothing
   // would take what waits, and the keys of that page would wait with it. A PDF never has one.
   useEffect(() => {
@@ -2965,6 +2969,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const openPaths = new Set(tabsRef.current.map((tab) => tab.path))
         const gone = (entryPath: string) => !present.has(entryPath) && !openPaths.has(entryPath) &&
           (change.truncated || change.removed.some((removedPath) => entryPath === removedPath || entryPath.startsWith(`${removedPath}/`)))
+        if (!change.added.length && !change.truncated) void pinStore.removed(change.removed, present, openPaths)
         if (pinnedNotesRef.current.some(gone)) {
           updatePinnedNotes((current) => pinsAfterExternalRemoval(current, change.removed, present, openPaths, change.truncated))
         }
@@ -3020,7 +3025,7 @@ export default function App({ startupBootstrap }: AppProps) {
         }
       }).catch(() => undefined)
     })
-  }, [toast, updatePinnedNotes])
+  }, [pinStore, toast, updatePinnedNotes])
 
   // Opening a note in either pane clears its mark.
   useEffect(() => {
@@ -5099,6 +5104,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Files another device changed: refresh the tree, reload clean open tabs, drop tabs of deleted notes. */
   const applyRemoteChanges = useCallback(async ({ written, removed }: { written: string[]; removed: string[] }) => {
+    pinStore.changed(written, removed)
+    const treeBefore = treeRef.current
     if (writingPathRef.current) notifyStoryWritten(writingPathRef.current, written)
     const writtenAt = Date.now()
     for (const entryPath of written) syncWrittenRef.current.set(entryPath, writtenAt)
@@ -5117,6 +5124,10 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       again([1_000, 5_000, 20_000])
     })
+    if (removed.length && treeRef.current !== treeBefore) {
+      const gone = removed.map((path) => path.endsWith('.fanote') ? logicalPathOfArchive(treeBefore, path) : path)
+      void pinStore.removed(gone, new Set(collectTreePaths(treeRef.current)), new Set(tabsRef.current.map((tab) => tab.path)))
+    }
     const stories = new Set([...written, ...removed].flatMap((path) => /^(.+?\.story)\//iu.exec(path)?.[1] ?? []))
     if (stories.size) void import('./lib/docSearch/service').then(({ docSearch }) => { for (const story of stories) docSearch.notifyStoryChanged(story) })
     // A `.fanote` is open under its logical path (`A/X.md`, `A/X.famd`): its tab follows the archive.
@@ -5156,7 +5167,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // Text typed meanwhile is not lost and does not hide the other device's edit: the tab merges both now.
       if (!await reloadCleanTab(path, archiveTouched.has(path) || written.includes(famdPath) || (isPdfNotePath(path) && written.includes(path)))) void checkTabPathRef.current?.(path)
     }
-  }, [inkArrivals, reloadCleanTab, refreshTree, syncPathNotes])
+  }, [inkArrivals, pinStore, reloadCleanTab, refreshTree, syncPathNotes])
 
   /** A conflict resolution replaced an open note's files: its tab, statistics and drawing board take them from disk. */
   const reloadAfterConflict = useCallback(async ({ keep, pairs, written }: { keep: ConflictKeep; pairs: Array<{ path: string; copyPath: string }>; written: string[] }) => {
@@ -5189,8 +5200,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [openNote, reloadCleanTab, syncPathNotes])
 
   const openSharesRef = useRef<() => void>(() => undefined)
-  const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') })
-  syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') }
+  const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, pinStore, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') })
+  syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, pinStore, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') }
   // Test-only: a check writes a file into the vault and reports it here, as the sync layer does when a change is applied
   // (the sync layer itself holds a change back while the note is busy). Does nothing unless the check set `__beautifyTest`.
   useEffect(() => {
@@ -5264,6 +5275,7 @@ export default function App({ startupBootstrap }: AppProps) {
       afterConflict: (change) => syncDepsRef.current.reloadAfterConflict(change),
       appVersion: () => APP_VERSION,
       // Desktop: keep the last synced version of each note so edits on two devices merge instead of clashing.
+      onExternalRenames: (renames) => syncDepsRef.current.pinStore.renamed(renames),
       mergeBases: window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview',
       onApplied: (change) => {
         void syncDepsRef.current.applyRemoteChanges(change)
@@ -7535,13 +7547,14 @@ export default function App({ startupBootstrap }: AppProps) {
     noteHistoryRef.current = nextHistory
     setNoteHistory(nextHistory)
     closedTabsRef.current = closedTabsRef.current.map((path) => remapPath(path, from, to) ?? path)
+    pinStore.move(from, to)
     updatePinnedNotes((current) => current.map((path) => remapPath(path, from, to) ?? path))
     // The tag index follows the file; otherwise the old tags would stay behind and a new note at the old path would inherit them.
     for (const [timerPath, timer] of [...tagIndexTimers.current]) {
       if (timerPath === from || timerPath.startsWith(`${from}/`)) { window.clearTimeout(timer); tagIndexTimers.current.delete(timerPath) }
     }
     setTagIndex((current) => remapPathKeys(current, from, to))
-  }, [updatePinnedNotes])
+  }, [pinStore, updatePinnedNotes])
 
   const forgetWorkspacePaths = useCallback((path: string) => {
     setSplitPath((current) => (current && (current === path || current.startsWith(`${path}/`)) ? null : current))
@@ -7554,12 +7567,13 @@ export default function App({ startupBootstrap }: AppProps) {
     setNoteHistory(nextHistory)
     closedTabsRef.current = closedTabsRef.current.filter((entry) => entry !== path && !entry.startsWith(`${path}/`))
     // A pin must not outlive its note: a new note with the same path would otherwise show up pinned.
+    pinStore.move(path, null)
     updatePinnedNotes((current) => current.filter((entry) => entry !== path && !entry.startsWith(`${path}/`)))
     for (const [timerPath, timer] of [...tagIndexTimers.current]) {
       if (timerPath === path || timerPath.startsWith(`${path}/`)) { window.clearTimeout(timer); tagIndexTimers.current.delete(timerPath) }
     }
     setTagIndex((current) => dropPathKeys(current, path))
-  }, [updatePinnedNotes])
+  }, [pinStore, updatePinnedNotes])
 
   /**
    * The open tabs, the active note and the second pane follow a renamed or moved file or folder. The refs are behind the state
@@ -7948,6 +7962,8 @@ export default function App({ startupBootstrap }: AppProps) {
               failure ??= error
             }
           }
+          const savedPins = doneItems.filter((item) => item.session === vaultSessionGenerationRef.current).flatMap((item) => item.folderPins)
+          if (savedPins.length) pinStore.set(savedPins, true)
           try {
             if (restored.length || doneItems.length) await refreshTree()
             // The trash dropped the pins of the entries; bring them back for what was restored.
@@ -7970,7 +7986,7 @@ export default function App({ startupBootstrap }: AppProps) {
       else toast(list.length === 1 ? 'In den Papierkorb verschoben.' : uiFormat('{p1} Einträge in den Papierkorb verschoben.', 'Moved {p1} items to the trash.', { p1: list.length }), 'success', { label: 'Rückgängig', run })
     }
     arm(undoable)
-  }, [refreshTree, toast, updatePinnedNotes])
+  }, [pinStore, refreshTree, toast, updatePinnedNotes])
 
   /** Says where the entries went and offers the way back; Ctrl+Z outside a text does the same as long as the message stands. */
   showMovedRef.current = (items, folder) => {
@@ -8040,6 +8056,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const trashEntry = useCallback(async (path: string, batch?: { items: TrashedItem[]; change: EntryChange }) => {
     const change = batch?.change ?? beginChangeRef.current()
     const { session } = change
+    const folderPins = pinStore.under(path)
     const pins = pinnedNotesRef.current.filter((pin) => pin === path || pin.startsWith(`${path}/`))
     vaultStructureRevisionRef.current += 1
     let mutationMarked = false
@@ -8133,7 +8150,7 @@ export default function App({ startupBootstrap }: AppProps) {
       } catch {
         window.setTimeout(() => { void refreshTree().catch(() => undefined) }, 1500)
       }
-      const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', copyFailed: undoToken === null && isWeb, pins, shareBindings, shareSources, session }
+      const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', copyFailed: undoToken === null && isWeb, pins, folderPins, shareBindings, shareSources, session }
       if (batch) batch.items.push(item)
       else showTrashUndo([item])
     } catch (error) {
@@ -8167,7 +8184,7 @@ export default function App({ startupBootstrap }: AppProps) {
         setMutatingEntryPaths((current) => current.filter((entryPath) => entryPath !== path))
       }
     }
-  }, [flushDocumentLayers, flushPendingEntry, forgetPageStats, forgetWorkspacePaths, refreshTree, remapNotePaperPaths, showTrashUndo, toast])
+  }, [flushDocumentLayers, flushPendingEntry, forgetPageStats, forgetWorkspacePaths, pinStore, refreshTree, remapNotePaperPaths, showTrashUndo, toast])
 
   /** Several entries from a multi-selection: one batch toast with one Undo for all of them. */
   const trashEntries = useCallback(async (paths: string[]) => {
@@ -12241,6 +12258,7 @@ export default function App({ startupBootstrap }: AppProps) {
     onMoveMany: moveEntries,
     onTrash: trashEntry,
     onTrashMany: trashEntries,
+    onSetFolderPins: window.fanotes?.sync ? pinStore.set : undefined,
     onTogglePin: isDesktopShell ? togglePinnedNote : undefined,
     onDropFiles: window.fanotes?.importDroppedFile ? importDroppedFiles : undefined,
     onOfficeReconvert: window.fanotes?.importOfficeDocument ? (path) => void reconvertOffice(path) : undefined,
@@ -12409,6 +12427,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 localOnlyPaths={localOnlyPaths}
                 bookFolderPaths={bookFolderPaths}
                 multiSelect={isDesktopShell}
+                folderPins={folderPins}
                 pinnedPaths={treePinnedPaths}
               />
             </div>

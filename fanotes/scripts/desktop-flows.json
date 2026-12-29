@@ -76,6 +76,7 @@
   {"name": "Find bar unit checks (match label, shortcuts, floating CSS)", "run": "npm run check:editor-find", "seconds": 1},
   {"name": "Finding and filing notes with few steps (keys and mouse in search, moving, quick capture)", "run": "npm run check:organise-electron", "seconds": 12},
   {"name": "First start: setup page, one click, the app with its first note; next start, a setup cut off, another folder, and every start begins once", "run": "npm run check:first-run-electron", "seconds": 24},
+  {"name": "Folder pins for files and folders follow moves, rename, undo and restart in both sort modes", "run": "node scripts/check-folder-pins-electron.mjs", "seconds": 32},
   {"name": "Folding a handwriting section and back puts every stroke on its exact place (document without text, .fanote)", "run": "FANOTES_FOLD_NOTES=NurBlatt,ArchivText npm run check:section-fold-place-electron", "seconds": 141},
   {"name": "Folding a handwriting section and back puts every stroke on its exact place (placed picture, .fanote with a document)", "run": "FANOTES_FOLD_NOTES=ArchivBlatt,Bild npm run check:section-fold-place-electron", "seconds": 165},
   {"name": "Folding a handwriting section and back puts every stroke on its exact place (text and a document, folded by an older version)", "run": "FANOTES_FOLD_NOTES=Blatt,Alt npm run check:section-fold-place-electron", "seconds": 94},

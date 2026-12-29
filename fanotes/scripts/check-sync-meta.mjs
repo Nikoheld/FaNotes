@@ -174,6 +174,33 @@ const pretty = (value) => `${JSON.stringify(value, null, 2)}\n`
 const COLORS = '.fanotes/folder-colors.json'
 const BOOKS = '.fanotes/subject-books.json'
 
+await check('folder pins: concurrent additions and removals merge by path and round-trip through the web vault', async () => {
+  const path = '.fanotes/tree-pins.json'
+  const [laptop, desktop] = await world(['Laptop', 'Desktop'])
+  laptop.put(path, '{"A":true,"B/Text.md":true}')
+  await laptop.sync()
+  await desktop.sync()
+  laptop.put(path, '{"B/Text.md":true,"C":true}')
+  desktop.put(path, '{"A":true,"B/Text.md":true,"D/Plan.pdf":true}')
+  await laptop.sync()
+  await desktop.sync()
+  await laptop.sync()
+  for (const device of [laptop, desktop]) {
+    assert.deepEqual(device.json(path), { 'B/Text.md': true, C: true, 'D/Plan.pdf': true })
+    assert.deepEqual(device.copies(), [])
+  }
+  const assets = new Map()
+  const web = createBrowserSyncHost({
+    assets, files: new Map(), folders: new Map(), drawings: new Map(), worksheets: new Map(),
+    getSubjectBooks: () => [], readMeta: async () => null, writeMeta: async () => undefined,
+    putAsset: async (key, blob) => assets.set(key, blob), invalidateTree: () => undefined,
+  })
+  await assert.rejects(web.read(path), { code: 'ENOENT' })
+  await web.write(path, encoder.encode(laptop.text(path)), Date.now())
+  assert.equal((await web.scan())[0].path, path)
+  assert.equal(decoder.decode(await web.read(path)), laptop.text(path))
+})
+
 await check('folder colours: each device recolours another folder at the same time: both kept, no copy, one round', async () => {
   const [laptop, tablet] = await world(['Laptop', 'Tablet'])
   laptop.put(COLORS, pretty({ version: 1, colors: { Bio: '#ff0000', Chemie: '#00ff00', Physik: '#0000ff' } }))
