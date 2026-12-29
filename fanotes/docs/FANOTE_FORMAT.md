@@ -1187,7 +1187,17 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      text claims, and a text stays beside the drawing that repeats it, so that the two become one note. An `X.famd` that
      a converted note of the other kind of this name holds byte for byte is what is left of that note: it goes, and is
      not given to the file beside it. Writing a note out again (import of an `X.fanote`, convert back) writes over no
-     side pages and no worksheet picture that lie there.
+     side pages and no worksheet picture that lie there. A note planned again because another of its files changed, while
+     its `X.famd` is not its own, keeps the handwriting it was planned with. Beside a converted PDF of the name, an
+     `X.famd` without typed text that no note claims, and one that a converted text note claims, stays loose and the run
+     reports it: Android never writes it into an archive. Side pages saved after their PDF went go into its archive only
+     when they hold all it has; else they stay loose and are reported, and once the note is done they are also copied
+     as a page of handwriting into the list, because Android shows side pages nowhere. A note that is not converted
+     after all (given up, converted back before its archive was written, or its main file is gone) gets its own files back
+     as rule 4 says, to their place or as `X (Handschrift).famd` and `.fanotes/pdf-side/X (andere Fassung).pdf.famd`,
+     the latter also copied into the list as a page. Android asks only at planning time whether a folder is shared, so it
+     does not leave out a note it has planned already. Android has no importer: a run that was cut off goes on from its
+     list, and what comes after a finished run is planned anew by the next one from the files as they are.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.
