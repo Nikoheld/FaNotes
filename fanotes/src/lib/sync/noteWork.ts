@@ -6,7 +6,7 @@ import { judgeNoteBytes, withLocalPageStats, type NoteSyncKind } from '../famd'
 import type { MergeWhy } from './conflictInfo'
 import { mergeManagedNote, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
-import { fromBase64, sha256Hex, toBase64 } from './crypto'
+import { decryptBytes, encryptBytes, fromBase64, sha256Hex, toBase64 } from './crypto'
 import { fanoteKindOf, mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withDate, withNoteText, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
 import { extractZipEntry, openFanote, type FanoteGenerator } from '../fanote'
 import { hasUndecidedTask, isWrittenAnew, managedKindOfPath, withoutStandardCalendars } from './managedMerge'
@@ -55,6 +55,9 @@ export const equalBytes = (left: Uint8Array, right: Uint8Array) => {
 
 /** What a three-way merge came to, and the fixed word for why it gave up. */
 type Merged = { result: { kind: 'merged'; bytes: Uint8Array; inkRecord?: InkRecord } | { kind: 'remote' } | null; reason: string | undefined }
+/** `plain` is null when the ciphertext is not the one that was asked for. */
+export type OpenedFile = { blobSha256: string; plain: Uint8Array | null; plainSha256: string }
+export type SealedFile = { blob: Uint8Array; sha256: string }
 type BaseRecord = { id: string; revision: number; sha256: string }
 
 export const noteWork = {
@@ -178,6 +181,29 @@ export const noteWork = {
     const record = JSON.parse(raw) as { v?: unknown; kind?: unknown; id?: unknown; revision?: unknown; sha256?: unknown; blob?: unknown }
     if (record.v !== 1 || record.kind !== 'merge-base' || record.id !== id || record.revision !== revision || record.sha256 !== sha256 || typeof record.blob !== 'string') return null
     return fromBase64(record.blob)
+  },
+
+  // ── Whole files (fileWork.ts, the only caller of these three) ──
+  sha256({ bytes }: { bytes: Uint8Array }): Promise<string> {
+    return sha256Hex(bytes)
+  },
+
+  /** A downloaded file. It is opened only when its ciphertext has the hash the server names; the caller compares both hashes. */
+  async openFile({ key, fileId, blob, blobSha256 }: { key: CryptoKey; fileId: string; blob: Uint8Array; blobSha256: string }): Promise<OpenedFile> {
+    const arrived = await sha256Hex(blob)
+    if (arrived !== blobSha256) return { blobSha256: arrived, plain: null, plainSha256: '' }
+    const plain = await decryptBytes({ data: key }, fileId, blob)
+    return { blobSha256: arrived, plain, plainSha256: await sha256Hex(plain) }
+  },
+
+  /**
+   * A file for upload, with the hash of its ciphertext. `resumes`: `iv` is the one of an interrupted upload of the plaintext with
+   * this hash. The very bytes that are encrypted are compared with it here: the same nonce for other bytes would break AES-GCM.
+   */
+  async sealFile({ key, fileId, plain, iv, resumes }: { key: CryptoKey; fileId: string; plain: Uint8Array; iv: Uint8Array; resumes?: string }): Promise<SealedFile> {
+    if (resumes !== undefined && await sha256Hex(plain) !== resumes) throw new RangeError('Not the bytes of the interrupted upload.')
+    const blob = await encryptBytes({ data: key }, fileId, plain, iv)
+    return { blob, sha256: await sha256Hex(blob) }
   },
 
   /** One version of a document as the conflicts page shows it. */

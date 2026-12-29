@@ -171,7 +171,7 @@ export const fileIdFor = async (keys: SyncKeys, path: string) => toHex(await sub
  * that upload, and only after it checked that `plain` is byte for byte the plaintext encrypted then (same SHA-256).
  * Reusing a nonce for other plaintext would break AES-GCM, so every other caller leaves it out.
  */
-export const encryptBytes = async (keys: SyncKeys, fileId: string, plain: Uint8Array, iv: Uint8Array = randomBytes(GCM_IV_BYTES)): Promise<Uint8Array> => {
+export const encryptBytes = async (keys: Pick<SyncKeys, 'data'>, fileId: string, plain: Uint8Array, iv: Uint8Array = randomBytes(GCM_IV_BYTES)): Promise<Uint8Array> => {
   if (iv.length !== GCM_IV_BYTES) throw new Error('Ungültiger Nonce.')
   const cipher = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: new TextEncoder().encode(fileId) }, keys.data, plain as BufferSource))
   const out = new Uint8Array(iv.length + cipher.length)
@@ -180,7 +180,7 @@ export const encryptBytes = async (keys: SyncKeys, fileId: string, plain: Uint8A
   return out
 }
 
-export const decryptBytes = async (keys: SyncKeys, fileId: string, blob: Uint8Array): Promise<Uint8Array> => {
+export const decryptBytes = async (keys: Pick<SyncKeys, 'data'>, fileId: string, blob: Uint8Array): Promise<Uint8Array> => {
   if (blob.length < GCM_IV_BYTES + 16) throw new Error('Der verschlüsselte Inhalt ist beschädigt.')
   try {
     return new Uint8Array(await subtle().decrypt({ name: 'AES-GCM', iv: blob.subarray(0, GCM_IV_BYTES) as BufferSource, additionalData: new TextEncoder().encode(fileId) }, keys.data, blob.subarray(GCM_IV_BYTES) as BufferSource))

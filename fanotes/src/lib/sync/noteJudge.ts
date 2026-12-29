@@ -2,8 +2,8 @@
 // is worked out once, off the window's thread when it is big (`noteWorkClient.ts`), and remembered by its content hash: the
 // pull, the write and the next push ask about the same bytes again and again.
 import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
-import { sha256Hex } from './crypto'
 import { isMetaJsonPath } from './metaMerge'
+import { hashFile } from './fileWork'
 import { fromWorkError, type JudgedBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 
@@ -21,7 +21,7 @@ const judgedAs = (path: string) => (isFanoteSyncPath(path) ? 'fanote' : isMetaJs
  * remembered). `rawSha256`: their SHA-256, when the caller has checked it already.
  */
 export const judgeNote = async (path: string, bytes: Uint8Array, { rawSha256, fresh = false }: { rawSha256?: string; fresh?: boolean } = {}): Promise<JudgedNote> => {
-  const raw = rawSha256 ?? await sha256Hex(bytes)
+  const raw = rawSha256 ?? await hashFile(bytes)
   const as = judgedAs(path)
   if (!as) return { kind: bytes.byteLength ? 'present' : 'blank', rawSha256: raw, sha256: raw, identity: raw, asIs: true, canonical: null }
   const key = `${as}:${raw}`

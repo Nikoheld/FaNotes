@@ -160,6 +160,7 @@
     "check:typing-during-save": "node scripts/check-typing-during-save-electron.mjs",
     "check:sync-storm-desktop": "node scripts/check-sync-storm-desktop.mjs",
     "check:sync-note-judge": "node scripts/check-sync-note-judge.mjs",
+    "check:sync-file-work": "node scripts/check-sync-file-work.mjs",
     "check:sync-edit-during-work": "node scripts/check-sync-edit-during-work.mjs",
     "check:autosave-main-stalls": "node scripts/check-autosave-main-stalls.mjs",
     "check:cpu-profile": "node scripts/check-cpu-profile.mjs",

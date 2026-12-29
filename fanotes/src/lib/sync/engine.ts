@@ -20,7 +20,8 @@ import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, ty
 import { baseCreated, fanoteBaseParts, fanoteCreated, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
 import { isAnotherNote, madeAtAnotherTime } from '../fanote/noteDate'
 import { equalBytes } from './noteWork'
-import { runNoteWork } from './noteWorkClient'
+import { dropKeyWork, KeyWorkDropped, runNoteWork } from './noteWorkClient'
+import { hashFile, openFile, sealFile } from './fileWork'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
 import { stateShowsSync, storedStateShowsSync } from '../../../electron/syncHistory.mjs'
 
@@ -76,7 +77,7 @@ const UNREADABLE_OWNER_MS = 24 * 60 * 60 * 1000
 const SERVER_FULL_MESSAGE = 'Der Server ist vorübergehend voll. Die Notiz ist auf diesem Gerät sicher und wird später hochgeladen.'
 
 /** Sign-in, network, rate-limit and server errors concern every entry, so they end the cycle instead of skipping one file. */
-const cycleWide = (error: unknown) => error instanceof SyncStopped || (error instanceof SyncApiError && (error.unauthorized || error.offline || error.formatRejected || error.status === 429 || error.status >= 500))
+const cycleWide = (error: unknown) => error instanceof SyncStopped || error instanceof KeyWorkDropped || (error instanceof SyncApiError && (error.unauthorized || error.offline || error.formatRejected || error.status === 429 || error.status >= 500))
 
 /** Thrown at the gates between files once a stop was requested (logout, sync switched off, vault switch, quit). Ends the cycle quietly. */
 class SyncStopped extends Error {
@@ -1214,9 +1215,9 @@ export class SyncEngine {
     const pending = this.state?.uploads?.[path]
     if (pending && pending.fileId === fileId && pending.baseRevision === baseRevision && pending.plainSha256 === plainSha256 && /^[0-9a-f]{24}$/u.test(pending.iv)) {
       const iv = new Uint8Array(pending.iv.match(/../gu)!.map((pair) => parseInt(pair, 16)))
-      return encryptBytes(this.keys, fileId, plain, iv)
+      return sealFile(this.keys, fileId, plain, { iv, plainSha256 })
     }
-    return encryptBytes(this.keys, fileId, plain)
+    return sealFile(this.keys, fileId, plain)
   }
 
   /** Uploads of this session that the saved state does not know yet, by file id, each with its slot and the state it belongs to. */
@@ -1624,7 +1625,7 @@ export class SyncEngine {
   private async stopAndWait() {
     this.requestStop()
     if (!this.inFlight) return
-    const abort = setTimeout(() => this.api.abortInFlight(), STOP_ABORT_MS)
+    const abort = setTimeout(() => { this.api.abortInFlight(); dropKeyWork() }, STOP_ABORT_MS)
     try {
       await this.waitIdle()
     } finally {
@@ -1640,6 +1641,7 @@ export class SyncEngine {
       await this.stopAndWait()
       // The old vault's state goes first: until the new one is read, nothing can pair it with the new vault.
       this.state = null
+      dropKeyWork()
       this.vaultId = await this.host.vaultId()
       if (this.session) {
         this.state = parseState(await this.host.readState(this.vaultId), this.session.accountId)
@@ -2256,6 +2258,7 @@ export class SyncEngine {
       : this.session ? { accountId: this.session.accountId, label: this.session.username || this.session.email || '' } : null
     this.session = null
     this.keys = null
+    dropKeyWork()
     this.pendingBases.clear()
     this.pendingBaseBytes = 0
     this.vaultSecretBase64 = null
@@ -3021,7 +3024,7 @@ export class SyncEngine {
         return
       }
       // A request aborted because a stop was asked for (logout, vault switch) is part of that stop.
-      if (error instanceof SyncStopped || (this.stopRequested && error instanceof SyncApiError && error.aborted)) {
+      if (error instanceof SyncStopped || error instanceof KeyWorkDropped || (this.stopRequested && error instanceof SyncApiError && error.aborted)) {
         // What was done is saved; the rest is picked up by the next cycle from the cursor and the bases.
         this.setState({ status: this.session ? 'idle' : this.snapshot.status, error: null, progress: null, pendingLocal: 0, vaultSync: this.vaultSyncOn() })
         this.log('info', 'Synchronisierung angehalten.')
@@ -3262,10 +3265,10 @@ export class SyncEngine {
   }
 
   /** The host's compare-and-swap: `local` is the snapshot the decision was made on (null: the file was not there). */
-  private async writeGuarded(path: string, bytes: Uint8Array, mtimeMs: number, local: { bytes: Uint8Array } | null): Promise<SyncScanEntry> {
+  private async writeGuarded(path: string, bytes: Uint8Array, mtimeMs: number, local: { bytes: Uint8Array; /** Their SHA-256, when it is known. */ rawSha256?: string } | null): Promise<SyncScanEntry> {
     if (!this.host) throw new Error('No host.')
     try {
-      return await this.host.write(path, bytes, mtimeMs, undefined, { sha256: local ? await sha256Hex(local.bytes) : null })
+      return await this.host.write(path, bytes, mtimeMs, undefined, { sha256: local ? local.rawSha256 || await hashFile(local.bytes) : null })
     } catch (error) {
       if (error instanceof Error && error.message.includes('SYNC_STALE')) throw new SyncStale(path)
       throw error
@@ -3447,9 +3450,9 @@ export class SyncEngine {
       // Deleted again between the change list and the download; the tombstone arrives with the next pull.
       return { result: 'noop', path }
     }
-    if (await sha256Hex(download.blob) !== download.sha256) throw new Error(`Die Datei „${path}“ kam beschädigt vom Server.`)
-    const plain = await decryptBytes(this.keys, entry.id, download.blob)
-    if (await sha256Hex(plain) !== meta.sha256) throw new Error(`Die Prüfsumme von „${path}“ stimmt nach dem Entschlüsseln nicht.`)
+    const { blobSha256, plain, plainSha256 } = await openFile(this.keys, entry.id, download.blob, download.sha256)
+    if (!plain || blobSha256 !== download.sha256) throw new Error(`Die Datei „${path}“ kam beschädigt vom Server.`)
+    if (plainSha256 !== meta.sha256) throw new Error(`Die Prüfsumme von „${path}“ stimmt nach dem Entschlüsseln nicht.`)
     const judged = await judgeNote(path, plain, { rawSha256: meta.sha256 })
     const { bytes: plainCanonical, sha256: plainCanonicalSha } = await canonicalNote(path, plain, judged)
     const plainIdentity = isUnreadable(judged) ? '' : identityOf(judged)
@@ -4391,7 +4394,7 @@ export class SyncEngine {
     let sent = { bytes, sha256 }
     if (!another && !this.isReplaced(entry.path) && madeAtAnotherTime(here, dates[0])) {
       const dated = await runNoteWork('withDate', { archive: raw, created: dates[0], maxBytes: this.maxFileBytes() })
-      if (dated) sent = { bytes: dated, sha256: await sha256Hex(dated) }
+      if (dated) sent = { bytes: dated, sha256: await hashFile(dated) }
     }
     const refusalKey = `${id}:${base?.revision ?? 0}:${sent.sha256}`
     const refusals = this.uploadRefusals.get(entry.path)
@@ -4402,8 +4405,7 @@ export class SyncEngine {
     const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: sent.bytes.byteLength, sha256: sent.sha256 })
     let baseRevision = base?.revision ?? 0
     let freed = false
-    const blob = await this.encryptForUpload(entry.path, id, baseRevision, sent.bytes, sent.sha256)
-    const blobSha256 = await sha256Hex(blob)
+    const { blob, sha256: blobSha256 } = await this.encryptForUpload(entry.path, id, baseRevision, sent.bytes, sent.sha256)
     const synced: Omit<LocalBase, 'revision'> = {
       id,
       sha256: sent.sha256,
@@ -5583,8 +5585,7 @@ export class SyncEngine {
     const base = this.state.files[path]
     const id = base?.id ?? await fileIdFor(this.keys, path)
     const meta = await encryptMeta(this.keys, id, { path, mtimeMs, size: bytes.byteLength, sha256 })
-    const blob = await this.encryptForUpload(path, id, base?.revision ?? 0, bytes, sha256)
-    const blobSha256 = await sha256Hex(blob)
+    const { blob, sha256: blobSha256 } = await this.encryptForUpload(path, id, base?.revision ?? 0, bytes, sha256)
     const synced: Omit<LocalBase, 'revision'> = {
       id,
       sha256,
