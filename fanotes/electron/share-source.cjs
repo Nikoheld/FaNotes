@@ -331,16 +331,21 @@ const fileMark = async (target) => {
   const { dev, ino, birthtimeNs, mtimeNs, size } = await fsp.lstat(target, { bigint: true })
   return ino && birthtimeNs ? `${dev}:${ino}:${birthtimeNs}` : `${dev}:${ino}:${size}:${mtimeNs}`
 }
-/** The `past` values this very file was seen with. */
-const seenWith = async (root, logical, target, past) => {
+/** Which file it is: of its mark, and through the app's saves of the first one (`savingSeenFile`). */
+const savedIds = new Map()
+const idOfMark = (mark) => savedIds.get(mark) ?? crypto.createHash('sha256').update(mark).digest('hex').slice(0, 16)
+/** The `past` values this very file was seen with. Of files that are only searched through (another than `wanted`) nothing is remembered. */
+const seenWith = async (root, logical, target, past, wanted) => {
   const key = `${root}\n${logical}`
   const mark = await fileMark(target)
   const seen = seenFiles.get(key)
   const pasts = seen?.mark === mark ? [...new Set([...seen.pasts, past])].slice(-8) : [past]
+  const id = idOfMark(mark)
+  if (wanted && id !== wanted) return { pasts, seen: id }
   seenFiles.delete(key)
   seenFiles.set(key, { target, mark, pasts })
   if (seenFiles.size > SEEN_FILES) seenFiles.delete(seenFiles.keys().next().value)
-  return pasts
+  return { pasts, seen: id }
 }
 /** The app saves the note at `logical` with `write`, which may replace the file: it stays the one that was seen. */
 const savingSeenFile = async (root, logical, write) => {
@@ -348,7 +353,14 @@ const savingSeenFile = async (root, logical, write) => {
   const seen = seenFiles.get(key)
   const same = seen && await fileMark(seen.target).catch(() => null) === seen.mark
   const result = await write()
-  if (same && seenFiles.get(key) === seen) await fileMark(seen.target).then((mark) => { seen.mark = mark }, () => undefined)
+  if (same && seenFiles.get(key) === seen) {
+    await fileMark(seen.target).then((mark) => {
+      if (mark === seen.mark) return
+      savedIds.set(mark, idOfMark(seen.mark))
+      if (savedIds.size > SEEN_FILES) savedIds.delete(savedIds.keys().next().value)
+      seen.mark = mark
+    }, () => undefined)
+  }
   return result
 }
 
@@ -384,11 +396,13 @@ const restsSince = async (root, links, archive, target) => {
  * `past`: this path belonged to a file that a conversion turned into an archive (which conversion: a short code). A file that is
  * there now, unlike one that never was converted, need not be the one it was yesterday. `pasts`: the values of `past` ('' for none)
  * this very file was seen with.
+ * `seen`: which file it is, for a dialog that stays open (`pickShare` in shareSource.ts): the same through the app's own saves, a rename and
+ * this device's conversion of it. Asked with `wanted`, one to be found again. `content`: the hash of what is in the archive.
  * `rival`: the `created` of another archive that goes by this very name. `hidden`: loose files of the same name lie over the
  * archive, a loose file has the share's path beside the remembered archive, or an archive's handwriting would be read for a
  * loose note: a read would mix two notes, or take the wrong one.
  */
-const lookUpShareSource = async ({ logical, archive: remembered, held = '', files, root, links = {}, samePlace, vaultId, locate: locateInVault, openIdentity }) => {
+const lookUpShareSource = async ({ logical, archive: remembered, held = '', files, wanted, root, links = {}, samePlace, vaultId, locate: locateInVault, openIdentity }) => {
   const place = locateLinked({ links, root, locate: locateInVault, samePlace })
   let unsure = false
   const locate = (relativePath, expected) => place(relativePath, expected).catch((error) => { unsure ||= Boolean(error?.unsure); throw error })
@@ -418,7 +432,7 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
     if (summary.error === 'ENOENT') return null
     // `created` is the note's identity: an archive without one is no note a share can be sure of.
     if (summary.error || summary.readOnly || !summary.kind || !summary.created) return { unreadable: true }
-    return { archive: relativePath, target: found.target, kind: summary.kind, legacyExtension: summary.legacyExtension, created: summary.created }
+    return { archive: relativePath, target: found.target, kind: summary.kind, legacyExtension: summary.legacyExtension, created: summary.created, content: summary.contentHash }
   }
   const pastOf = async () => {
     const aliases = (await readInternal(root, ALIASES_FILE))?.aliases
@@ -432,7 +446,7 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
     const readPath = layout.logicalPathFor(found.archive, found.kind, found.legacyExtension)
     const stem = found.archive.slice(0, -layout.FANOTE_EXTENSION.length)
     const hidden = await present(readPath) || (found.kind !== 'story' && await present(`${stem}.famd`))
-    return answer({ source: 'archive', archive: found.archive, created: found.created, readPath, ...(hidden ? { hidden } : {}), ...(open && open !== found.created ? { stale: true } : {}), ...extra })
+    return answer({ source: 'archive', archive: found.archive, created: found.created, ...(found.content ? { content: found.content } : {}), readPath, ...(hidden ? { hidden } : {}), ...(open && open !== found.created ? { stale: true } : {}), ...extra })
   }
 
   try {
@@ -470,7 +484,7 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
       const foreignInk = fitting && !fitting.unreadable && !sameKind && fitting.kind !== 'story'
         && !/\.famd$/iu.test(logical) && !await present(`${candidate.archive.slice(0, -layout.FANOTE_EXTENSION.length)}.famd`)
       const past = await pastOf()
-      return answer({ source: 'file', readPath: logical, ...past, pasts: await seenWith(root, logical, exact.target, past.past ?? ''), ...(sameKind ? { rival: fitting.created } : {}), ...(foreignInk ? { hidden: true } : {}) })
+      return answer({ source: 'file', readPath: logical, ...past, ...await seenWith(root, logical, exact.target, past.past ?? '', wanted), ...(sameKind ? { rival: fitting.created } : {}), ...(foreignInk ? { hidden: true } : {}) })
     }
     if (!candidate) return none('missing')
     const matching = (found) => Boolean(found && !found.unreadable && layout.candidateMatches(candidate, found.kind, found.legacyExtension))
@@ -485,9 +499,12 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
     if (targets.length === 1 && claims.size <= 1) {
       const found = await openArchive(targets[0])
       // Not one that was stopped before the old file went: that file may have been edited since and hold the newer text.
-      if (matching(found) && items.some((item) => (item.state ?? 'removed') === 'removed' && item.created === found.created)) {
+      const own = matching(found) ? items.filter((item) => (item.state ?? 'removed') === 'removed' && item.created === found.created) : []
+      if (own.length) {
+        // Two conversions of files of this name: nobody knows of which one the archive is.
+        const mark = own.length === 1 && typeof own[0].mark === 'string' ? own[0].mark : ''
         const since = await restsSince(root, links, found.archive, found.target)
-        return await archived(found, { proven: true, ...(since !== undefined ? { restsSince: since } : {}), ...await pastOf(), ...rivalOf(found) })
+        return await archived(found, { proven: true, ...(mark ? { seen: idOfMark(mark) } : {}), ...(since !== undefined ? { restsSince: since } : {}), ...await pastOf(), ...rivalOf(found) })
       }
     }
     // An alias (this device's, or one that arrived from another) only says which archive to look at. After "convert, rename, new

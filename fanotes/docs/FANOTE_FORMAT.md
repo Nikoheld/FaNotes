@@ -204,7 +204,9 @@ read its contents through the format core.
     (11.3 and 11.6; `src/lib/sync/shareOwner.ts`, desktop and web app). While nobody can say whose it is, it goes along as before,
     because the note shows it too. When a file of the name cannot be read, nothing is sent this time.
     The same when `X.pdf` is an archive already and `X.md` is still loose: an `X.famd` that is the PDF's by rule 1 of
-    "Handwriting beside a converted PDF" does not go along with the note. An `X.famd` that an older
+    "Handwriting beside a converted PDF" does not go along with the note. Can the `X.famd` not be read beside an archive with a name of the
+    conversion, nothing is sent this time either. The question is asked again after the read (`readOwnInk`), as on the tablet: an archive or an
+    `X.famd` that came, went or changed meanwhile, so that the answer is another one, stops the upload this time. An `X.famd` that an older
     version sent with the wrong one stays with the friend as it is; what the friend changes in it never reaches the owner's file.
   - **A damaged `.famd`** (`electron/famdDamage.mjs`: empty, full of zeros, cut off, or without a payload beside a note or PDF) is not
     sent. The last whole version stays on the page and with the friend, and the share says "Wird nicht aktualisiert". A payload of a
@@ -219,6 +221,11 @@ read its contents through the format core.
     ("Ordner duplizieren"; a copy made in a file manager keeps it and cannot be told from the original).
   - A loose file at the share's path beside the remembered archive: neither is sent. A loose file at a path that a
     conversion turned into an archive since the share last looked has to prove itself too.
+  - A dialog that stays open (sharing with a person, the link form in the settings) remembers which note it was opened for and looks it up
+    with every click (`pickShare`, `findPickedShare`): converted by this device, renamed or moved, it is still the same note. A loose file is known by the
+    file itself (`seen`: device, inode and time of birth, through the app's own saves; the conversion journal keeps it as `mark`). An
+    archive is known by its `created` at its place, elsewhere only with the same `contentHash` as well, and only when there is exactly one. Not
+    certain (replaced by the sync or another program, converted by another device, a renamed folder): nothing is shared, and the dialog says so.
   - Proof by content means the very same text, text boxes, handwriting and file as on the server (of a folder more than half of its
     notes). Much alike is no proof: two notes from one form are. A title, an empty form or nothing at all is in many notes and
     proves nothing. An archive that another device converted and edited before this one looked is not proven either: the link

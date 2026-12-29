@@ -12,8 +12,8 @@ import { isUnreadableInkRecord } from '../overlayInteract'
 import { inkJsonForRewrite } from '../packedInk'
 import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
-import { chosenShareSource, isDoubt, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
-import { inkIsOfAnother } from './shareOwner'
+import { chosenShareSource, isDoubt, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, SHARE_CHANGED_MESSAGE, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { readOwnInk } from './shareOwner'
 
 export const SHARE_HOST = 'fanotes.fasrv.ch'
 export const SHARE_ORIGIN = `https://${SHARE_HOST}`
@@ -859,10 +859,9 @@ export const isMissingFileError = (error: unknown) => {
  * What belongs to a note beside its text, or an error: handwriting that is damaged, or that the text names and that is not there
  * (not synced yet), must not go out as "no handwriting". The browser vault keeps it in its drawing store only.
  */
-export const readWholeCompanion = async (path: string, content: string): Promise<{ ink?: DrawingLibraryDocument | null; textFields?: unknown } | null> => {
+export const readWholeCompanion = (path: string, content: string): Promise<{ ink?: DrawingLibraryDocument | null; textFields?: unknown } | null> => readOwnInk(path, async (foreign) => {
   const api = window.fanotes
-  // The other file of this name has the handwriting: a drawing the note names itself is in the drawing store.
-  const foreign = await inkIsOfAnother(path)
+  // `foreign`: the other file of this name has the handwriting: a drawing the note names itself is in the drawing store.
   const companion = !foreign && api.readNoteCompanion ? await api.readNoteCompanion(path, true) : null
   const marker = companion?.ink ? null : noteInkMarkerId(content)
   if (!marker) return companion
@@ -871,7 +870,7 @@ export const readWholeCompanion = async (path: string, content: string): Promise
   const ink = own ?? await api.readDrawing?.(marker).catch(() => null)
   if (!ink) throw new ShareIncompleteError('unreadable')
   return { ...companion, ink }
-}
+})
 
 export const loadShareEntries = async (
   nodes: readonly ShareVaultNode[],
@@ -1178,7 +1177,7 @@ export async function publishShare(input: {
 }): Promise<{ record: ShareLinkRecord; directory: ShareDirectory; request: ShareHttpRequest; payload: SharePayload }> {
   const origin = input.origin ?? resolveShareOrigin()
   const vaultId = input.vaultId !== undefined ? input.vaultId : input.source ? input.source.vaultId : await currentShareVaultId().catch(() => null)
-  if (input.source && !await stillChosen(input.rootPath, input.source)) throw new Error('Die Notiz hat sich gerade geändert. Bitte erneut teilen.')
+  if (input.source && !await stillChosen(input.rootPath, input.source)) throw new Error(SHARE_CHANGED_MESSAGE)
   const collected = collectShareNotes(input.entries, input.rootPath)
   const payload: SharePayload = {
     schemaVersion: 1,
