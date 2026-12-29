@@ -3,6 +3,7 @@
  * (stroked segments, thin filled bars, rectangle outlines), runs of underscores or dots in the text, and the
  * occupancy map of everything else that is printed. Pure: runs in the worker and in the node check.
  */
+import type { ExerciseSpan } from './exercises'
 import { applyMatrix, multiply, Occupancy, type HSegment, type Matrix, type PageGeometry, type VSegment } from './geometry'
 
 /** The operator codes this reader needs (`OPS` of pdfjs-dist; passed in so the worker does not load pdf.js). */
@@ -147,6 +148,7 @@ const PLACEHOLDER = /^\s*(?:\?|…|\.{2,3})\s*$/u
 const LEADER = /_{3,}|(?:_ ){3,}_?|[.…]{4,}|(?:\. ){4,}\.?/gu
 
 export type VectorGeometry = PageGeometry & {
+  spans: ExerciseSpan[]
   /** Segments were dropped because the page holds more strokes than a form does. */
   overflow: boolean
 }
@@ -361,6 +363,7 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
 
   // ---- text ---------------------------------------------------------------
   const heights: number[] = []
+  const spans: ExerciseSpan[] = []
   const linear: Matrix = [base[0], base[1], base[2], base[3], 0, 0]
   // Short numbers standing alone: a dot leader that runs into one is a contents list, not a blank to fill in.
   const pageNumbers: Array<[number, number]> = []
@@ -370,8 +373,6 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
   for (const item of input.text) {
     const str = typeof item.str === 'string' ? item.str : ''
     if (!str.trim() || !(item.width > 0)) continue
-    // A lone question mark or ellipsis (a table cell "?") is a placeholder: the place is still blank.
-    if (PLACEHOLDER.test(str)) continue
     const t = item.transform
     const [ox, oy] = applyMatrix(base, Number(t[4]), Number(t[5]))
     const alongLength = Math.hypot(Number(t[0]), Number(t[1])) || 1
@@ -380,6 +381,9 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
     const [ux, uy] = applyMatrix(linear, Number(t[2]) / upLength, Number(t[3]) / upLength)
     const size = item.height > 0 ? item.height : upLength
     const upright = Math.abs(ay) < 0.02 && ax > 0 && uy < 0
+    if (upright && spans.length <= 4000) spans.push({ x: ox, end: ox + item.width, y: oy, size, font: item.fontName, text: str.trim() })
+    // A lone question mark or ellipsis (a table cell "?") is a placeholder: the place is still blank.
+    if (PLACEHOLDER.test(str)) continue
     if (!upright) {
       const corners = [[0, -0.2], [item.width, -0.2], [0, 0.8], [item.width, 0.8]].map(([along, up]) => [ox + ax * along + ux * up * size, oy + ay * along + uy * up * size])
       ink.markText(Math.min(...corners.map((c) => c[0])), Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[1])))
@@ -432,5 +436,5 @@ export const readVectorGeometry = (input: VectorInput): VectorGeometry => {
   heights.sort((left, right) => left - right)
   const textHeight = heights.length ? Math.max(6, Math.min(24, heights[Math.floor(heights.length / 2)])) : 11
 
-  return { width, height, h, v, ink, textHeight, tolerance: 1.6, scanLike, overflow, boxes }
+  return { width, height, h, v, ink, textHeight, tolerance: 1.6, scanLike, overflow, boxes, spans }
 }

@@ -81,6 +81,8 @@ export const usePdfFormFields = (options: {
     function start(cacheKey: string): () => void {
     const listeners = new Map<number, Set<(entry: PdfFormPageEntry) => void>>()
     let backgroundTimer = 0
+    let settleTimer = 0
+    const pending = new Set<number>()
     // The raster job of this PDF leaves the shared paint queue the moment the PDF closes.
     const closing = new AbortController()
     clearPdfFormSession(path)
@@ -123,11 +125,18 @@ export const usePdfFormFields = (options: {
         for (const listener of listeners.get(number) ?? []) listener(entry)
       },
     })
+    const readMounted = () => {
+      for (const number of pending) detector.ensure(number)
+      pending.clear()
+      if (!backgroundTimer) backgroundTimer = window.setTimeout(() => detector.startBackground(optionsRef.current.currentPage()), BACKGROUND_DELAY_MS)
+    }
     const next: PdfFormHost = {
       page: detector.page,
       ensure: (number) => {
-        detector.ensure(number)
-        if (!backgroundTimer) backgroundTimer = window.setTimeout(() => detector.startBackground(optionsRef.current.currentPage()), BACKGROUND_DELAY_MS)
+        // Let the viewer paint first. During fast scrolling, only read pages still mounted at rest.
+        pending.add(number)
+        window.clearTimeout(settleTimer)
+        settleTimer = window.setTimeout(readMounted, 220)
       },
       subscribe: (number, listener) => {
         let set = listeners.get(number)
@@ -135,13 +144,14 @@ export const usePdfFormFields = (options: {
         set.add(listener)
         return () => { set.delete(listener) }
       },
-      release: (number) => detector.release(number),
+      release: (number) => { pending.delete(number); detector.release(number) },
       stats: detector.stats,
     }
     // Read by the UI check (timings of the detection); holds no note content.
     ;(window as DebugWindow).__fanotesPdfForm = { stats: detector.stats, page: detector.page, urgent: detector.urgentPages }
     setHosted({ pdf: openDocument, key: hostKey, host: next })
     return () => {
+      window.clearTimeout(settleTimer)
       if (backgroundTimer) window.clearTimeout(backgroundTimer)
       detector.dispose()
       closing.abort()
@@ -250,11 +260,12 @@ export const PdfFormPageLayer = memo(function PdfFormPageLayer({ number }: { num
     return () => { off(); host.release(number) }
   }, [host, number])
 
+  const hasFields = Boolean(entry?.fields.length)
   const entryRef = useRef(entry)
   entryRef.current = entry
 
   useEffect(() => {
-    if (!host) return undefined
+    if (!host || !hasFields) return undefined
     let frame = 0
     let last: { x: number; y: number } | null = null
     const clear = () => {
@@ -320,7 +331,7 @@ export const PdfFormPageLayer = memo(function PdfFormPageLayer({ number }: { num
       window.removeEventListener('blur', clear)
       setHover(null)
     }
-  }, [host])
+  }, [host, hasFields])
 
   // The text cursor over a field (the field elements cannot show it, they take no pointer).
   const hoverKind = hover !== null && entry ? entry.fields[hover]?.kind : undefined

@@ -40,6 +40,9 @@ fun placedOn(field: NoteTextField, place: BoxPlace, frame: SheetFrame): NoteText
 private const val MIN_WIDTH = 0.12
 private const val MAX_WIDTH = 0.92
 
+/** A box is never narrower or wider than a share of the sheet: this one as the sheet [frame] alone leaves it. */
+private fun BoxPlace.heldBy(frame: SheetFrame) = copy(width = width.coerceIn(MIN_WIDTH * frame.width, MAX_WIDTH * frame.width))
+
 /** The text boxes as they lay on one side of a step. */
 class BoxSide(val frame: SheetFrame, fields: List<NoteTextField>) {
     private val byId = fields.associateBy { it.id }
@@ -63,16 +66,16 @@ class PageStep(var before: BoxSide, var after: BoxSide) {
         fun untouched(field: NoteTextField, frame: SheetFrame): Boolean {
             val now = BoxPlace.of(field, frame)
             return field.text == first.text && field.fontSize == first.fontSize && field.color == first.color && field.bold == first.bold &&
-                now.near(if (field.width == MIN_WIDTH) firstPlace.copy(width = now.width) else firstPlace)
+                now.near(firstPlace.heldBy(frame))
         }
     }
 
     /**
      * [now], the boxes on a page of [from], as they lie on the other side of the step, on a page of [to]. A box both sides know
      * goes where it was there, moved by what the user has moved it since; every other one keeps its place on the paper.
-     * [hidden]: folded away now, so nobody can have moved it.
+     * Also one that is folded away now: it can have been moved while its section was open.
      */
-    fun boxes(now: List<NoteTextField>, back: Boolean, from: SheetFrame, to: SheetFrame, hidden: Set<String>): List<NoteTextField> {
+    fun boxes(now: List<NoteTextField>, back: Boolean, from: SheetFrame, to: SheetFrame): List<NoteTextField> {
         val left = if (back) after else before
         val goal = if (back) before else after
         return now.map { field ->
@@ -81,10 +84,9 @@ class PageStep(var before: BoxSide, var after: BoxSide) {
             val place = BoxPlace.of(field, from)
             if (was == null || there == null) return@map if (from == to) field else placedOn(field, place, to)
             val target = goal.place(field.id)!!
-            val still = field.id in hidden || place.near(was)
+            val still = place.near(was)
             if (still && goal.frame == to) return@map field.copy(x = there.x, y = there.y, width = there.width, aspect = there.aspect)
-            // A box is never narrower than a share of the sheet: on a wider sheet that alone made it wider.
-            val wider = if (field.width == MIN_WIDTH || field.width == MAX_WIDTH) 0.0 else place.width - was.width
+            val wider = place.width - was.heldBy(from).width
             placedOn(field, if (still) target else BoxPlace(target.left + place.left - was.left, target.top + place.top - was.top, target.width + wider), to)
         }
     }

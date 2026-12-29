@@ -232,8 +232,13 @@ fun parseWeightField(raw: String): Double? =
 fun sortSchoolHomework(items: List<SchoolHomework>): List<SchoolHomework> =
     items.sortedWith(compareBy<SchoolHomework> { parseDisplayDate(it.dueDate) == null }.thenBy { parseDisplayDate(it.dueDate) ?: LocalDate.MAX })
 
-/** The id a new event goes to by default: the first calendar, or the built-in personal one when none is left. */
-fun defaultCalendarId(document: CalendarDocument): String = document.calendars.firstOrNull()?.id ?: "personal"
+/**
+ * The id a new event goes to by default, as on the desktop: the calendar used [last] while it is shown, otherwise the
+ * first one shown, otherwise the first one; the built-in personal one when none is left.
+ */
+fun defaultCalendarId(document: CalendarDocument, last: String? = null): String = (
+    document.calendars.firstOrNull { it.visible && it.id == last } ?: document.calendars.firstOrNull { it.visible } ?: document.calendars.firstOrNull()
+    )?.id ?: "personal"
 
 /**
  * One list key per item, made unique: a repeat of a key gets a suffix. A lazy list crashes on a repeated key, and the
