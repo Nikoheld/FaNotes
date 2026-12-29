@@ -2,13 +2,13 @@
 // key for the existing three-way metadata merge. No change to the sync protocol.
 import { useEffect, useMemo, useState } from 'react'
 import type { SyncHostApi, VaultEntry } from '../types'
+import { dropPins, inside, movePins, type DroppedPins } from './folderPinMoves'
 import { sha256Hex } from './sync/crypto'
 import { syncEngine } from './sync/engine'
 
 const file = '.fanotes/tree-pins.json'
 const empty = new Set<string>()
 type Edit = (paths: Set<string>) => void
-const inside = (path: string, root: string) => path === root || path.startsWith(root + '/')
 
 async function read(host: SyncHostApi, id: string) {
   if (host.stat && !await host.stat(file, id)) return null
@@ -26,6 +26,7 @@ export function useFolderPins(vault: string | undefined, toast: (message: string
     let id: string | undefined
     let queue = Promise.resolve()
     let current: ReadonlySet<string> = empty
+    const dropped: DroppedPins = new Map()
     // Always edit the latest snapshot. A concurrent sync or another window can win
     // between read and write. Reapply this one change to the newer version once.
     const update = (edit?: Edit) => {
@@ -67,12 +68,7 @@ export function useFolderPins(vault: string | undefined, toast: (message: string
         else pins.delete(path)
       }
     })
-    const move = (from: string, to: string | null) => update((pins) => {
-      for (const path of [...pins]) if (inside(path, from)) {
-        pins.delete(path)
-        if (to !== null) pins.add(to + path.slice(from.length))
-      }
-    })
+    const move = (from: string, to: string | null) => update((pins) => movePins(pins, dropped, from, to, Date.now()))
     const retarget = (names: Map<string, string>) => {
       if (!names.size) return
       update((pins) => {
@@ -83,6 +79,7 @@ export function useFolderPins(vault: string | undefined, toast: (message: string
       start() {
         active = Boolean(vault && host)
         current = empty
+        dropped.clear()
         setPaths(empty)
         const reload = () => update()
         reload()
@@ -111,9 +108,7 @@ export function useFolderPins(vault: string | undefined, toast: (message: string
         for (const root of candidates) {
           if (!active) return
           if (!await window.fanotes.entryMissing(root).catch(() => false)) continue
-          update((pins) => {
-            for (const path of pins) if (inside(path, root) && !present.has(path) && !open.has(path)) pins.delete(path)
-          })
+          update((pins) => dropPins(pins, dropped, root, (path) => present.has(path) || open.has(path), Date.now()))
         }
       },
       renamed(renames: ReadonlyMap<string, string>) {
