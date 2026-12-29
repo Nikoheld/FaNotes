@@ -316,6 +316,83 @@ export const chosenShareSource = async (path: string, archive: string | undefine
 }
 
 /**
+ * The note or folder a share dialog was opened for. It can stay open while the note is converted, renamed or moved, and another one can
+ * get its name: so it keeps which note it is, not only where it was. `chosen` is undefined where notes are not looked up (the web app).
+ * `seen`: which file a loose note is, `content`: what was in the archive (share-source.cjs).
+ */
+export type SharePick = { path: string; archive?: string; chosen?: ChosenShareSource; seen?: string; content?: string }
+
+const pickOf = (path: string, archive: string | undefined, answer: ShareSourceAnswer): SharePick | null => {
+  if (archive ? answer.source !== 'archive' : answer.source !== 'file' && answer.source !== 'folder') return null
+  return {
+    path, ...(archive ? { archive } : {}), ...(answer.seen ? { seen: answer.seen } : {}), ...(answer.content ? { content: answer.content } : {}),
+    chosen: { vaultId: answer.vaultId, source: archive ? { archive, created: answer.created ?? '' } : looseSource(answer) },
+  }
+}
+
+/** Which note lies at `path` now. `archive`: from the tree the person looks at; `tree`: read again when that is not true any more. Null: neither. */
+export const pickShare = async (path: string, archive: string | undefined, tree: () => Promise<readonly TreeEntry[]>): Promise<SharePick | null> => {
+  const lookUp = shareSourceLookup()
+  if (!lookUp) return { path, ...(archive ? { archive } : {}) }
+  const pickAt = async (file: string | undefined) => {
+    const answer = await lookUp(path, file).catch(() => null)
+    return answer ? pickOf(path, file, answer) : null
+  }
+  const picked = await pickAt(archive)
+  if (picked) return picked
+  const now = await tree().catch(() => null)
+  return now ? pickAt(pickedShareSource(now, path).archive) : null
+}
+
+const allFiles = (tree: readonly TreeEntry[]): TreeEntry[] => tree.flatMap((entry) => (entry.kind === 'folder' ? allFiles(entry.children ?? []) : [entry]))
+/** So many files are asked for at a time when the note is not at its place. */
+const SEARCH_AT_ONCE = 8
+
+/**
+ * Where the picked note is now, looked up with every click. Never another note: null when it is not certain. A loose note is known by its
+ * file, also when this device made an archive of it since; an archive by its identity where it was, and anywhere else only with the same
+ * content as well, because notes copied in one go can have the same `created`. A folder by its notes, at its place.
+ */
+export const findPickedShare = async (pick: SharePick, tree: () => Promise<readonly TreeEntry[]>): Promise<SharePick | null> => {
+  const lookUp = shareSourceLookup()
+  const { chosen } = pick
+  if (!lookUp || !chosen) return lookUp ? null : pick
+  const { archive, created, held } = chosen.source
+  const answer = await lookUp(pick.path, archive, held).catch(() => null)
+  if (!answer || answer.vaultId !== chosen.vaultId) return null
+  if (held !== undefined) {
+    const verdict = answer.source === 'folder' ? judgeShareSource(chosen.source, answer) : null
+    return verdict?.go === 'send' || verdict?.go === 'wait' ? { ...pick, chosen: { ...chosen, source: verdict.source } } : null
+  }
+  /** The picked note, when the answer about `path` is certainly about it. */
+  const same = (path: string, at: ShareSourceAnswer): SharePick | null => {
+    if (at.vaultId !== chosen.vaultId) return null
+    if (archive) return at.source === 'archive' && at.archive && created && at.created === created && (at.archive === archive || Boolean(pick.content && at.content === pick.content)) ? pickOf(path, at.archive, at) : null
+    if (!pick.seen || at.seen !== pick.seen) return null
+    return at.source === 'archive' ? pickOf(at.readPath ?? path, at.archive, at) : pickOf(path, undefined, at)
+  }
+  const there = same(pick.path, answer)
+  if (there) return there
+  // Not readable now, or its drive is away: that is not "somewhere else".
+  if (answer.source === 'none' && answer.reason === 'unreadable') return null
+  const files = allFiles(await tree().catch(() => [])).filter((file) => !archive || file.archivePath)
+  const found = new Map<string, SharePick>()
+  let next = 0
+  await Promise.all(Array.from({ length: SEARCH_AT_ONCE }, async () => {
+    while (next < files.length) {
+      const file = files[next++]
+      const at = await lookUp(file.relativePath, archive ? file.archivePath : undefined, undefined, undefined, pick.seen).catch(() => null)
+      const hit = at && same(file.relativePath, at)
+      if (hit) found.set(hit.archive ?? hit.path, hit)
+    }
+  }))
+  // Two that say so: nobody knows which one is meant.
+  return found.size === 1 ? [...found.values()][0] : null
+}
+
+export const SHARE_CHANGED_MESSAGE = 'Die Notiz hat sich gerade geändert. Bitte erneut teilen.'
+
+/**
  * The line a share that stands still shows (German; translated through en.json), in the words of the tablet app. `vault`: the
  * share belongs to a vault that is not open, so nothing here can update it.
  */

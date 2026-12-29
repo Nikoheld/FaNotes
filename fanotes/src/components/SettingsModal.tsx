@@ -97,7 +97,6 @@ import { InkPersonalizationCard } from './InkPersonalizationCard'
 import {
   acceptShareRenewal,
   applyShareSources,
-  chooseShareSource,
   createFetchSharePort,
   INCOMPLETE_NOTES_MESSAGE,
   liveShareLoader,
@@ -112,6 +111,7 @@ import {
   type ShareRenewal,
   type ShareSourceChange,
 } from '../lib/sync/share'
+import { findPickedShare, pickShare, pickedShareSource, SHARE_CHANGED_MESSAGE, type SharePick } from '../lib/sync/shareSource'
 import { createFetchProfilePort, resolveProfileOrigin } from '../lib/sync/profile'
 import { keyOf } from '../lib/shortcutGuards'
 import { normalizeBeautifyStrength } from '../lib/inkBeautify'
@@ -604,6 +604,13 @@ export function SettingsModal({
   const [qwenVisionError, setQwenVisionError] = useState<string | null>(null)
   const [shareTargets, setShareTargets] = useState<ShareTarget[]>([])
   const [sharePath, setSharePath] = useState('')
+  /** Which note was chosen: it can be converted, renamed or moved while this page is open, and another one can get its name. */
+  const sharePickRef = useRef<Promise<SharePick | null> | null>(null)
+  const selectSharePath = (path: string) => {
+    const tree = async () => window.fanotes.getTree()
+    sharePickRef.current = path ? tree().then((entries) => pickShare(path, pickedShareSource(entries, path).archive, tree)).catch(() => null) : null
+    setSharePath(path)
+  }
   const [sharePublishing, setSharePublishing] = useState(false)
   const [shareLink, setShareLink] = useState<string | null>(null)
   const [shareNotice, setShareNotice] = useState<string | null>(null)
@@ -821,9 +828,16 @@ export function SettingsModal({
     setShareNotice(null)
     const shareBase = parseShareDirectory(settings.shareRecent)
     try {
+      const chosen = sharePickRef.current
+      const picked = await chosen
+      const note = picked && await findPickedShare(picked, () => window.fanotes.getTree())
+      if (!note) {
+        // Only the person can say which one is meant: it is chosen again.
+        if (sharePickRef.current === chosen) selectSharePath('')
+        throw new Error(SHARE_CHANGED_MESSAGE)
+      }
       const shareTree = await window.fanotes.getTree()
-      const source = await chooseShareSource(sharePath, shareTree)
-      const { entries, gone, incomplete } = await loadNewShare(shareTree, sharePath, {
+      const { entries, gone, incomplete } = await loadNewShare(shareTree, note.path, {
         fontSize: settings.editorFontSize,
         lineHeight: settings.lineHeight,
         contentWidth: settings.contentWidth,
@@ -833,13 +847,17 @@ export function SettingsModal({
       if (gone.length) throw new Error('Die Notiz wurde verschoben oder gelöscht und lässt sich nicht teilen.')
       const published = await publishShare({
         entries,
-        rootPath: sharePath,
+        rootPath: note.path,
         mode: settings.shareMode === 'live' ? 'live' : settings.shareMode === 'edit' ? 'edit' : 'copy',
         port: sharePort,
         origin: shareOrigin,
         directory: shareBase,
-        source,
+        source: note.chosen,
       })
+      if (note.path !== picked.path && sharePickRef.current === chosen) {
+        sharePickRef.current = Promise.resolve(note)
+        setSharePath(note.path)
+      }
       onChange({ ...settingsRef.current, shareRecent: serializeShareDirectory(rebaseShareDirectory(parseShareDirectory(settingsRef.current.shareRecent), shareBase, published.directory)) })
       setShareLink(published.record.link)
       setShareNotice(incomplete.length ? INCOMPLETE_NOTES_MESSAGE : 'Die Freigabe wurde erstellt.')
@@ -1678,7 +1696,7 @@ export function SettingsModal({
                 directory={parseShareDirectory(settings.shareRecent)}
                 targets={shareTargets}
                 selectedPath={sharePath}
-                onSelectPath={setSharePath}
+                onSelectPath={selectSharePath}
                 publishing={sharePublishing}
                 lastLink={shareLink}
                 notice={shareNotice}
