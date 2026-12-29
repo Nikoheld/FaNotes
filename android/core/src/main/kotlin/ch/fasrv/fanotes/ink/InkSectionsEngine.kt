@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.ink
 
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.deepCopy
+import ch.fasrv.fanotes.json.jsonNumber
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -172,7 +173,6 @@ internal class SectionWork(
     private val standIns: MutableList<WStroke>
     /** Desktop `sectionsRef`, in its order (sorted by top at the start of every operation). */
     private val sections: MutableList<WSection> = sectionsOf(document).mapTo(ArrayList()) { WSection.of(it) }
-    private val addedOpaque = ArrayList<JsonValue>()
     private val addedRawSections = ArrayList<JsonValue>()
     private var createdId: String? = null
 
@@ -208,6 +208,21 @@ internal class SectionWork(
 
     private fun growSheetBy(px: Double) {
         if (px > 0) setPageExtent(height + px)
+    }
+
+    /**
+     * The page never ends above the head of a section on it (its `bodyTop`). A fold takes the body off the page, and the
+     * body of the last section reaches past the end where the lowest ink is closer to the end than the write margin: the
+     * head was then left below the end, and past one and a half pages no client reads the section. Only the height grows,
+     * no point moves on the paper. A PDF sheet is its pages and does not grow for it. At the maximum height the page
+     * cannot grow either, and the head stays below the end.
+     */
+    private fun keepHeadsOnPage() {
+        if (PDF_INK_LAYOUT_KEY in document.extras.fields) return
+        val lowest = sections.maxOfOrNull { it.bodyTop } ?: return
+        val px = lowest * height
+        // A head at the very end of the page is on it, also on a page whose height is no whole number.
+        if (px > height + 1e-3) setPageExtent(ceil(px - 1e-6))
     }
 
     /**
@@ -374,7 +389,7 @@ internal class SectionWork(
     private fun collapse(section: WSection) {
         // A stored `hidden` this client could not use stays: what is left of an earlier fold (unknown fields and
         // picture entries no client reads) goes into the new box; anything holding ink or a box is kept whole as an
-        // opaque entry of the stroke list, like unreadable hidden ink on an expand.
+        // entry of its own ([keepApart]).
         val previous = section.rawHidden
         section.rawHidden = null
         var keptExtra: JsonValue.Obj? = null
@@ -389,7 +404,7 @@ internal class SectionWork(
             keptPictures = (previous["pictures"] as? JsonValue.Arr)?.items?.toList().orEmpty()
             keptTextBoxes = (previous["textFields"] as? JsonValue.Arr)?.items?.toList().orEmpty()
         } else if (previous != null) {
-            addedOpaque += previous
+            keepApart(previous)
         }
         val content = tracked()
         val bodyEnd = collapsibleBodyEnd(content, section)
@@ -463,11 +478,17 @@ internal class SectionWork(
         growSheetBy(hidden?.heightPx ?: 0.0)
         section.collapsed = false
         section.hidden = null
-        // Hidden ink we could not read has no place on the page, but it stays in the file as an opaque stroke.
-        section.rawHidden?.let { addedOpaque += it }
+        // A box we could not use has no place on the page, but it stays in the file.
+        section.rawHidden?.let(::keepApart)
         section.rawHidden = residual
         if (hidden == null) return
-        addedOpaque += hidden.rawStrokes
+        if (hidden.rawStrokes.isNotEmpty()) {
+            keepApart(JsonValue.Obj().also { box ->
+                box.put("widthPx", jsonNumber(hidden.widthPx))
+                box.put("heightPx", jsonNumber(hidden.heightPx))
+                box.put("strokes", JsonValue.Arr(hidden.rawStrokes.map { it.deepCopy() }.toMutableList()))
+            })
+        }
         // Parked entries that could not be read go back to the section list as they are (kept, not shown).
         addedRawSections += hidden.rawSections
         shiftFrom(section.bodyTop, hidden.heightPx / height, skipBodyOf = section)
@@ -486,9 +507,18 @@ internal class SectionWork(
         }
     }
 
-    /** Takes bands out; a stored `hidden` no client used stays in the file as an opaque stroke entry. */
+    /**
+     * What a band held and no client can read gets an entry of the section list without edges, `{"hidden": …}`, which
+     * every reader writes back as it is (desktop `serializeSections`). Not the stroke list: the desktop drops what it
+     * cannot read there.
+     */
+    private fun keepApart(hidden: JsonValue) {
+        addedRawSections += JsonValue.Obj().also { it.put("hidden", hidden.deepCopy()) }
+    }
+
+    /** Takes bands out; a stored `hidden` no client used stays in the file ([keepApart]). */
     private fun dropSections(ids: Set<String>) {
-        for (section in sections) if (section.id in ids) section.rawHidden?.let { addedOpaque += it }
+        for (section in sections) if (section.id in ids) section.rawHidden?.let(::keepApart)
         sections.removeAll { it.id in ids }
     }
 
@@ -590,7 +620,10 @@ internal class SectionWork(
 
     private fun planSectionRaise(strokes: List<WStroke>, section: WSection, topY: Double, knownLimit: Double? = null): ResizePlan? {
         val limit = knownLimit ?: sectionRaiseLimit(strokes, section)
-        val deltaPx = jsRound((max(limit, topY) - section.top) * height)
+        val targetY = max(limit, topY)
+        val topPx = section.top * height
+        // Whole px, but the last step ends exactly at the top of the page and never above it.
+        val deltaPx = if (targetY <= 0) -topPx else max(-topPx, jsRound(targetY * height - topPx))
         return if (deltaPx < 0) ResizePlan(deltaPx, section) else null
     }
 
@@ -613,6 +646,8 @@ internal class SectionWork(
             shiftFrom(plan.next.top, plan.deltaPx / height)
         } else {
             shiftFrom(plan.next.top, plan.deltaPx / height)
+            // A head raised to the top of the page is exactly there, not a rounding away from it.
+            if (header && plan.next.top < 1e-9) plan.next.top = 0.0
             setPageExtent(max(SECTION_SHEET_MIN_HEIGHT, height + plan.deltaPx))
         }
         return plan.deltaPx
@@ -775,7 +810,10 @@ internal class SectionWork(
         if (!changed) {
             return SectionEdit(document, emptyMap(), hiddenSectionPictureIds(document), changed = false, hiddenTextBoxes = hiddenSectionTextBoxIds(document))
         }
-        if (fit) fitPageToInk()
+        if (fit) {
+            keepHeadsOnPage()
+            fitPageToInk()
+        }
         fun settle(list: List<WSection>) {
             for (section in list) {
                 val hidden = section.hidden ?: continue
@@ -800,11 +838,8 @@ internal class SectionWork(
         }
         settle(sections)
         val kept = ink.filter { !it.placed }.map { it.result() }
-        val opaque = document.opaqueStrokes + addedOpaque.mapIndexed { offset, raw ->
-            OpaqueStroke(kept.size + document.opaqueStrokes.size + offset, raw)
-        }
         val next = withSections(
-            document.copy(sourceHeight = height, strokes = kept, opaqueStrokes = opaque),
+            document.copy(sourceHeight = height, strokes = kept),
             sections.map { it.toSection() },
             addedRawSections,
         )

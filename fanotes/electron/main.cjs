@@ -174,7 +174,7 @@ const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFil
 const { noteTextFingerprint } = require('./noteTextMark.mjs')
 const { composeInkSave } = require('./ink-arrival.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
-const { composeSidePages } = require('./side-pages-save.cjs')
+const { assertReplaceable, composeSidePages } = require('./side-pages-save.cjs')
 const { companionInkNeedsRecord, isUnexplainedEmptyPage, pageOnlyInRecords, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { listLmStudioModels, transformWithLmStudio } = require('./lm-studio.cjs')
@@ -8009,8 +8009,9 @@ function registerIpcHandlers() {
       const target = side.target
       return queueFileWrite(target, async () => {
         let text = source
-        if (known === null || typeof known === 'string') {
-          const existing = await readRegularFileNoFollow(target, MAX_FAMD_BYTES).then((bytes) => bytes.toString('utf8'), (error) => { if (error?.code === 'ENOENT') return null; throw error })
+        const existing = await readRegularFileNoFollow(target, MAX_FAMD_BYTES).then((bytes) => bytes.toString('utf8'), (error) => { if (error?.code === 'ENOENT') return null; throw error })
+        if (known !== null && typeof known !== 'string') assertReplaceable(existing)
+        else {
           const next = composeSidePages({ existing, source, known })
           text = next.text
           if (Buffer.byteLength(text, 'utf8') > MAX_FAMD_BYTES) throw new Error('Die leeren PDF-Seiten sind ungültig oder zu groß.')
