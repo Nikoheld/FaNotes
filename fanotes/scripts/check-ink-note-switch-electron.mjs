@@ -1,6 +1,7 @@
 // Writing on while a note switch is under way loses no stroke and puts none into the wrong note (audit section 10, "Strokes
 // missing right after a note switch"). The note that leaves stays on the screen while the next one is read.
-//   1. strokes one after the other from the click on: every one is in one of the two files afterwards, none twice
+//   1. strokes one after the other from the click on: every one is in one of the two files afterwards, none twice. At most one a
+//      round waits for the note that was still on the screen (it is said), and is there as soon as that is opened again
 //   2. the pen is on the sheet when the switch would happen: the stroke is whole
 //   3. a stroke that takes longer than any wait of the app (12 s): the note changes only after it, and it is whole
 //   4. the way back, where the picture of the note is shown before its board: a stroke made on that picture is that note's
@@ -98,15 +99,26 @@ try {
   /** `arrived`: what must be on disk. An autosave waits for a pause and then for an idle moment (up to 2.5 s), so a busy machine gets more time. */
   const settle = async (arrived = () => true) => { await throttle(1); await sleep(3500); for (let n = 0; n < 40 && !arrived(); n += 1) await sleep(250) }
 
+  await page.evaluate(() => {
+    window.__told = new Set()
+    new MutationObserver(() => { for (const node of document.querySelectorAll('.toast')) window.__told.add(node.textContent) }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  const waitsFor = (note) => page.evaluate((left) => [...window.__told].some((text) => text.includes('noch nicht gespeichert') && text.includes(`„${left}“`)), note)
   // ---- 1. writing on through the switch, there and back ------------------------------------------------------
   for (const [round, target] of ['Links', 'Rechts', 'Links', 'Rechts'].entries()) {
     await throttle(round < 2 ? 1 : 4)
     await go(target)
     for (let n = 0; n < 6; n += 1) { await stroke(); await sleep(25) }
+    const waits = () => waitsFor(NOTES.find((name) => name !== target))
+    // Written after the note that leaves had given up its board, while it was still on the screen: that one waits for its note, and it is said.
     await settle(() => sum(counts()) >= made)
-    ok(`round ${round + 1}: every stroke written during the switch is saved once`, sum(counts()) === made, `${counts()} of ${made}`)
-    made = sum(counts())
+    const [saved, told] = [sum(counts()), await waits()]
+    ok(`round ${round + 1}: every stroke written during the switch is saved once, or it is said that it waits for its note`, saved === made || (saved === made - 1 && told), `${counts()} of ${made}${told ? ', one waits' : ''}`)
+    await page.evaluate(() => window.__told.clear())
   }
+  for (const target of ['Links', 'Rechts']) { await throttle(1); await go(target); await settle() }
+  await settle(() => sum(counts()) >= made)
+  ok('both notes opened again: every stroke is saved, each once', sum(counts()) === made, `${counts()} of ${made}`)
 
   // ---- 2. the pen is down when the switch would happen ---------------------------------------------------------
   {
@@ -195,8 +207,13 @@ try {
       let count = 0
       for (let late = 0; late < 4 && count < 30; count += 1) { await stroke(6, 4); await sleep(pause); if (await openNow() === 'Blatt') late += 1 }
       await settle(() => sum(counts()) + onPdf() >= before + count)
+      const shown = await openNow()
+      // At most one was made on the note that was still on the screen: it is said that it waits, and it comes with that note.
+      const missing = before + count - sum(counts()) - onPdf()
+      if (missing === 1 && await waitsFor('Links')) { await go('Links'); await settle(() => sum(counts()) + onPdf() >= before + count) }
+      await page.evaluate(() => window.__told.clear())
       const after = sum(counts()) + onPdf()
-      ok(`PDF, round ${round}: every stroke made while it opens is saved once`, after === before + count && onPdf() > 0 && await openNow() === 'Blatt', `${after - before} of ${count}, ${onPdf()} on the PDF, open: ${await openNow()}`)
+      ok(`PDF, round ${round}: every stroke made while it opens is saved once`, after === before + count && onPdf() > 0 && shown === 'Blatt', `${after - before} of ${count}${missing ? `, ${missing} waited` : ''}, ${onPdf()} on the PDF, open: ${shown}`)
     }
     // One stroke at a time, right after the click: the first frames of a PDF have pages but no board yet, and nothing took the pen.
     await throttle(1)
@@ -206,6 +223,8 @@ try {
       const before = sum(counts()) + onPdf()
       await go('Blatt'); await sleep(delay); await stroke(6, 4)
       await settle(() => sum(counts()) + onPdf() > before)
+      if (sum(counts()) + onPdf() === before && await waitsFor('Links')) { await go('Links'); await settle(() => sum(counts()) + onPdf() > before) }
+      await page.evaluate(() => window.__told.clear())
       if (sum(counts()) + onPdf() !== before + 1) lost.push(delay)
     }
     ok('PDF: a stroke in its first moments is saved', lost.length === 0, `lost after ${lost.join(', ') || '-'} ms`)
@@ -232,13 +251,18 @@ try {
         const observer = window.__pictureObserver = new MutationObserver(() => {
           if (!document.querySelector('.tab-snapshot')) return
           observer.disconnect()
-          const sheet = document.elementFromPoint(x, y)
-          const send = (type, step) => sheet.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 77, pointerType: 'pen', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.4, clientX: x + step * 15, clientY: y + (step % 2 ? 9 : 0) }))
-          send('pointerdown', 0)
-          for (let step = 1; step <= 6; step += 1) send('pointermove', step)
-          send('pointerup', 6)
-          ;[...document.querySelectorAll('.file-tree__name')].find((node) => node.textContent === title).click()
-          window.__onPicture = true
+          // Before its first frame nobody sees it: until then the pen is still on the note that leaves.
+          const painted = new MessageChannel()
+          painted.port1.onmessage = () => {
+            const sheet = document.elementFromPoint(x, y)
+            const send = (type, step) => sheet.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 77, pointerType: 'pen', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.4, clientX: x + step * 15, clientY: y + (step % 2 ? 9 : 0) }))
+            send('pointerdown', 0)
+            for (let step = 1; step <= 6; step += 1) send('pointermove', step)
+            send('pointerup', 6)
+            ;[...document.querySelectorAll('.file-tree__name')].find((node) => node.textContent === title).click()
+            window.__onPicture = true
+          }
+          requestAnimationFrame(() => painted.port2.postMessage(0))
         })
         observer.observe(document.body, { subtree: true, childList: true })
       }, [from, ...spot()])

@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFileTab, quit, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFileTab, quit, root, sleep, still, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 import { convertFixtureVault, readNoteBytes } from './lib/fanote-fixture.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -35,7 +35,8 @@ process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.j
 process.env.FANOTES_TEST_INK_WRITES = '1'
 
 const AT = '2026-12-01T08:00:00.000Z'
-const HOLD_MS = 600
+/** The window is held until the press has reached it, at most so long. */
+const HOLD_MS = 8000
 const DIALOG = '.dialog-frame:has(#fanotes-unsaved-title), [aria-labelledby="fanotes-unsaved-title"]'
 const RECOVERY = '.dialog-frame:has(#fanotes-unsaved-recovery-title), [aria-labelledby="fanotes-unsaved-recovery-title"]'
 const BOARD = '.lw-drawing-board.is-input-active .lw-canvas-surface'
@@ -82,7 +83,7 @@ const run = async (label, body, { archive = false } = {}) => {
         arm.picture = Boolean(document.querySelector('.tab-snapshot'))
         arm.from = performance.now()
         window.__heldNow()
-        while (performance.now() < arm.from + HOLD);
+        while (performance.now() < arm.from + HOLD && !navigator.scheduling.isInputPending());
         arm.until = performance.now()
       }
       const sink = []
@@ -104,7 +105,7 @@ const run = async (label, body, { archive = false } = {}) => {
   const ready = async (area = '.paper-view') => {
     await page.locator(`${area} ${BOARD}`).first().waitFor()
     await until(() => page.evaluate(() => !document.querySelector('[data-ink-restoring], [data-camera-restoring], .tab-snapshot')), 'the page is ready', 15_000, 40)
-    await sleep(500)
+    await still(async () => JSON.stringify(await page.locator(`${area} .unified-paper`).first().boundingBox()), 500, 10_000)
   }
   const pen = (type, { x, y }) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
   /** The zoom of the second pane is another one than that of the first: these are px of the sheet itself. */
@@ -251,7 +252,7 @@ await run('picture', async (at) => {
       if (!nodes[0]?.classList?.contains('tab-snapshot') || !window.__press) return
       delete document.body.append
       window.__press.from = performance.now(); window.__heldNow()
-      while (performance.now() < window.__press.from + HOLD);
+      while (performance.now() < window.__press.from + HOLD && !navigator.scheduling.isInputPending());
       window.__press.until = performance.now()
     }
   }, HOLD_MS)

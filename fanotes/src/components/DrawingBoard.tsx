@@ -2115,7 +2115,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onUnsavedInkRef.current = onUnsavedInk
   /** Drawn after the 10 s fallback, the note's page still not read: unsaved ink that cannot be written yet. */
   const drawnBeforePage = useCallback(() => inkPendingRef.current && strokesRef.current.length > 0, [])
-  const drawingPayloadRef = useRef<(includeImage?: boolean, blank?: boolean) => DrawingSavePayload>(null as unknown as () => DrawingSavePayload)
+  const drawingPayloadRef = useRef<() => DrawingSavePayload>(null as unknown as () => DrawingSavePayload)
   const inkOpenTokenRef = useRef(0)
   /**
    * A pen or mouse stroke that began while a packed page was still restoring. Its samples are kept and replayed
@@ -8376,7 +8376,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (points.length > 1 && gesture.events.at(-1)?.event.type === 'pointerup') points[points.length - 1].pressure = points[points.length - 2].pressure
         return points.length ? { stroke: { ...newStrokeRef.current(gesture.pointerId), points }, frame, ...(stored ? { stored } : {}) } : null
       },
-      page: () => drawingPayloadRef.current(false, true),
+      page: () => {
+        const refs = [strokesRef, undoRef, redoRef] as const
+        const [strokes, undo, redo] = refs.map((ref) => ref.current)
+        for (const ref of refs) ref.current = []
+        try { return drawingPayloadRef.current() } finally { strokesRef.current = strokes as InkStroke[]; undoRef.current = undo as InkStroke[][]; redoRef.current = redo as InkStroke[][] }
+      },
     }
   }
 
@@ -10576,8 +10581,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     fitPageToInk()
   }
 
-  /** `blank`: the page without its strokes. */
-  const drawingPayload = useCallback((includeImage = false, blank = false): DrawingSavePayload => {
+  const drawingPayload = useCallback((includeImage = false): DrawingSavePayload => {
     // Refs, not state: a grow in an effect and a save in the same commit (the
     // unmount save of a closing board) must see the box the strokes were just
     // remapped to. The sheet box, not the page: the page follows the sheet one
@@ -10613,7 +10617,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     const now = new Date().toISOString()
-    const strokes = blank ? [] : strokesRef.current
     // Section moves and resizes are replayed from an in-memory step that a reopened note does not have: keep
     // only the history after the newest one, so Ctrl+Z never spends a step that moves nothing.
     // An emptied page always stores a step, or Main takes it for a page that never loaded and keeps the old file.
@@ -10622,7 +10625,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const changesInk = (entry: InkStroke[]) => conversionStepsRef.current.get(entry)?.cleared !== false && !resizeStepsRef.current.get(entry)?.bands
     // Redone in a reopened note, a conversion would take the ink away without bringing its text: it and what came after it are not stored.
     const redoable = redoRef.current.slice(redoRef.current.reduce((from, entry, index) => (conversionStepsRef.current.get(entry)?.cleared ? index + 1 : from), 0))
-    const inkHistory = blank ? undefined : encodePersistedInkHistory(strokesRef.current, undoRef.current.filter(changesInk), redoable.filter(changesInk), (entry) => resizeStepsRef.current.has(entry))
+    const inkHistory = encodePersistedInkHistory(strokesRef.current, undoRef.current.filter(changesInk), redoable.filter(changesInk), (entry) => resizeStepsRef.current.has(entry))
     // PDF notes: the page column the ink is placed against. Pages not measured since the load: the ink is still
     // where the loaded page had it, so is its layout.
     const pdfSaved = pdfSavedInkRef.current
@@ -10641,7 +10644,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       overlayQualityZoom: INK_MAX_VIEW_QUALITY_ZOOM,
       createdAt: createdAtRef.current,
       updatedAt: now,
-      strokes,
+      strokes: strokesRef.current,
       searchTranscript: searchTranscriptRef.current,
       transcriptMode: 'text-and-math',
       transcriptUpdatedAt: transcriptUpdatedAtRef.current ?? undefined,
@@ -10652,7 +10655,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       sections: sectionsRef.current.length || sectionLeftoversRef.current ? serializeSections(sectionsRef.current, sectionLeftoversRef.current) : undefined,
       ...(inkHistory ? { inkHistory } : {}),
       ...(pdfLayout ? { pdfLayout } : {}),
-      ...constructionLayerFields(layersRef.current, activeLayerRef.current, strokes),
+      ...constructionLayerFields(layersRef.current, activeLayerRef.current, strokesRef.current),
     }
     return {
       id: drawingIdRef.current,
@@ -10660,7 +10663,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       imageData,
       drawingJson: drawingDocumentJson(withInkHistoryMark(drawing, savedStrokeMark)),
       ...(inkVersionRef.current === undefined ? {} : { inkBase: inkVersionRef.current }),
-      inkSummary: summarizeInkStrokes(strokes, page.width, page.height),
+      inkSummary: summarizeInkStrokes(strokesRef.current, page.width, page.height),
       ...(boardKey === undefined ? {} : { boardKey }),
       ...boardNote,
     }

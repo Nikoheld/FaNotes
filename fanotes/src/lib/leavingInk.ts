@@ -18,6 +18,8 @@ export type LeavingSheet<Item, Page> = {
 export type Leaving = {
   /** The old note was on the screen when this press was made, and the press is on it. */
   owns: (event: PointerEvent) => boolean
+  /** One of these strokes is under the pen. */
+  penDown: () => boolean
   /** Nothing can come for the old note any more. */
   over: () => boolean
   /** The new note is in the document: its next frame is the first one that shows it. */
@@ -72,6 +74,7 @@ export const watchLeavingSheet = <Item, Page>({ sheet, area, onStroke, onRefused
   }
   return {
     owns,
+    penDown: () => open.size > 0,
     over: () => over && !open.size,
     changed: () => {
       if (changed) return

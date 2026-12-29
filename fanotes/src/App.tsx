@@ -3361,10 +3361,12 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** The note could not be left with everything on it saved. Without this a click on another note seemed to do nothing. */
   const sayNoteStays = useCallback(() => toast('Die Notiz bleibt offen: Ihre Handschrift ist noch nicht fertig gespeichert.', 'error'), [toast])
+  /** On the open note, behind the picture of the next one that was not painted yet: its board is still there and gets the stroke at once. */
+  const leavingPenDown = useCallback(() => leavingRef.current.some(({ path, watch }) => path === activePathRef.current && watch.penDown()), [])
   /** Waits for the end of the stroke under the pen, however long it is. False: `wanted` ended, or the pen never lifted (said to the user). */
   const penUp = useCallback(async (wanted: () => boolean) => {
     const until = performance.now() + LEAVING_PEN_LIMIT_MS
-    while (switchWaitsForInk() && drawingBoardRef.current?.penDown()) {
+    while (switchWaitsForInk() && (drawingBoardRef.current?.penDown() || leavingPenDown())) {
       if (!wanted()) return false
       if (performance.now() > until) {
         sayNoteStays()
@@ -3373,7 +3375,7 @@ export default function App({ startupBootstrap }: AppProps) {
       await new Promise((resolve) => { window.setTimeout(resolve, 40) })
     }
     return wanted()
-  }, [sayNoteStays])
+  }, [leavingPenDown, sayNoteStays])
   /**
    * The note that leaves stays on the screen, and its board under the pen, while the next one is read: what was written on it
    * since the save at the start is saved as well. True only when the pen is up and nothing is unsaved; the note may not go
@@ -3385,7 +3387,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!activePathRef.current || activePathRef.current === path) return true
     if (!switchWaitsForInk()) return true
     let stroke = lastPenStroke.at
-    for (let tries = 0; drawingDirtyRef.current || drawingBoardRef.current?.penDown(); tries += 1) {
+    // Only such a stroke of right now: one that has waited for long can be one its board never takes (a damaged page).
+    const waits = () => leavingRef.current.some(({ path: left, watch }) => left === activePathRef.current && !watch.over()) && [...waitingInkRef.current].some((waiting) => waiting.kept.path === activePathRef.current)
+    for (let tries = 0; drawingDirtyRef.current || drawingBoardRef.current?.penDown() || leavingPenDown() || waits(); tries += 1) {
       if (lastPenStroke.at !== stroke) {
         stroke = lastPenStroke.at
         tries = 0
@@ -3399,7 +3403,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!await penUp(wanted) || !await flushLayersNow() || !wanted()) return false
     }
     return true
-  }, [flushLayersNow, penUp, sayNoteStays])
+  }, [flushLayersNow, leavingPenDown, penUp, sayNoteStays])
   /**
    * Pen strokes made when the screen shows the next note already (its picture, or its sheet or PDF pages without a board) go onto that note.
    * `away`: the app closes the note itself and opens it again. Until `deliver` every stroke belongs to it, also over the note
