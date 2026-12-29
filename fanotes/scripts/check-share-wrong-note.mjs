@@ -38,6 +38,7 @@ const require = createRequire(import.meta.url)
 const convert = require('../electron/fanote-convert.cjs')
 const famd = require('../electron/famd.cjs')
 const { createFamdOwners } = require('../electron/famd-owner.cjs')
+const famdIsDamaged = existsSync(path.join(appRoot, 'electron', 'famdDamage.mjs')) ? require('../electron/famdDamage.mjs').famdIsDamaged : null
 const { createImporter } = require('../electron/fanote-import.cjs')
 const layout = require('../electron/fanote-layout.cjs')
 const store = require('../electron/fanote-store.cjs')
@@ -186,7 +187,7 @@ class Vault {
     let source
     try { source = await fsp.readFile(await this.locate(logical.replace(/\.[^.]+$/u, '.famd')), 'utf8') } catch (error) { if (error?.code === 'ENOENT') return null; throw error }
     const loaded = famd.openFamdFile(source)
-    if (whole === true && loaded.damaged) throw new Error('The handwriting of the note is damaged.')
+    if (whole === true && (loaded.damaged || (!loaded.updatedAt && famdIsDamaged?.(source, { parseFamd: famd.parseFamd, companion: !/\.famd$/iu.test(logical) })))) throw new Error('The handwriting of the note is damaged.')
     const ink = loaded.ink ? { id: INK_ID, title: 'Handschrift', updatedAt: T0, drawingJson: JSON.stringify(loaded.ink), ...(loaded.packedInk?.columns ? { packedInk: loaded.packedInk } : {}) } : null
     return { ink, textFields: loaded.textFields ?? [] }
   }
@@ -986,7 +987,7 @@ try {
     const app = new App(vault)
     await vault.create('Bio/X.fanote', SHARED, NATIVE)
     const id = await app.shareLive('Bio/X.md')
-    await vault.put('Bio/X.famd', 'GEHEIM')
+    await vault.put('Bio/X.famd', famd.serializeFamd('GEHEIM', { updatedAt: NATIVE, ink: { schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 1273, strokes: strokesOf(9) } }))
     await vault.edit('Bio/X.md', `${SHARED}Zellwand\n`)
     await app.save()
     if (shareSource) ok('foreign handwriting under the same name: the link waits', app.record(id).paused === 'other' && !(await shown(id)).includes('Zellwand'), app.record(id).paused)
@@ -4131,6 +4132,169 @@ try {
       },
     }
   }
+
+  // What a power cut or a copy that is not done leaves of X.famd, after a good version was shared: nothing of it goes out, the last
+  // whole version stays on the page, in the live session and with the other person, and the share says so.
+  const DAMAGE = {
+    'cut off': (bytes) => bytes.subarray(0, bytes.length - 40),
+    'cut off before the handwriting begins': (bytes) => bytes.subarray(0, Math.max(1, bytes.lastIndexOf('<!-- fanotes-famd:') - 1)),
+    'cut off within its header': (bytes) => bytes.subarray(0, bytes.lastIndexOf('<!-- fanotes-famd:') + 12),
+    'zeros at the end': (bytes) => { const copy = Buffer.from(bytes); copy.fill(0, copy.length - 200); return copy },
+    'zeros from the header on': (bytes) => { const copy = Buffer.from(bytes); copy.fill(0, copy.lastIndexOf('<!-- fanotes-famd:')); return copy },
+    'only zeros': (bytes) => Buffer.alloc(bytes.length),
+    'empty': () => Buffer.alloc(0),
+  }
+  /** A payload of a later version, whole: not damaged. */
+  const newerFamd = (bytes) => Buffer.from(bytes.toString('utf8').replace(/fanotes-famd-v[12]/u, 'fanotes-famd-v3'))
+  const damageCase = async (vault, { file, pdf, marker }) => {
+    const text = `${SHARED}${marker ? MARKER : ''}`
+    if (file === 'X.md') await vault.put('Bio/X.md', text)
+    if (pdf || file === 'X.pdf') await vault.put('Bio/X.pdf', '%PDF-1.4 made up')
+    const ink = { ...(marker ? { id: INK_ID } : {}), schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 1273, strokes: strokesOf(6), createdAt: NATIVE, updatedAt: NATIVE, ...(file === 'X.pdf' ? { pdfLayout: { pages: [] } } : {}) }
+    await vault.put('Bio/X.famd', famd.serializeFamd(file === 'X.md' ? text : '', { updatedAt: NATIVE, ink, ...(file === 'X.pdf' ? { pdfFrame: 2 } : {}) }))
+    const owners = createFamdOwners({
+      namesIn: async (dir) => fsp.readdir(vault.abs(dir)),
+      statOf: async (relative) => fsp.lstat(vault.abs(relative)).then((info) => info, (error) => { if (error.code === 'ENOENT') return null; throw error }),
+      readText: async (relative) => fsp.readFile(vault.abs(relative), 'utf8'),
+      readBytes: async (relative) => fsp.readFile(vault.abs(relative)),
+      archiveText: async () => null,
+      writeNew: async () => { throw new Error('not here') },
+    })
+    window.fanotes.famdOwner = async (relative) => { const asked = await owners.ask(relative); return asked && { outcome: asked.answer.outcome, withFamd: asked.row.share.endsWith('with-famd') } }
+    return { path: `Bio/${file}`, whole: await fsp.readFile(vault.abs('Bio/X.famd')), text }
+  }
+  const DAMAGE_CASES = [{ file: 'X.md', marker: true }, { file: 'X.md', marker: true, pdf: true }, { file: 'X.md' }, { file: 'X.md', pdf: true }, { file: 'X.pdf' }]
+  const damageName = ({ file, pdf, marker }) => `${file}${pdf ? ' beside X.pdf' : ''}${file === 'X.md' && !marker ? ' that does not name its handwriting' : ''}`
+  for (const [to, share_] of Object.entries({
+    link: async (test) => {
+      const vault = new Vault()
+      const app = new App(vault)
+      const made = await damageCase(vault, test)
+      const id = test.file === 'X.pdf' ? '' : await app.shareLive(made.path)
+      // The page of a PDF needs the server's files: here only what is read for it.
+      if (test.file === 'X.pdf') {
+        let held = 0
+        let problem = ''
+        const read = async () => { try { held = JSON.parse((await share.readWholeCompanion(made.path, '')).ink.drawingJson).strokes.length; problem = '' } catch (error) { if (error instanceof TypeError) held = 0; else problem = error.message } }
+        await read()
+        return { ...made, vault, after: read, strokes: async () => held, says: () => problem, end: () => undefined }
+      }
+      return { ...made, vault, after: () => app.save(), strokes: async () => (await inkOf(id)).length, says: () => app.record(id).paused ?? '', end: () => undefined }
+    },
+    // Bound to the link: the app reads its page from the file, with the note closed, and once when a session begins while it is open.
+    'link live': async (test, open = false) => {
+      const vault = new Vault()
+      const link = await editable(vault)
+      const made = await damageCase(vault, test)
+      const id = await link.give(made.path)
+      const doc = () => link.live._noteFor(made.path)?.channel.doc.getMap('strokes').size ?? 0
+      await until(() => doc() === 6)
+      const editor = open ? (await link.live.openLive(made.path, () => made.text)).note : null
+      if (open) ok(`link live, open in an editor, ${damageName(test)}: it is in the session`, Boolean(editor) && link.live.sessions.get(made.path).attached > 0)
+      return { ...made, vault, after: async () => {
+        // Something of the others arrives: the page in the file is read, put together and written.
+        await link.live.syncPage(link.live.sessions.get(made.path)).catch(() => undefined)
+        await link.changed(id, made.path, 'Bio/X.famd')
+        await link.live.syncPage(link.live.sessions.get(made.path)).catch(() => undefined)
+        await link.live.recheck()
+      }, strokes: async () => (link.written.length ? 'written over' : doc()), says: () => link.live.pausedFor(id) ?? '', end: () => { if (editor) link.live.release(editor); return link.quit() } }
+    },
+    person: async (test, live = false) => {
+      const people_ = await pair()
+      const { vault } = people_.anna
+      const made = await damageCase(vault, test)
+      const id = await people_.give(made.path)
+      const root = people_.ben.shares.getState().shares.find((item) => item.id === id).localRoot
+      const notes = live ? [(await people_.anna.shares.openLive(made.path, () => made.text)).note, (await people_.ben.shares.openLive(`${root}/${test.file}`, () => made.text)).note] : []
+      if (live) ok(`person live, ${damageName(test)}: both are in the session`, notes.every(Boolean))
+      const strokes = async () => { try { return famd.openFamdFile(await fsp.readFile(people_.ben.vault.abs(`${root}/X.famd`), 'utf8')).ink?.strokes?.length ?? 0 } catch { return 'damaged' } }
+      return { ...made, vault, after: () => people_.sync(id), strokes, says: () => people_.problem(id), end: async () => { for (const note of notes) await note?.close(); people_.end() } }
+    },
+  })) {
+    for (const live of to === 'link' ? [false] : [false, true]) for (const test of DAMAGE_CASES) {
+      if ((live || to === 'link live') && test.file === 'X.pdf') continue
+      const label = `${to}${!live ? '' : to === 'person' ? ' live' : ', open in an editor'}, ${damageName(test)}`
+      await scene(`damaged handwriting, ${label}`, async () => {
+        const shared = await share_(test, live)
+        try {
+          ok(`${label}: its handwriting is shared`, await shared.strokes() === 6, await shared.strokes())
+          for (const [what, break_] of Object.entries(DAMAGE)) {
+            await fsp.writeFile(shared.vault.abs('Bio/X.famd'), break_(shared.whole))
+            await shared.after()
+            ok(`${label}, ${what}: the last whole version stays`, await shared.strokes() === 6, await shared.strokes())
+            ok(`${label}, ${what}: the share says so`, Boolean(shared.says()), shared.says())
+            await fsp.writeFile(shared.vault.abs('Bio/X.famd'), shared.whole)
+            await shared.after()
+            ok(`${label}, ${what}, whole again: it goes on`, await shared.strokes() === 6 && !shared.says(), `${await shared.strokes()} ${shared.says()}`)
+          }
+        } finally { await shared.end(); delete window.fanotes.famdOwner }
+      })
+    }
+  }
+
+  // Handwriting the user took away is not damaged: an emptied page, a page emptied down to an empty file of the app, no file any more.
+  await scene('damaged handwriting, erased by the user', async () => {
+    const emptied = (made) => famd.serializeFamd(made.text, { updatedAt: NATIVE, ink: { schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 1273, strokes: [], createdAt: NATIVE, updatedAt: NATIVE } })
+    const ways = {
+      'every stroke erased': (vault, made) => vault.put('Bio/X.famd', emptied(made), 3),
+      'no handwriting in the file': (vault, made) => vault.put('Bio/X.famd', famd.serializeFamd(made.text, famd.emptyFamdPayload(NATIVE)), 3),
+      'the file is gone': (vault) => fsp.rm(vault.abs('Bio/X.famd')),
+    }
+    for (const pdf of [false, true]) for (const [what, erase] of Object.entries(ways)) {
+      const label = `${what}${pdf ? ', beside X.pdf' : ''}`
+      const vault = new Vault()
+      const app = new App(vault)
+      const made = await damageCase(vault, { file: 'X.md', pdf })
+      const id = await app.shareLive(made.path)
+      const before = (await inkOf(id)).length
+      await erase(vault, made)
+      await app.save()
+      ok(`link, ${label}: the page has none any more`, before === 6 && !(await inkOf(id)).length && !app.record(id).paused, `${(await inkOf(id)).length} ${app.record(id).paused}`)
+      const people_ = await pair()
+      const theirs = people_.anna.vault
+      const mine = await damageCase(theirs, { file: 'X.md', marker: true, pdf })
+      const shareId = await people_.give(mine.path)
+      const root = people_.ben.shares.getState().shares.find((item) => item.id === shareId).localRoot
+      const has = async () => fsp.readFile(people_.ben.vault.abs(`${root}/X.famd`), 'utf8').then((text) => famd.openFamdFile(text).ink?.strokes?.length ?? 0, () => 'no file')
+      const first = await has()
+      await erase(theirs, mine)
+      await people_.sync(shareId)
+      ok(`person, ${label}: the other person has none any more`, first === 6 && await has() === (what === 'the file is gone' ? 'no file' : 0) && !people_.problem(shareId), `${await has()} ${people_.problem(shareId)}`)
+      people_.end()
+    }
+    delete window.fanotes.famdOwner
+  })
+
+  await scene('damaged handwriting, what is not damaged', async () => {
+    const people_ = await pair()
+    const { vault } = people_.anna
+    const made = await damageCase(vault, { file: 'X.md', marker: true })
+    const id = await people_.give('Bio')
+    const root = people_.ben.shares.getState().shares.find((item) => item.id === id).localRoot
+    const has = async (name) => fsp.readFile(people_.ben.vault.abs(`${root}/${name}`)).catch(() => Buffer.alloc(0))
+    const newer = newerFamd(made.whole)
+    await vault.put('Bio/X.famd', newer, 4.5)
+    await people_.sync(id)
+    ok('person, handwriting of a later app version: it is not damaged and goes along as it is', newer.equals(await has('X.famd')) && !people_.problem(id), people_.problem(id))
+    await vault.put('Bio/X.famd', made.whole, 4)
+    await vault.put('Bio/Seite.famd', '# Von Hand getippt\n', 3)
+    await people_.sync(id)
+    ok('person, a page of its own that is only text: it goes along', (await has('Seite.famd')).includes('getippt') && !people_.problem(id), people_.problem(id))
+    await vault.put('Bio/Seite.famd', Buffer.alloc(19), 2)
+    await vault.put('Bio/X.md', `${made.text}Ribosom\n`, 2)
+    await people_.sync(id)
+    ok('person, the same full of zeros: the last whole version stays, the rest goes on', (await has('Seite.famd')).includes('getippt') && (await has('X.md')).includes('Ribosom') && Boolean(people_.problem(id)), people_.problem(id))
+    people_.end()
+    delete window.fanotes.famdOwner
+    const linked = new Vault()
+    const app = new App(linked)
+    const own = await damageCase(linked, { file: 'X.md', marker: true })
+    const link = await app.shareLive(own.path)
+    await linked.put('Bio/X.famd', newerFamd(own.whole))
+    await app.save()
+    ok('link, handwriting of a later app version: nothing can be made of it here, the last version stays', (await inkOf(link)).length === 6 && app.record(link).paused === 'unreadable', `${(await inkOf(link)).length} ${app.record(link).paused}`)
+    delete window.fanotes.famdOwner
+  })
 
   // ── Folders that lie elsewhere on the computer (folder-locations.cjs, as the app looks them up) ─────────────────────
   const day = (index) => new Date(Date.UTC(2026, 2, index + 1, 8)).toISOString()

@@ -5,6 +5,7 @@
   {"name": "A note moved or renamed just before the app is killed stands only at its new place at the next start", "run": "node scripts/check-moved-note-start-e2e.mjs", "seconds": 60},
   {"name": "A page opened right after the start stays open", "run": "node scripts/check-start-keeps-page-electron.mjs", "seconds": 60},
   {"name": "A PDF note comes back turned the way it was left", "run": "node scripts/check-pdf-turn-restart.mjs", "seconds": 100},
+  {"name": "A share of the web app never takes a damaged handwriting file for none", "run": "node scripts/check-share-damaged-web.mjs", "seconds": 20},
   {"name": "A shared PDF note, edited live by two apps (local fanotes-site)", "run": "node scripts/check-share-files-e2e.mjs", "seconds": 40},
   {"name": "A stroke drawn while a heavy note still loads survives a note switch and closing the window", "run": "node scripts/check-ink-leave-during-load.mjs", "seconds": 20},
   {"name": "An add-on that appends ink keeps what the note had, in the web app", "run": "node scripts/check-addon-ink-web.mjs", "seconds": 20},

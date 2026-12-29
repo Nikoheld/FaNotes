@@ -52,6 +52,12 @@ const isNewer = (source, cut) => {
   try { return Number(/^fanotes-famd-v(\d+)$/u.exec(JSON.parse(source.slice(start)).schema)?.[1]) > 2 } catch { return false }
 }
 
+/** The same for a whole file, also with a header of a later version. */
+export const newerFamd = (source) => {
+  const cut = source.lastIndexOf('fanotes-famd:v')
+  return cut >= 0 && isNewer(source, cut)
+}
+
 /**
  * `famdFacts` of a whole file with the caller's own parser (famd.cjs, src/lib/famd.ts). `damaged`: it was read, it names a
  * payload, and that cannot be understood. A failed read never gets here.

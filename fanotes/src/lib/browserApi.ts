@@ -7,6 +7,8 @@ import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webN
 import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd, stripFamdPayload } from './famd'
 import { famdWithText } from './webNoteRecord'
 import { createWebFamdOwners } from './famdOwnerWeb'
+import { famdIsDamaged } from '../../electron/famdDamage.mjs'
+import { newerFamd } from '../../electron/famdOwner.mjs'
 import { archivedNoteInk, noteContentLinkedToInk, noteInkMarkerId } from './noteInkLink'
 import {
   PDF_OCR_FORMAT,
@@ -1931,14 +1933,17 @@ export function createBrowserApi(): FaNotesApi {
       if (!record) throw new Error('Die Handschriftseite der Notiz wurde nicht gefunden.')
       return clone(record)
     },
-    readNoteCompanion: async (rawPath) => {
+    readNoteCompanion: async (rawPath, whole) => {
       await ready
       const path = normalizePath(rawPath)
       const famdPath = companionNotePath(path, '.famd')
       const record = files.get(famdPath)
       const archivedFamd = record ? null : await archives.readText(famdPath)
       if (!record && archivedFamd === null) return null
-      const parsed = parseFamd(record?.content ?? archivedFamd ?? '')
+      const source = record?.content ?? archivedFamd ?? ''
+      const parsed = parseFamd(source)
+      // As on the desktop (shares): what is there but cannot be read is an error, not "none".
+      if (whole === true && !parsed.payload && (newerFamd(source) || famdIsDamaged(source, { parseFamd, companion: famdPath !== path }))) throw new Error('The handwriting of the note is damaged.')
       const payload = parsed.payload
       const inkStyle = payload?.ink && isPaperStyle(payload.ink.paperStyle) ? payload.ink.paperStyle : null
       return {
