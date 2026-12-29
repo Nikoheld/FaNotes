@@ -45,6 +45,7 @@
 //                     wrong: a new folder calls the opening off; the same, and another note is chosen at once; the note cannot
 //                     be saved, so its tab stays. Every stroke is in its own note, once, as soon as that is open, and in no other
 //   away-chosen       (PDF) the same, and the other note is read only after the step: until it shows, no stroke is in the note of the next tab
+//                     (for these four: every stroke that began before the chosen note showed is owed, by its place; one made after it is nowhere)
 //   away-append       (PDF) two pages are appended to the note, and strokes drawn while their "Rückgängig" closes and opens it:
 //                     they are in it, on the page that is under them then, and the file of the note of the next tab is as before
 //   away-both         (PDF) that "Rückgängig" is pressed twice, and the one of the inserted note while it runs: one after the other, both are undone
@@ -193,7 +194,12 @@ const run = async (format, size) => {
     app = launch(profile);
     ({ browser, page } = await connect(app))
     await dismissNotices(page)
-    await page.evaluate(() => { document.hasFocus = () => true; window.__inkExternalTrace = []; window.__noteInsertTrace = []; window.__presses = 0; document.addEventListener('pointerdown', (event) => { if (event.target.closest?.('.lw-canvas-surface')) window.__presses += 1 }, true) })
+    await page.evaluate(() => { document.hasFocus = () => true; window.__inkExternalTrace = []; window.__noteInsertTrace = []; window.__presses = 0; document.addEventListener('pointerdown', (event) => { if (event.target.closest?.('.lw-canvas-surface')) window.__presses += 1 }, true)
+      // Every press that reaches the window, before the app sees it: the note on the screen then, and in the next frame.
+      const shown = () => document.querySelector('.note-tab.active')?.getAttribute('title') ?? ''
+      window.__pressed = []
+      window.addEventListener('pointerdown', () => { const press = { at: shown(), frame: null }; window.__pressed.push(press); requestAnimationFrame(() => { press.frame = shown() }) }, true)
+    })
   }
   try {
     await start()
@@ -715,7 +721,7 @@ const run = async (format, size) => {
           }, [note, name !== 'away-stays'])
           const view = await page.locator('.unified-note-view').first().boundingBox()
           const [x, y] = [Math.round(view.x + view.width / 2 - 100), Math.round(view.y + 150)]
-          let drawn = 0
+          let [drawn, pressed, place] = [0, [], null]
           reads(name === 'away-stays' ? `hold ${note}` : '1500')
           try {
             await history('Control+z')
@@ -724,19 +730,55 @@ const run = async (format, size) => {
             if (name === 'away-stays') { await sleep(4000); inkWrites({ fail: true }); await sleep(100); reads('0') } else await until(() => page.evaluate(() => window.__away), 'the note is closed', 5000, 20).catch(() => {})
             if (name === 'away-left') await page.evaluate(() => [...document.querySelectorAll('.note-tab')].find((tab) => tab.textContent.includes('Start')).click())
             if (name === 'away-chosen') { await sleep(400); await page.evaluate(() => [...document.querySelectorAll('.file-tree__entry-button')].find((button) => button.textContent.trim().startsWith('Start')).click()) }
-            // What is drawn once the chosen note is there is for that one.
+            place = (k) => [x + (k >> 3) * 25 + k % 8, y + (k % 8) * 16]
+            const row = async (k) => { const [left, top] = place(k); await drag(Array.from({ length: 6 }, (_u, step) => [left + step * (40 + 8 * (k % 8)) / 5, top])) }
+            await page.evaluate(() => { window.__pressed = [] })
+            // What is drawn once the chosen note is there is for that one. It can come between this question and the press.
             const chosen = () => page.evaluate(() => Boolean(document.querySelector('.note-tab.active')?.getAttribute('title')?.startsWith('Start')))
-            for (; drawn < (name === 'away-chosen' ? 60 : 8) && !(chooses && await chosen()); drawn += 1) { const k = drawn; await drag(Array.from({ length: 6 }, (_u, step) => [x + (k >> 3) * 25 + k % 8 + step * (40 + 8 * (k % 8)) / 5, y + (k % 8) * 16])); await sleep(120) }
+            for (; drawn < (name === 'away-chosen' ? 60 : 8) && !(chooses && await chosen()); drawn += 1) { await row(drawn); await sleep(120) }
             if (name === 'away-chosen') ok(say('the chosen note opens, and strokes were drawn until then'), await chosen(), `${drawn} strokes; ${await page.locator('.note-tab.active').getAttribute('title').catch(() => 'nothing')} is open; ${await page.locator('.toast').allInnerTexts().catch(() => [])}`)
+            // And one that surely comes after it: the note has no pen, so it is nowhere, and nobody saw it.
+            if (name === 'away-chosen') { await row(drawn); drawn += 1 }
             await sleep(4000)
+            pressed = await page.evaluate(() => window.__pressed)
             const away = await page.evaluate(() => window.__away)
             if (name === 'away-stays') await until(() => fs.existsSync(path.join(profile.configHome, 'ink-failed.log')) && fs.readFileSync(path.join(profile.configHome, 'ink-failed.log'), 'utf8').includes(`${note}.famd`), 'the reading time could not be written', 5000)
             ok(say(name === 'away-stays' ? 'its tab did not close' : 'it was closed for a moment'), away === (name !== 'away-stays'), String(away))
           } finally { reads('0'); inkWrites(null) }
           await page.keyboard.press('Escape')
           if (chooses) { await sleep(3000); await openFile(note); await pen() }
-          const want = `0/0/${drawn}`
-          ok(say('strokes were drawn meanwhile'), drawn >= 3, `${drawn}`)
+          // Owed: every stroke that began before the chosen note showed. Pressed in the very change, so that no picture was drawn
+          // between the press and the chosen note, nobody saw it: it may be there or not.
+          const isStart = (title) => chooses && Boolean(title?.startsWith('Start'))
+          const kinds = pressed.map(({ at: then, frame }) => (isStart(then) ? 'late' : isStart(frame) ? 'edge' : 'owed'))
+          const owed = kinds.filter((kind) => kind === 'owed').length
+          ok(say('every press came to the window'), pressed.length === drawn, `${pressed.length} of ${drawn}`)
+          ok(say('strokes were drawn meanwhile'), owed >= 3, `${owed} before the chosen note showed; ${kinds}`)
+          /**
+           * Which of the strokes made are in the file: by their length, and by their place among each other. All of them can be
+           * shifted and scaled alike, as the sheet does not show now as it did under the pen.
+           */
+          const found = async () => {
+            const [ink, box] = [await inkFile(note), await sheet()]
+            const scale = box.width / (ink?.sourceWidth ?? 1)
+            const there = (ink?.strokes ?? []).filter(({ color }) => color !== OWN && color !== PUT).map(({ points }) => {
+              const xs = points.map((point) => point.x * ink.sourceWidth * scale)
+              return [xs[0], points[0].y * ink.sourceHeight * scale, Math.max(...xs) - Math.min(...xs)]
+            })
+            const made = kinds.map((_kind, k) => [...place(k), 40 + 8 * (k % 8)])
+            let best = there.map(() => -1)
+            for (const [left, top, len] of there) for (const [x0, y0, len0] of made) {
+              const r = len / len0
+              const which = there.map(([sx, sy, long]) => made.findIndex(([mx, my, want]) => Math.hypot((sx - left) / r - mx + x0, (sy - top) / r - my + y0) < 5 && Math.abs(long / r - want) < 3))
+              if (which.filter((k) => k >= 0).length > best.filter((k) => k >= 0).length) best = which
+            }
+            return best.sort((a, b) => a - b)
+          }
+          await until(async () => (await found().catch(() => [])).length >= owed, 'the strokes', 30_000).catch(() => {})
+          const which = await found()
+          const right = kinds.every((kind, k) => { const times = which.filter((one) => one === k).length; return kind === 'owed' ? times === 1 : kind === 'edge' ? times <= 1 : times === 0 }) && !which.includes(-1)
+          ok(say('the strokes in the file are those made before the chosen note showed'), right, `in the file ${which}; made ${kinds}`)
+          const want = `0/0/${owed + kinds.filter((kind, k) => kind === 'edge' && which.includes(k)).length}`
           const came = await until(async () => await tally(note).catch(() => '') === want, 'the strokes', 30_000).then(() => true, () => false)
           await sleep(2600)
           const [now, near] = [await tally(note), await others()]
