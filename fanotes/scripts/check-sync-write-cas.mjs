@@ -156,6 +156,82 @@ const puts = (mark, device) => since(mark, (item) => item.file && item.method ==
   fs.rmSync(base, { recursive: true, force: true })
 }
 
+// ── The engine on the real host ──
+await check('a note that has just arrived is not read again, and an edit right after it that keeps size and time still goes up', async () => {
+  const fs = await import('node:fs')
+  const { createRequire } = await import('node:module')
+  const { createSyncHost } = createRequire(import.meta.url)('../electron/sync.cjs')
+  const base = fs.mkdtempSync(join(tmpdir(), 'fanotes-sync-arrived-'))
+  const vault = join(base, 'vault')
+  fs.mkdirSync(vault)
+  const [a, b] = await world(['Laptop', 'Tablet'])
+  const real = createSyncHost({ vaultRoot: async () => vault, userDataDirectory: join(base, 'user'), safeStorage: { isEncryptionAvailable: () => false }, trashItem: async (target) => { fs.rmSync(target) } })
+  let events = []
+  let afterWrite = null
+  Object.assign(a.engine.host, {
+    scan: () => real.scan(),
+    stat: (path) => real.stat(path),
+    async read(path) { events.push(`read ${path}`); return real.read(path) },
+    async write(path, bytes, mtimeMs, _vault, expect) { const written = await real.write(path, bytes, mtimeMs, undefined, expect); events.push(`write ${path}`); await afterWrite?.(path); return written },
+    remove: (path, _vault, expect) => real.remove(path, undefined, expect),
+  })
+  const target = join(vault, 'N.md')
+  /** Another program writes the note and puts the old time back. */
+  const editKeepingTime = async (text) => {
+    const { mtime, size } = fs.statSync(target)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    fs.writeFileSync(target, text)
+    fs.utimesSync(target, mtime, mtime)
+    assert.equal(fs.statSync(target).size, size, 'the same size')
+    assert.equal(Math.round(fs.statSync(target).mtimeMs), Math.round(mtime.getTime()), 'the same time')
+  }
+  try {
+    b.put('N.md', 'eins\nzwei\n')
+    await b.sync()
+    await a.sync()
+    await a.sync()
+    for (const text of ['EINS\nzwei\n', 'EINS\nZWEI\n']) {
+      events = []
+      b.put('N.md', text)
+      await b.sync()
+      await a.sync()
+      await a.sync()
+      assert.equal(fs.readFileSync(target, 'utf8'), text)
+      const at = events.lastIndexOf('write N.md')
+      assert.ok(at >= 0, 'the new version was written')
+      assert.deepEqual(events.slice(at + 1), [], 'nothing reads the file again after its own write')
+    }
+    // The user had cut the note down or cleared it here. That mark lets a much shorter version go up, so it must not outlive its version.
+    for (const [round, mark] of [() => a.engine.markCleared('N.md'), () => a.engine.markEdited('N.md')].entries()) {
+      b.put('N.md', `EINS\nzwei ${round}\n`)
+      await b.sync()
+      mark()
+      await a.sync()
+      assert.ok(!a.engine.cleared.has('N.md') && !a.engine.state.trimmed?.includes('N.md'), 'the mark is gone')
+    }
+    b.put('N.md', 'EINS\nZWEI\n')
+    await b.sync()
+    await a.sync()
+    await editKeepingTime('eins\nZWEI\n')
+    await a.sync()
+    await b.sync()
+    assert.equal(b.text('N.md'), 'eins\nZWEI\n', 'an edit some time later')
+    // The same edit in the moment between the write and the push of the same cycle.
+    afterWrite = async (path) => { if (path === 'N.md') { afterWrite = null; await editKeepingTime('eins\nVIER\n') } }
+    b.put('N.md', 'eins\nDREI\n')
+    await b.sync()
+    await a.sync()
+    assert.equal(afterWrite, null, 'the edit happened')
+    await a.sync()
+    await b.sync()
+    assert.equal(b.text('N.md'), 'eins\nVIER\n', 'an edit right after the write')
+    assert.deepEqual([a.copies(), b.copies()], [[], []])
+  } finally {
+    a.engine.dispose()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
 // ── The engine ──
 await check('engine: a save inside the window is never replaced, the next cycle settles it', async () => {
   const [a, b] = await world(['Laptop', 'Tablet'])
