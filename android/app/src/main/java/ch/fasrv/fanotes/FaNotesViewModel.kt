@@ -4205,7 +4205,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun writeSheetPlacements(changes: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>, aspects: Map<String, Double?>) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            // One after the other: an older place written late would stay in the record.
+            worksheetBoxMutex.withLock { withContext(Dispatchers.IO) {
                 for ((id, next) in changes) {
                     val path = ".fanotes/worksheets/$id.json"
                     val root = graph.vault.read(path)?.decodeToString()?.let { parseJson(it) } as? JsonValue.Obj ?: continue
@@ -4213,7 +4214,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
                     graph.vault.write(path, root.stringify().encodeToByteArray())
                 }
-            }
+            } }
             graph.engine.notifyLocalChange()
         }
     }
@@ -4355,7 +4356,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             ?.takeIf { !it.isRecycled && it.width > 0 }?.let { it.height.toDouble() / it.width }
         val inkStamp = session.undoStamp
         viewModelScope.launch {
-            val step = withContext(Dispatchers.IO) {
+            val step = worksheetBoxMutex.withLock { withContext(Dispatchers.IO) {
                 val path = ".fanotes/worksheets/$id.json"
                 val raw = graph.vault.read(path)?.decodeToString() ?: return@withContext null
                 val root = parseJson(raw) as? JsonValue.Obj ?: return@withContext null
@@ -4365,7 +4366,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
                 graph.vault.write(path, root.stringify().encodeToByteArray())
                 ch.fasrv.fanotes.desk.SheetImageHistory.Step(id, current, next)
-            }
+            } }
             // A moved picture only changes its own slice: reloading the backdrop would blank (and for a PDF note
             // re-render) every page. A failed write or an unchanged placement reloads, which also drops the drag preview.
             if (open.value?.path != note.path) {
