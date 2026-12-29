@@ -1152,10 +1152,10 @@ class NoteStore(
     private fun archiveNameTaken(archive: String): Boolean =
         namesBeside(archive).let { names -> FAMILY_ENDINGS.any { io.standsIn(names, fanoteStem(archive) + it) } }
 
-    private fun nextFreeLeaf(directory: String, stem: String, extension: String): String {
+    private fun nextFreeLeaf(directory: String, stem: String, extension: String, alsoTaken: (String) -> Boolean = { false }): String {
         val names = namesBeside(joinLeaf(directory, stem + extension))
         // A PDF and a Markdown note of one name would share one .famd (desktop `stemGroupTaken`).
-        fun taken(name: String): Boolean = nameTaken(joinLeaf(directory, name + extension), names)
+        fun taken(name: String): Boolean = nameTaken(joinLeaf(directory, name + extension), names) || alsoTaken(name)
         if (!taken(stem)) return stem
         var index = 2
         while (taken("$stem $index")) index += 1
@@ -1231,7 +1231,10 @@ class NoteStore(
         }
         val kind = ch.fasrv.fanotes.fanote.FanoteKind.of(archive.manifest.kind) ?: throw IllegalArgumentException("Dieser Eintrag ist keine Notiz.")
         val main = legacyMainPath(kind, "", "x", archive.manifest.legacyExtension)
-        val stem = nextFreeLeaf(folder, preferred, main.substring(1))
+        // Side pages can lie under a name no file has any more: the import never writes over their handwriting.
+        val stem = nextFreeLeaf(folder, preferred, main.substring(1)) { name ->
+            kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF && io.exists(pdfSidePagesPath(joinLeaf(folder, "$name.pdf")))
+        }
         val scratch = java.nio.file.Files.createTempDirectory("fanote-import")
         try {
             java.nio.file.Files.write(scratch.resolve("in.fanote"), bytes)

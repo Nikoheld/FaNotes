@@ -105,7 +105,8 @@ class FanoteMigrationLooksTest {
     )
     private val pictureFiles = listOf("Bild.md", "Bild.fanote", "Zwei.md", "Zwei.famd", "Zwei.fanote", ".fanotes/worksheets/$picture.png", ".fanotes/worksheets/$shared.png")
 
-    private fun expectSame(how: Miss, looked: List<String>, make: () -> Path) {
+    /** [loose]: files that rightly stay as they are. */
+    private fun expectSame(how: Miss, looked: List<String>, make: () -> Path, loose: Set<String> = emptySet()) {
         val expected = make().let { root -> assertTrue(migration(DirectoryVault(root)).run().finished); notes(root) }
         val wrong = ArrayList<String>()
         for (path in looked) {
@@ -118,7 +119,7 @@ class FanoteMigrationLooksTest {
                 migration(io).run()
                 migration(io).run()
                 val now = notes(root)
-                if (now != expected || names(root) != now.keys.toSortedSet()) wrong += "$path, look $at of $looks: ${names(root)} ${now.mapValues { it.value.keys }}"
+                if (now != expected || names(root) != (now.keys + loose).toSortedSet()) wrong += "$path, look $at of $looks: ${names(root)} ${now.mapValues { it.value.keys }}"
                 root.toFile().deleteRecursively()
             }
         }
@@ -137,7 +138,7 @@ class FanoteMigrationLooksTest {
     @Test
     fun aPictureThatIsNotThereForAMomentChangesNothing() = expectSame(Miss.ABSENT, pictureFiles, ::pictures)
 
-    /** Killed when the PDF was gone, then new handwriting for it: the longest way, with files that come back from the backup. */
+    /** Killed when the PDF was gone, then handwriting for it: that stays beside, as it is made after the note went. */
     private fun killed(): Path {
         val root = mix()
         runCatching {
@@ -150,10 +151,10 @@ class FanoteMigrationLooksTest {
     }
 
     @Test
-    fun aLookThatFailsInAResumedRunChangesNothing() = expectSame(Miss.ERROR, mixFiles, ::killed)
+    fun aLookThatFailsInAResumedRunChangesNothing() = expectSame(Miss.ERROR, mixFiles, ::killed, setOf("Mix.famd"))
 
     @Test
-    fun aFileThatIsNotThereForAMomentInAResumedRunChangesNothing() = expectSame(Miss.ABSENT, mixFiles, ::killed)
+    fun aFileThatIsNotThereForAMomentInAResumedRunChangesNothing() = expectSame(Miss.ABSENT, mixFiles, ::killed, setOf("Mix.famd"))
 
     @Test
     fun aPictureThatArrivesDuringTheRunGoesIntoItsNote() {

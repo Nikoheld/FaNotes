@@ -279,8 +279,11 @@ class FanoteMigrationCompanionTest {
             assertTrue(drawn)
             v.start()
             assertEquals(sortedSetOf("Andere.fanote", "Skript.fanote"), v.archives(), "$state $companion")
-            val backup = v.root.resolve(FANOTE_LEGACY_BACKUP_DIR).toFile().walkTopDown().filter { it.name == "Skript.famd" }.single()
-            assertContentEquals(backup.readBytes(), v.archive("Skript.fanote").read(ENTRY_NOTE_FAMD), "$state $companion")
+            // With ink there before, the backup of its first bytes stays beside that of the new ones.
+            val backups = v.root.resolve(FANOTE_LEGACY_BACKUP_DIR).toFile().walkTopDown().filter { it.name == "Skript.famd" }.toList()
+            assertEquals(if (companion) 2 else 1, backups.size, "$state $companion")
+            val archived = v.archive("Skript.fanote").read(ENTRY_NOTE_FAMD)
+            assertEquals(1, backups.count { it.readBytes().contentEquals(archived) }, "$state $companion")
         }
     }
 

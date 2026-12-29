@@ -1267,6 +1267,46 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      its note are back in the vault.
    - **Old files that cannot be deleted** (locked, or their share went away) after the archive was verified stay with their
      note. Every later run tries to delete them again first; they never get an archive of their own while they are unchanged.
+   - **Android** removes in the same order: the note itself first, its `X.famd` last, and its list says `famdLast`. A
+     list without it (older versions took a PDF's `X.famd` first, with the PDF still there): for a note whose archive
+     such a run wrote, any `X.famd` with other bytes is new. The PDF and its side pages then stay beside a new drawing no
+     text claims, and a text stays beside the drawing that repeats it, so that the two become one note. An `X.famd` that
+     a converted note of the other kind of this name holds byte for byte is what is left of that note: it goes, and is
+     not given to the file beside it. Writing a note out again (import of an `X.fanote`, convert back) writes over no
+     side pages and no worksheet picture that lie there. A note planned again because another of its files changed, while
+     its `X.famd` is not its own, keeps the handwriting it was planned with. Where a run goes on, an `X.famd` with typed
+     text is never the PDF's. Beside a converted PDF of the name, an `X.famd` without typed text that no note claims, and
+     one that a converted text note claims, stays loose and the run reports it: Android never writes it into an archive.
+     Side pages saved after their PDF went go into its archive only when that certainly holds all it had; else they stay
+     loose and are reported, and once the note is done they are also copied as a page of handwriting into the list,
+     because Android shows side pages nowhere.
+     Rule 4 of "Handwriting beside a converted PDF" holds here too for a note that is not converted after all and for
+     the plan that takes its files again, with these differences. Android does not ask whether a folder is shared (it skips
+     `Mit mir geteilt`), so no note is left out for that. Its settings keep no list of these pages: the run reports them,
+     and a side-pages copy is also shown as a page in the list. Older handwriting is never taken where the note got newer
+     of its own since (the older one then gets a page of its own first), and after "convert back" only while the copy still
+     lies there unchanged. A note that goes on reads what it has in the backup alone
+     from there into its archive and does not put it back at its old place first, so that a run that is cut off leaves it
+     beside no other document of the name. While a copy that lies at its old place cannot move from there (open, or saved
+     moments ago), the notes of the name wait. That file is itself the source of the move, so it needs no backup. The
+     lock of a copy is the claim on its note, which the app's loads and saves wait for; the sync and other apps do not
+     take it, so the hash is read last before the delete. A run that goes on keeps a note that failed while its
+     handwriting has still to move. While a list of an earlier run gives no answer (a damaged one is only named), the
+     notes that have handwriting or side pages wait. Handwriting that was in the backup alone and is in neither place
+     any more (the backup deleted or damaged) is not waited for: the note is converted without it and the run names the
+     file. When the note itself is gone, what it had from the backup alone becomes a page of its own and the run says
+     "X is gone". "Convert back" leaves an `X.famd` that holds every stroke of the archive's one and more, and that no
+     other note claims, where it is and puts the note back beside it under its own name (11.5 would give the whole
+     family another name). A text note with an `X.pdf` of the name keeps the bigger file only if it repeats the note's
+     text or is named by its ink line. Side pages with other content still give another name, and then an `X.famd` a
+     cut-off removal left there, byte for byte the one written under the new name, goes, but only when no other PDF has
+     the old name and no text claims it.
+     What still differs from rule 4 and from the desktop: the copy at the old place moves only when a document of the
+     same kind has the name again; a new text where the PDF was, or the other way round, takes it. A run
+     cut off after a note's archive was written, with another document of the name there before the next run, still
+     takes the handwriting that lay beside the old one. And storage that shows the folder of the earlier lists as empty
+     is believed. Android has no importer: a run that was cut off goes on from its list, and what comes after a finished
+     run is planned anew by the next one from the files as they are.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.
