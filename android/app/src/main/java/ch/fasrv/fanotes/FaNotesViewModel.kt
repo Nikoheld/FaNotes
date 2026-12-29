@@ -169,6 +169,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.SharingStarted
@@ -605,6 +606,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadTree() {
         val turn = relocations.size
+        val still = relocationsRunning.value == 0
         val watched = movedEntries.takeIf { listUndo.value != null }.orEmpty().map { it to it.now(relocations) }
         var gone = emptyList<MovedEntry>()
         val loaded = try {
@@ -622,8 +624,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         vaultUnreachableNotice = null
-        // Renamed by the app while the list was read: that says nothing.
-        if (relocations.size == turn) gone.forEach { it.lost = true }
+        // Moved or renamed by the app while the list was read: that says nothing.
+        if (still && relocationsRunning.value == 0 && relocations.size == turn) gone.forEach { it.lost = true }
         tree.value = loaded.first
         folderColors.value = loaded.second
         lastOwnTreeLoadMs = System.currentTimeMillis()
@@ -2655,10 +2657,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun relocating(asked: String, move: (String) -> String): Pair<String, String> {
         val hold = graph.noteGate.hold(setOf(asked) + editorFiles(asked))
+        relocationsRunning.value += 1
         try {
             val path = withContext(Dispatchers.IO) { hold.take(); placeNow(asked) }
             return path to relocatingHeld(path) { move(path) }
         } finally {
+            relocationsRunning.value -= 1
             hold.release()
         }
     }
@@ -2836,8 +2840,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val renamed = mutableListOf<Pair<String, String>>()
         var back = 0
         // The list as it is on the disk now: the old folder can have gone meanwhile. Every move reads it again.
+        relocationsRunning.first { it == 0 }
         loadTree()
         for (item in items.asReversed()) {
+            // While one runs it is not known what is where (see relocationsRunning).
+            if (relocationsRunning.value != 0) {
+                relocationsRunning.first { it == 0 }
+                loadTree()
+            }
             if (graph.vaultId != vault) return
             val now = item.now(relocations)
             val name = shownEntryName(now)
@@ -2917,6 +2927,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** Moves one entry to the trash; false when saving or trashing failed (a message is set). */
     private suspend fun trashNow(asked: String, announce: Boolean): Boolean {
         val hold = graph.noteGate.hold(setOf(asked) + editorFiles(asked))
+        relocationsRunning.value += 1
         try {
             val path = try {
                 withContext(Dispatchers.IO) { hold.take(); placeNow(asked) }
@@ -2927,6 +2938,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             return trashHeld(path, announce)
         } finally {
+            relocationsRunning.value -= 1
             hold.release()
         }
     }
@@ -3060,6 +3072,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Every move and rename of this run, old to new path, in order (see [writeSplit]). */
     private val relocations = ArrayList<Pair<String, String>>()
+
+    /**
+     * Moves, renames and trashings that run now: their files can be in the new place while [relocations] does not have it
+     * yet, or be about to go. Whoever has to know what is where waits for 0.
+     */
+    private val relocationsRunning = MutableStateFlow(0)
 
     /**
      * Writes the split note's edit, one save at a time and never cancelled halfway. A note whose files changed since
