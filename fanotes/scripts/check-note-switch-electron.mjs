@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, electronBinary, launch, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -55,9 +56,10 @@ try {
   await until(() => page.evaluate((count) => document.querySelectorAll('.file-tree__entry-button').length === count, allRows), 'the whole tree', 60_000)
   await sleep(2500)
 
+  await page.evaluate(pauseMeter)
   await page.evaluate(() => {
     const seen = window.__switch = { long: [], gaps: [], body: 0, rows: new Set() }
-    new PerformanceObserver((list) => { for (const entry of list.getEntries()) seen.long.push(entry.duration) }).observe({ type: 'longtask' })
+    window.__onPause((entry) => { seen.long.push(entry.duration) })
     let last = performance.now()
     const tick = () => { const now = performance.now(); seen.gaps.push(now - last); last = now; requestAnimationFrame(tick) }
     requestAnimationFrame(tick)

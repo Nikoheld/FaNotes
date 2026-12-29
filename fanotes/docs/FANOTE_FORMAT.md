@@ -204,6 +204,9 @@ read its contents through the format core.
     (11.3 and 11.6; `src/lib/sync/shareOwner.ts`, desktop and web app). While nobody can say whose it is, it goes along as before,
     because the note shows it too. When a file of the name cannot be read, nothing is sent this time. An `X.famd` that an older
     version sent with the wrong one stays with the friend as it is; what the friend changes in it never reaches the owner's file.
+  - **A damaged `.famd`** (`electron/famdDamage.mjs`: empty, full of zeros, cut off, or without a payload beside a note or PDF) is not
+    sent. The last whole version stays on the page and with the friend, and the share says "Wird nicht aktualisiert". A payload of a
+    later app version is not damaged: it goes to a person as it is; a page for a link cannot be made of it, so the last one stays.
 - **Which note an upload sends** (`src/lib/sync/shareSource.ts`, `electron/share-source.cjs`): every upload that happens
   by itself goes through one gate. It sends the exact file, the archive the share remembers (path and manifest `created`), or
   one proven to be the shared file: this device's journal says that it converted that very file into it, or its content is

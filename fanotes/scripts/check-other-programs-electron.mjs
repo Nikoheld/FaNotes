@@ -2,6 +2,7 @@
 // nearly the same moment as the app: after the app's last look at the file, before the file is replaced. In the real app, over the calls
 // the window makes; the save is held at that moment.
 //   a save that knows its version is refused; one that knows none puts the other text into the history first
+//   the same with a `.famd` alone, a note of its own: a version only when its text is another one, not for new ink
 //   during 200 saves another program lists the folder all the time and always finds the note (electron/replace-read.cjs)
 //   the drive refuses the last step of a save: the save says so, the note is as before, nothing is left behind, and the next one works
 //   a `.famd` saved by itself keeps the `.md` beside it alike: not over a text of another program, and in turn with a save of the `.md`
@@ -37,10 +38,11 @@ for (const name of ['Gleich', 'Anders', 'Lücke', 'Reihe', 'Fehler']) {
   fs.writeFileSync(file(`${name}.md`), textOf(name))
   fs.writeFileSync(file(`${name}.famd`), serializeFamd(textOf(name), { ...emptyFamdPayload(AT), ink }))
 }
+for (const name of ['Allein', 'Tinte', 'Dasselbe']) fs.writeFileSync(file(`${name}.famd`), serializeFamd(textOf(name), { ...emptyFamdPayload(AT), ink }))
 fs.writeFileSync(file('Gleich.md'), textOf('Gleich').replaceAll('\n', '\r\n'))
 fs.writeFileSync(file('Anders.md'), textOf('Anders', '\nvon einem anderen Programm\n'))
 /** Every text the version history holds. */
-const history = () => { const folder = file('.fanotes/history'); return fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }).map((name) => path.join(folder, String(name))).filter((name) => name.endsWith('.md')).map((name) => fs.readFileSync(name, 'utf8')) : [] }
+const history = () => { const folder = file('.fanotes/history'); return fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }).map((name) => path.join(folder, String(name))).filter((name) => /\.(?:md|famd)$/u.test(name)).map((name) => fs.readFileSync(name, 'utf8')) : [] }
 
 const held = holdNoteWrite(profile)
 process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim()
@@ -74,6 +76,28 @@ try {
   held.release()
   const answer = await second.end
   ok('the same with a save that knows no version: written, the other text is in the history', answer === 'saved' && read('Unbekannt.md') === textOf('Unbekannt', '\nhier\n') && history().some((text) => text === textOf('Unbekannt', '\nfremd\n')), `${answer}, ${history().length} versions`)
+
+  // Which text or ink another program puts there, and how often that text is in the history then.
+  const FOREIGN = [
+    ['Allein', 'another text', { text: '\nfremd\n', strokes: 2 }, 1],
+    ['Tinte', 'the same text with one more stroke', { text: '', strokes: 3 }, 0],
+    ['Dasselbe', 'the text that is being saved', { text: '\nhier\n', strokes: 2 }, 0],
+  ]
+  for (const [name, what, there, wanted] of FOREIGN) {
+    const [before, foreign] = [history().length, textOf(name, there.text).trimEnd()]
+    held.arm(`${name}.famd`, 'gap')
+    const run = save(`${name}.famd`, textOf(name, '\nhier\n'))
+    await held.reached()
+    // The version every first save of a note makes.
+    const made = history().length - before
+    put(`${name}.famd`, serializeFamd(foreign, { ...emptyFamdPayload(AT), ink: { ...ink, strokes: [line(0.1), line(0.2), line(0.3)].slice(0, there.strokes) } }))
+    held.release()
+    const said = await run.end
+    const now = parseFamd(read(`${name}.famd`))
+    const kept = history().slice()
+    ok(`a .famd alone, and another program writes ${what}: saved with the ink that is there`, said === 'saved' && now.markdown.trimEnd() === textOf(name, '\nhier\n').trimEnd() && now.payload.ink.strokes.length === there.strokes, `${said}, ${now.payload.ink.strokes.length} strokes`)
+    ok(`${wanted ? 'that text is in the history, once' : 'no version is made for it'} (${what})`, kept.length - before - made === wanted && (!wanted || kept.filter((text) => parseFamd(text).markdown.trimEnd() === foreign).length === 1), `${kept.length - before - made} more versions`)
+  }
 
   const [failing, untouched] = [path.join(profile.configHome, 'ink-writes.json'), read('Fehler.famd')]
   fs.writeFileSync(failing, JSON.stringify({ fail: true }))

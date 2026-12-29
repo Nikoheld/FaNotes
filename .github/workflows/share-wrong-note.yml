@@ -43,6 +43,7 @@ on:
       - 'fanotes/electron/fanote-*.cjs'
       - 'fanotes/electron/famd.cjs'
       - 'fanotes/electron/famd*wner*'
+      - 'fanotes/electron/famdDamage.mjs'
       - 'fanotes/src/lib/famdOwnerWeb.ts'
       - 'fanotes/scripts/fixtures/famd-owner-cases.json'
       - 'fanotes/electron/entry-presence.cjs'

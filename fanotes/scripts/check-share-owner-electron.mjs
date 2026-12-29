@@ -1,5 +1,5 @@
 // A PDF and a note with one name, in the real app: which of them the handwriting file of that name goes along with when it is
-// shared (docs/FANOTE_FORMAT.md 11.6), asked over the app's own interface. All cases of the rule are in
+// shared (docs/FANOTE_FORMAT.md 11.6), and that a damaged one is an error for a share, asked over the app's own interface. All cases of the rule are in
 // check-share-wrong-note.mjs; here is the part of the main process: names, folders, a file nobody can read, nothing written.
 // Real Electron under Xvfb, temp profile, made-up files. Needs `vite build` (dist/), xvfb-run, playwright-core.
 import { spawnSync } from 'node:child_process'
@@ -35,6 +35,13 @@ make('Heft', 'note')
 make('Offen', 'unclear')
 make('Allein', 'note', false)
 make('Zu', 'pdf')
+// What a power cut leaves of a file, of a note alone and beside a PDF.
+const DAMAGE = { leer: () => Buffer.alloc(0), nullen: (bytes) => Buffer.alloc(bytes.length), gekuerzt: (bytes) => bytes.subarray(0, bytes.length - 40), ohne: (bytes) => bytes.subarray(0, bytes.lastIndexOf('<!-- fanotes-famd:')) }
+for (const [kind, break_] of Object.entries(DAMAGE)) for (const pdf of [true, false]) {
+  const name = `${kind}${pdf ? '-pdf' : ''}`
+  make(name, 'note', pdf)
+  fs.writeFileSync(inVault(`${name}.famd`), break_(fs.readFileSync(inVault(`${name}.famd`))))
+}
 fs.chmodSync(inVault('Zu.famd'), 0o000)
 const readable = () => fs.readdirSync(profile.vault, { recursive: true }).filter((name) => /\.(?:md|pdf|famd)$/u.test(name) && name !== 'Zu.famd').sort()
 const bytes = () => JSON.stringify(readable().map((name) => [name, fs.readFileSync(inVault(name), 'base64')]))
@@ -61,6 +68,13 @@ try {
     const closed = await ask('Zu.md')
     ok('Zu.md: a file nobody can read is no answer', Boolean(closed?.error) || closed?.outcome === 'unreadable', JSON.stringify(closed))
   }
+  const whole = (name) => connected.page.evaluate(async (file) => { try { return { ink: Boolean((await window.fanotes.readNoteCompanion(file, true))?.ink) } } catch (error) { return { error: String(error?.message ?? error) } } }, name)
+  for (const kind of Object.keys(DAMAGE)) for (const name of [kind, `${kind}-pdf`]) {
+    const read = await whole(`${name}.md`)
+    ok(`${name}.md: damaged handwriting is an error for a share, not "none"`, Boolean(read.error), JSON.stringify(read))
+  }
+  ok('Heft.md: whole handwriting is read', (await whole('Heft.md')).ink === true)
+  ok('Fehlt.md: no handwriting is no error', !(await whole('Fehlt.md')).error)
   ok('asking changes no file', bytes() === before, readable().join())
   await quit(app, connected.page)
 } catch (error) {
