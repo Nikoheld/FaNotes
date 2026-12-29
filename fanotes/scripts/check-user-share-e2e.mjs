@@ -72,6 +72,17 @@ try {
   await registerAccount(pageF, 'ben.k')
   const onDisk = (name) => fs.readdirSync(path.join(owner.vault, 'Mathe')).includes(name)
   if (flag) ok('owner: the notes were converted to .fanote', await until(async () => onDisk('Vektoren.fanote') && !onDisk('Vektoren.md'), 'converted', 60_000).then(() => true, () => false), fs.readdirSync(path.join(owner.vault, 'Mathe')).join(','))
+  // `Plain` is the last one, and the share takes the file that the list knows when its dialog opens. So it is shared once it is
+  // converted and the list knows that: only the menu of an archive has the export.
+  const inVault = (name) => fs.readdirSync(owner.vault).includes(name)
+  const listed = async () => {
+    await rowFor(pageO, 'Plain').click({ button: 'right' })
+    const known = await pageO.locator('.file-tree__context-menu [role="menuitem"]', { hasText: 'Im alten Format exportieren' }).isVisible()
+    await pageO.keyboard.press('Escape')
+    await pageO.locator('.file-tree__context-menu').waitFor({ state: 'detached', timeout: 5000 })
+    return known
+  }
+  if (flag) ok('owner: Plain too, and the file list knows it', await until(async () => inVault('Plain.fanote') && !inVault('Plain.md') && await listed(), 'Plain converted', 60_000).then(() => true, () => false), fs.readdirSync(owner.vault).join(','))
 
   const target = process.env.FANOTES_USERSHARE_NOTE || 'Vektoren'
   const folder = target === 'Plain' ? null : 'Mathe'
