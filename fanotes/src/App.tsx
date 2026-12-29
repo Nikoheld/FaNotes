@@ -4164,10 +4164,12 @@ export default function App({ startupBootstrap }: AppProps) {
         }, famdEncodingForSave(nextContent))
       }
       const statisticsOnly = isStatisticsOnlySave({ untyped: options?.untyped, quiet: options?.quiet, historyInk: Boolean(historyInk), pdf: isPdfNotePath(path), content, savedContent: loaded?.savedContent })
+      // Also when the tab closes or the app quits: writing the text again would tidy up its end, and a note that was only looked at would be a changed one.
+      const untouched = !historyInk && content === tabsRef.current.find((candidate) => candidate.path === path)?.savedContent
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       if (!statistics) noteOwnWrite(path, visibleContent)
-      const written = await writingNote(path, window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined))
+      const written = await writingNote(path, window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly || untouched ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}), ...(untouched ? { untouched } : {}) } : undefined))
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)

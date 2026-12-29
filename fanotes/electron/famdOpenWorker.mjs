@@ -67,7 +67,7 @@ parentPort.on('message', (message) => {
     if (message?.op === 'composeMarkdown') {
       // A large `.md` save: the main thread already read the file and only writes the result.
       assertHeldVersion(message.existing ?? null, message.expect ?? null, message.filePath ?? 'note')
-      parentPort.postMessage({ id, ok: true, result: composeMarkdownSave(message.existing ?? null, message.content) })
+      parentPort.postMessage({ id, ok: true, result: composeMarkdownSave(message.existing ?? null, message.content, undefined, message.untouched === true) })
       return
     }
     if (message?.op === 'inspectDrawing') {
