@@ -6,7 +6,7 @@ import { markLabel } from '../lib/i18n'
 import { collectiveValue, type CourseMark } from '../lib/grades'
 import { zurichToday } from '@shared/schulnetz-logic'
 import { newId, parseGradeDate, type CalendarEvent, type CollectiveGrade, type CollectivePart, type GradeAdjustment, type HomeworkTask, type OwnGrade, type Recurrence } from './files'
-import { dayMs, detachesOneDay, monthShift, repeatParts, ruleAfterSave, shiftTo, wallMs, type EventSession } from './calendar'
+import { calendarForNewEvent, dayMs, detachesOneDay, monthShift, repeatParts, ruleAfterSave, shiftTo, wallMs, type EventSession } from './calendar'
 import { formSession } from './edits'
 import { useVault, useVaultHold } from './store'
 import { prepareTask, taskFields, type TaskSession } from './tasks'
@@ -233,7 +233,7 @@ const repeatLabel = (recurrence: Recurrence, t: ReturnType<typeof useKanti>['t']
 
 /** New or edited own event. `occurrence` is the day of a series' occurrence being edited (the app's "eventId@day" key). */
 export const EventDialog = ({ event, occurrence, day, onClose }: { event?: CalendarEvent | null; occurrence?: string; day?: string; onClose: () => void }) => {
-  const { t } = useKanti()
+  const { t, prefs, setPrefs } = useKanti()
   const { actions, own } = useVault()
   const start0 = event ? (occurrence && event.start.slice(0, 10) !== occurrence ? shiftTo(event, occurrence).start : event.start) : `${day || zurichToday()}T09:00`
   const end0 = event ? (occurrence && event.start.slice(0, 10) !== occurrence ? shiftTo(event, occurrence).end : event.end) : `${day || zurichToday()}T10:00`
@@ -241,7 +241,7 @@ export const EventDialog = ({ event, occurrence, day, onClose }: { event?: Calen
   const [allDay, setAllDay] = useState(event?.allDay ?? false)
   const [start, setStart] = useState(allDay ? start0.slice(0, 10) : start0.slice(0, 16))
   const [end, setEnd] = useState(allDay ? end0.slice(0, 10) : end0.slice(0, 16))
-  const [calendarId, setCalendarId] = useState(event?.calendarId || own.calendar.calendars[0]?.id || 'personal')
+  const [calendarId, setCalendarId] = useState(event?.calendarId || calendarForNewEvent(own.calendar.calendars, prefs.lastCalendar) || 'personal')
   const [location, setLocation] = useState(event?.location || '')
   const [notes, setNotes] = useState(event?.notes || '')
   const [recurrence, setRecurrence] = useState<Recurrence>(event?.recurrence || 'none')
@@ -276,7 +276,11 @@ export const EventDialog = ({ event, occurrence, day, onClose }: { event?: Calen
       onClose={onClose}
       ready={title.trim() !== '' && endOk && untilOk}
       saveLabel={t.saveEvent}
-      onSave={() => actions.saveEvent(next, event ? `${event.id}@${occurrence || event.start.slice(0, 10)}` : null, detachedId, session)}
+      onSave={async () => {
+        const saved = await actions.saveEvent(next, event ? `${event.id}@${occurrence || event.start.slice(0, 10)}` : null, detachedId, session)
+        if (saved && !event) setPrefs({ lastCalendar: next.calendarId })
+        return saved
+      }}
     >
       <Field label={t.eventTitle}><input value={title} maxLength={240} onChange={(event_) => setTitle(event_.target.value)} autoFocus /></Field>
       <Toggle checked={allDay} onChange={toggleAllDay} label={t.allDayEvent} />
