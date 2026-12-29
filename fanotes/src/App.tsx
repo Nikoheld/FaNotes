@@ -4964,7 +4964,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const later = (taken: boolean) => {
       if (famdTouched && !written && tab && activePathRef.current === path) {
         bringInkRef.current(path)
-        void refreshNoteTextFieldsRef.current()
+        // Not while the page grew here: the boxes of the file can still have their places on the smaller one (GrownMarks).
+        if (!drawingDirtyRef.current && grownLinksRef.current?.path !== path) void refreshNoteTextFieldsRef.current()
       }
       return taken
     }

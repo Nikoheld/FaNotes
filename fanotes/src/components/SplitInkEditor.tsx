@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { DrawingBoard } from './DrawingBoard'
 import type { DrawingBoardHandle, DrawingBoardProps, DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
 import { registerCloseSaver } from '../lib/closeSavers'
@@ -107,31 +107,33 @@ export function SplitInkEditor({
   if (!ready) return null
   const document = ready.document
   return (
-    <DrawingBoard
-      key={`${noteName}:${boardTurn}`}
-      externalInkSeq={arrived}
-      onExternalInkRefused={() => setRefused((current) => current + 1)}
-      ref={boardRef}
-      settings={settings}
-      drawingId={document?.id}
-      initialDrawingJson={document?.drawingJson}
-      packedInk={document?.packedInk}
-      inkVersion={document ? document.inkVersion : null}
-      title={`Handschrift · ${title}`}
-      inline
-      inputActive
-      pagePaperStyle={paper}
-      sectionsEnabled
-      // Never the board of the open note: a save that ends when the note has become that one sends its board to the file.
-      boardKey={-1}
-      notePath={path}
-      onSaveDrawing={(payload) => onSaveDrawing(payload, payload.notePath ?? path)}
-      onClose={() => undefined}
-      onInsertMarkdown={() => false}
-      onSettingsChange={() => undefined}
-      onDirtyChange={noteDirty}
-      onUnsavedInk={onUnsavedInk}
-      onOpenGlyphenWerk={() => undefined}
-    />
+    <Fragment key={boardTurn}>
+      <DrawingBoard
+        key={noteName}
+        externalInkSeq={arrived}
+        onExternalInkRefused={() => setRefused((current) => current + 1)}
+        ref={boardRef}
+        settings={settings}
+        drawingId={document?.id}
+        initialDrawingJson={document?.drawingJson}
+        packedInk={document?.packedInk}
+        inkVersion={document ? document.inkVersion : null}
+        title={`Handschrift · ${title}`}
+        inline
+        inputActive
+        pagePaperStyle={paper}
+        sectionsEnabled
+        // Never the board of the open note: a save that ends when the note has become that one sends its board to the file.
+        boardKey={-1}
+        notePath={path}
+        onSaveDrawing={(payload) => onSaveDrawing(payload, payload.notePath ?? path)}
+        onClose={() => undefined}
+        onInsertMarkdown={() => false}
+        onSettingsChange={() => undefined}
+        onDirtyChange={noteDirty}
+        onUnsavedInk={onUnsavedInk}
+        onOpenGlyphenWerk={() => undefined}
+      />
+    </Fragment>
   )
 }
