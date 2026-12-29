@@ -34,6 +34,49 @@ __export(audit_rules_entry_exports, {
 });
 module.exports = __toCommonJS(audit_rules_entry_exports);
 
+// electron/windowsNames.mjs
+var marker = /^\.fnw([1-9][0-9]*)?-/u;
+var devices = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])$/iu;
+var punctuation = '<>:"|?*';
+var quote = "‛";
+var pairs = [...punctuation].map((c) => [c, String.fromCharCode(c.charCodeAt(0) + 65248)]);
+for (let i = 1; i < 32; i++) pairs.push([String.fromCharCode(i), String.fromCharCode(9216 + i)]);
+pairs.push([".", "．"], [" ", "␠"], ["~", "～"]);
+var substitute = new Map(pairs);
+var original = new Map(pairs.map(([a, b]) => [b, a]));
+var isUnsafeWindowsName = (name) => !name || /[<>:"|?*\0-\x1f]|[. ]$/u.test(name) || devices.test(name.split(".")[0].trim());
+var needsWindowsName = (name) => isUnsafeWindowsName(name) || /~\d/u.test(name);
+function windowsName(name, slot = 0) {
+  if (!slot && !needsWindowsName(name)) return name;
+  if (!slot && devices.test(name.split(".")[0].trim())) slot = 1;
+  let out = ".fnw" + (slot || "") + "-";
+  let offset = 0;
+  for (const c of name) {
+    offset += c.length;
+    if (c === quote || original.has(c)) out += quote + c;
+    else if ((c === "." || c === " ") && offset < name.length) out += c;
+    else out += substitute.get(c) ?? c;
+  }
+  return out;
+}
+function originalName(name) {
+  const match = marker.exec(name);
+  if (!match || /[\\/\0]/u.test(name)) return name;
+  let out = "";
+  let quoted = false;
+  for (const c of name.slice(match[0].length)) {
+    if (!quoted && c === quote) {
+      quoted = true;
+      continue;
+    }
+    out += quoted ? c : original.get(c) ?? c;
+    quoted = false;
+  }
+  if (!out || out.startsWith(".") || quoted || windowsName(out, Number(match[1] || 0)) !== name) return name;
+  return out;
+}
+var originalPath = (path) => path.includes(".fnw") ? path.split("/").map(originalName).join("/") : path;
+
 // src/lib/hyperlinks.ts
 var LINKABLE_FILE = /\.(md|markdown|pdf|docx?|rtf|odt|pptx?|odp|xlsx?|ods|story)$/iu;
 var LINKABLE_FILE_OR_PAGE = /\.(md|markdown|famd|pdf|docx?|rtf|odt|pptx?|odp|xlsx?|ods|story)$/iu;
@@ -89,7 +132,7 @@ var linkNames = (tree, linkable, namesFile) => {
   const former = files.flatMap((entry) => (entry.formerPaths ?? []).map((name) => ({ name, path: entry.relativePath }))).filter(({ name }) => linkable.test(name));
   const taken = new Set(namesFile ? former.map(({ name }) => fold(name)) : []);
   return [
-    ...files.filter((entry) => linkable.test(entry.relativePath) && !(entry.archivePath && taken.has(fold(entry.relativePath)))).map((entry) => ({ name: entry.relativePath, path: entry.relativePath })),
+    ...files.filter((entry) => linkable.test(entry.relativePath) && !(entry.archivePath && taken.has(fold(entry.relativePath)))).map((entry) => ({ name: originalPath(entry.relativePath), path: entry.relativePath })),
     ...former
   ];
 };
@@ -122,7 +165,7 @@ var findLinkedFile = (target, anchor, sourcePath, tree, linkable) => {
   }
   const order = pageFromAnchor(anchor) === null ? [".md", ".markdown", ".famd", ".pdf"] : [".pdf", ".md", ".markdown", ".famd"];
   const names = hasExtension ? [wanted] : [...order, ".story"].filter((extension) => linkable.test(extension)).map((extension) => `${wanted}${extension}`);
-  const parent = sourcePath.split("/").slice(0, -1).join("/");
+  const parent = originalPath(sourcePath).split("/").slice(0, -1).join("/");
   const relative = wanted.startsWith(".");
   for (const base of relative ? [parent] : ["", parent]) {
     for (const name of names) {
@@ -202,15 +245,15 @@ var maskFences = (source) => {
     let hide = false;
     if (fence) {
       const token = fence[1] ?? "";
-      const marker = token[0] ?? "";
+      const marker2 = token[0] ?? "";
       const rest = fence[2] ?? "";
       if (!fenceMarker) {
-        if (marker !== "`" || !rest.includes("`")) {
-          fenceMarker = marker;
+        if (marker2 !== "`" || !rest.includes("`")) {
+          fenceMarker = marker2;
           fenceLength = token.length;
           hide = true;
         }
-      } else if (marker === fenceMarker && token.length >= fenceLength && rest.trim() === "") {
+      } else if (marker2 === fenceMarker && token.length >= fenceLength && rest.trim() === "") {
         fenceMarker = "";
         fenceLength = 0;
         hide = true;
@@ -280,10 +323,10 @@ var parseConflictCopyPath = (path) => {
   const { directory, stem, extension } = splitPath(path);
   const match = COPY_STEM.exec(stem);
   if (!match) return null;
-  const [, original, device, year, month, day, hour, minute] = match;
+  const [, original2, device, year, month, day, hour, minute] = match;
   const when = new Date(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute));
   return {
-    originalPath: `${directory}${original}${extension}`,
+    originalPath: `${directory}${original2}${extension}`,
     device: device.trim(),
     at: Number.isFinite(when.getTime()) ? when.toISOString() : null,
     copyStem: `${directory}${stem}`
