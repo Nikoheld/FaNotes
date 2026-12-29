@@ -29,7 +29,9 @@ export type PdfFormField = {
   lineGap?: number
   /** Comb: number of character boxes. */
   cells?: number
-  /** Room above a single line up to the next print, fraction of the page height at `quarter`. */
+  /** Unruled answer, aligned to the printed item instead of raised above a rule. */
+  exerciseSize?: number
+  /** Room above a single line up to the next print. */
   room?: number
   /** Typical height of the print on this page in points; typed text is not made much larger than it. */
   em?: number
@@ -57,6 +59,9 @@ export type RawFormField = {
   lineCount?: number
   lineGap?: number
   cells?: number
+  /** Unruled answer, aligned to the printed item instead of raised above a rule. */
+  exerciseSize?: number
+  /** Room above a single line up to the next print. */
   room?: number
   source: PdfFormSource
   confidence: number

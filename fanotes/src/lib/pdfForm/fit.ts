@@ -51,8 +51,8 @@ export const fitFormField = (field: PdfFormField, page: FormPageSize): NoteTextF
   if (kind === 'line') {
     const rule = field.baseline ?? y + h
     // About 70 % of the free room above the rule, and not much larger than the page's print.
-    const size = clamp((field.room ?? h) * heightPt * 0.7, 7, Math.min(16, em * 1.25))
-    const baseline = rule - Math.max(1.2, size * 0.14) / heightPt
+    const size = field.exerciseSize ?? clamp((field.room ?? h) * heightPt * 0.7, 7, Math.min(16, em * 1.25))
+    const baseline = field.exerciseSize ? rule : rule - Math.max(1.2, size * 0.14) / heightPt
     const strip = (size * LINE_HEIGHT) / heightPt
     return { kind, x, y: Math.max(0, baseline - strip * 0.8), w, h: strip, size: store(size), baseline }
   }

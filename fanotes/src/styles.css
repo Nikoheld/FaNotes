@@ -2263,7 +2263,9 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .pdf-form-layer.is-probing .pdf-form-field { pointer-events: auto; }
 .pdf-note-page.is-form-hover { cursor: text; }
 .pdf-note-page.is-form-hover-check { cursor: pointer; }
-.pdf-form-ghost { position: absolute; inset: 0; pointer-events: none; }
+/* Passing over a field while reading should not flash the sample. Clicks still work immediately. */
+.pdf-form-ghost { position: absolute; inset: 0; pointer-events: none; animation: pdf-form-preview 0s 120ms backwards; }
+@keyframes pdf-form-preview { from { visibility: hidden; } to { visibility: visible; } }
 .pdf-form-ghost-outline {
   position: absolute;
   box-sizing: border-box;
