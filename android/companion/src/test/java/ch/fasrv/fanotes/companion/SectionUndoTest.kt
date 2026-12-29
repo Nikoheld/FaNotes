@@ -171,6 +171,48 @@ class SectionUndoTest {
         assertEquals(low, reopen(editor, "Dropped").boxes().first())
     }
 
+    // ---- a box the user moves after a step ---------------------------------------------------------------------------
+
+    /** [box] dragged to [top] px of the paper (nothing above or left of it has grown). */
+    private fun NoteEditorController.dragBox(id: String, top: Double, x: Double = 0.4) { moveTextField(id, ch.fasrv.fanotes.desk.NoteLinkPoint(1, x, top / doc().sourceHeight)); assertEquals(px(top), topOf(id)) }
+    private fun NoteEditorController.topOf(id: String) = boxes().single { it[0] == id }[2] as Long
+
+    @Test fun aBoxDraggedToItsNarrowestOrWidestKeepsThatWidth() {
+        for ((index, width) in listOf(0.5, 0.05, 1.0).withIndex()) {
+            val editor = open("Width$index", two(), listOf(box("low", 0.8, "low")))
+            fun now() = editor.textFields.single().width
+            editor.placeSection(0.02, false)
+            editor.resizeTextField("low", width); val meant = now()
+            assertEquals(width.coerceIn(0.12, 0.92), meant, 1e-9)
+            repeat(2) { editor.undo(); assertEquals("undo, $width", meant, now(), 1e-6); editor.redo(); assertEquals("redo, $width", meant, now(), 1e-6) }
+            editor.undo()
+            assertEquals("reopened, $width", meant, reopen(editor, "Width$index").textFields.single().width, 1e-6)
+        }
+    }
+
+    @Test fun aBoxChangedInAnOpenedSectionKeepsThatBehindTheFoldToo() {
+        val editor = open("Opened", two(), listOf(box("in", 0.3, "in")))
+        editor.toggleSection("a"); editor.toggleSection("a")
+        editor.dragBox("in", 600.0); editor.resizeTextField("in", 0.5)
+        val meant = editor.boxes()
+        repeat(2) {
+            editor.undo(); editor.undo(); assertEquals("undo", meant, editor.boxes())
+            editor.redo(); editor.redo(); assertEquals("redo", meant, editor.boxes())
+        }
+        editor.undo(); editor.undo()
+        assertEquals("reopened", meant, reopen(editor, "Opened").boxes())
+    }
+
+    /** Made narrow by the user, a title's box is no longer as the dissolve made it: the undo leaves it. */
+    @Test fun aTitlesBoxMadeNarrowStaysThroughTheUndo() {
+        val editor = open("NarrowTitle", two())
+        editor.removeSection("a")
+        val made = editor.textFields.single()
+        editor.resizeTextField(made.id, 0.05)
+        editor.undo()
+        assertEquals(0.12, editor.textFields.single().width, 1e-9)
+    }
+
     // ---- a title typed after a step --------------------------------------------------------------------------------
 
     private fun titleAfter(name: String, step: NoteEditorController.() -> Unit) {

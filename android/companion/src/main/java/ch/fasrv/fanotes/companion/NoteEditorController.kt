@@ -762,20 +762,19 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             val left = SheetFrame(from)
             val frame = SheetFrame(to)
             val now = editor.fields
-            val hidden = ch.fasrv.fanotes.ink.hiddenSectionTextBoxIds(from)
             var spare = emptyList<String>()
             if (step == null) {
                 if (left != frame) editor.withBoxes(now.map { placedOn(it, BoxPlace.of(it, left), frame) })
             } else if (back) {
                 spare = step.made.filter { made -> editor.field(made.id)?.let { made.untouched(it, left) } == true }.map { it.id }
-                val places = step.boxes(now, back = true, left, frame, hidden)
+                val places = step.boxes(now, back = true, left, frame)
                 step.made = step.made.map { made -> editor.field(made.id)?.let { made.seen(it, left) } ?: made }
                 step.after = BoxSide(left, now)
                 editor.withBoxes(places)
                 spare.forEach { if (selectedTextField == it) selectedTextField = null; editor.delete(it) }
                 step.before = BoxSide(frame, editor.fields)
             } else {
-                val places = step.boxes(now, back = false, left, frame, hidden)
+                val places = step.boxes(now, back = false, left, frame)
                 step.before = BoxSide(left, now)
                 editor.withBoxes(places)
                 for (made in step.made) editor.putBack(placedOn(made.last, made.place, frame))
