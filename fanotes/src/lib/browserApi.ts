@@ -599,14 +599,19 @@ export function createBrowserApi(): FaNotesApi {
   const resolveStored = (logical: string, allowMissing = false) => resolveWebStoredPath(folderLocations, logical, storedExists, allowMissing)
   const persistFolderLocations = () => setMeta('folderLocations', folderLocations)
   // Whose `X.famd` is while a PDF and a text note share a name (famdOwnerWeb.ts). Only shares ask.
+  const readableArchive = (archivePath: string) => {
+    const info = archives.list().find((item) => item.archivePath === archivePath)
+    if (!info || info.previewOnly) throw new Error('Das Archiv ist nicht lesbar.')
+    return info
+  }
   const famdOwners = createWebFamdOwners({
     files,
     assets,
     archiveText: async (archivePath) => {
-      const info = archives.list().find((item) => item.archivePath === archivePath)
-      if (!info || info.previewOnly) throw new Error('Das Archiv ist nicht lesbar.')
+      const info = readableArchive(archivePath)
       return info.kind === 'markdown' ? await archives.readText(info.logicalPath) ?? '' : null
     },
+    pdfArchive: async (archivePath) => readableArchive(archivePath).kind === 'pdf',
   })
   /** Archive notes are read-only in the browser: every write to one of their paths (or to the legacy file beside it) is refused. */
   const refuseArchiveWrite = (path: string) => {

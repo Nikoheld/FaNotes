@@ -2936,6 +2936,11 @@ const famdOwners = createFamdOwners({
     if (summary.kind !== 'markdown') return null
     return Buffer.from(await (await fanoteStore.readFanoteFile(file)).archive.read(fanoteLayout.ENTRY.noteMd)).toString('utf8')
   },
+  pdfArchive: async (relative) => {
+    const summary = await fanoteStore.peekFanote(await looseFile(relative))
+    if (summary.error) throw new Error(`Cannot read the archive: ${summary.error}`)
+    return summary.kind === 'pdf'
+  },
   writeNew: async () => { throw new Error('Nothing is written here.') },
 })
 

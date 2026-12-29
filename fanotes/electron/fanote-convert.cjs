@@ -304,6 +304,8 @@ const createConverter = (config = {}) => {
   /** Vault paths this converter removed in the current call (legacy files, or archives moved into the backup): the
    * renderer marks them deleted for sync before the next cycle (otherwise sync takes them for vanished). */
   let removedNow = new Set()
+  /** What the window has open during the current call. */
+  let openNow = new Set()
 
   // Journal ----------------------------------------------------------------------------------------------------------
 
@@ -460,12 +462,41 @@ const createConverter = (config = {}) => {
   }
 
   /**
+   * Whether the main file is still the note `item` was planned for: another document can have the name by now, and gets nothing of
+   * it. A PDF: the same bytes. A typed note may have been edited: it claims the handwriting of `item` (11.3), or still has at least
+   * half of the lines it was planned with. False in doubt: the handwriting becomes a page of its own then.
+   */
+  const isStill = async (root, item) => {
+    const main = await at(root, item.mainPath)
+    const planned = item.legacy[item.mainPath]
+    if (item.kind !== 'markdown') return await hashFileStreaming(main).catch(unlessMissing(null)) === planned
+    const bytes = await fsp.readFile(main).catch(unlessMissing(null))
+    if (!bytes) return false
+    if (sha256(bytes) === planned) return true
+    const now = bytes.toString('utf8')
+    const relative = item.entries[layout.ENTRY.noteFamd]
+    const kept = item.ownInk ? abs(root, `${BACKUP_ROOT}/${item.ownInk.backup}`) : relative && backupPathOf(root, item, relative)
+    const famd = kept ? await fsp.readFile(kept, 'utf8').catch(unlessMissing(null)) : null
+    if (famd !== null && claimsInk(famd, now)) return true
+    const old = await fsp.readFile(backupPathOf(root, item, item.mainPath)).catch(unlessMissing(null))
+    const lines = (text) => text.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)
+    const wanted = lines(old && sha256(old) === planned ? old.toString('utf8') : '')
+    const there = new Set(lines(now))
+    return wanted.length > 0 && wanted.filter((line) => there.has(line)).length * 2 >= wanted.length
+  }
+
+  /**
    * What the new plan of a note has to take over from its last one (`before`): what `keepOwnInk` found, or, of a note that was
    * given up or left out, what it had from the backup. Of one converted back only while the copy lies there as it was put there.
+   * Null when its name has another document by now (`leaveStrangers` ran before).
    */
   const ownOf = async (root, before) => {
-    if (before?.state === 'superseded') return before
-    if (!before?.fromBackup || !['failed', 'excluded', 'reverted'].includes(before.state)) return null
+    if (before?.state === 'superseded') {
+      if (!before.ownInk && !before.ownSide) return null
+      if (!await isStill(root, before)) throw errorOf('EAGAIN', `${before.mainPath}: what the earlier note of this name had cannot be put back now`)
+      return before
+    }
+    if (!before?.fromBackup || !['failed', 'excluded', 'reverted'].includes(before.state) || !await isStill(root, before)) return null
     const own = {}
     for (const [name, entry] of [['ownInk', layout.ENTRY.noteFamd], ['ownSide', layout.ENTRY.sidePages]]) {
       const relative = before.entries[entry]
@@ -480,7 +511,32 @@ const createConverter = (config = {}) => {
   }
   const isCopy = async (root, item, place, sha) => Boolean(place) && await hashFileStreaming(await at(root, place, item.mainPath)).catch(unlessMissing(null)) === sha
 
+  /** The last item of every note. */
+  const lastItems = (journal) => [...new Map((journal?.items ?? []).map((item) => [item.mainPath, item])).values()]
+
+  /**
+   * Notes that wait to be planned again and whose name has another document by now: what they have from the backup only becomes a page
+   * (or side pages) of its own beside it, and the settings say so (`left`). Before the vault is read, so that it is planned at once.
+   */
+  const leaveStrangers = async (root, journal) => {
+    for (const item of lastItems(journal)) {
+      if (item.left || !(item.ownInk || item.ownSide || item.fromBackup) || !['failed', 'excluded', 'reverted', 'superseded'].includes(item.state)) continue
+      try {
+        if ((await locatorFor(root)).offlineUnder(item.mainPath) || !await exists(path.dirname(await at(root, item.mainPath))) || await isStill(root, item)) continue
+        // Written back by the undo, or in an archive that was verified: not in the backup only.
+        if (item.state !== 'reverted' && !(item.state === 'failed' && item.failedAt === 'verified')) await giveBackOwn(root, journal, item)
+        item.left = true
+        journal.touch()
+      } catch (error) {
+        if (!isFileError(error)) throw error
+        cfg.log('fanote conversion: what an earlier note of a name had cannot be put back now', { path: item.mainPath, error: String(error.message || error) })
+      }
+    }
+    if (journal?.dirty) await journal.flush()
+  }
+
   const planItems = async (root, journal, migrationId, naming, claimed, options = {}) => {
+    await leaveStrangers(root, journal)
     const loc = await locatorFor(root)
     const scan = await scanVault(root, loc)
     if (scan.duplicates.length) cfg.log('fanote conversion: a name exists in two locations of a linked folder; the first location is used', { paths: scan.duplicates.slice(0, 50) })
@@ -512,10 +568,10 @@ const createConverter = (config = {}) => {
     const items = []
     /** Copies of handwriting that its note takes in again (`dropCopies`): no pages of their own while the note is there and nobody changed them. */
     const copies = new Set()
-    for (const last of new Map((journal?.items ?? []).map((item) => [item.mainPath, item])).values()) {
+    for (const last of lastItems(journal)) {
       const relative = last.entries[layout.ENTRY.noteFamd]
       const place = last.back?.[relative] ?? last.giving?.[relative]
-      if (!place || place === relative || !scan.files.has(last.mainPath) || last.state === 'removed' || (last.state === 'superseded' && !last.ownInk)) continue
+      if (!place || place === relative || !scan.files.has(last.mainPath) || last.state === 'removed' || last.left || (last.state === 'superseded' && !last.ownInk)) continue
       // Not known now: it waits like its note.
       if (await isCopy(root, last, place, last.legacy[relative]).catch((error) => { if (!isFileError(error)) throw error; return true })) copies.add(place)
     }
@@ -696,14 +752,17 @@ const createConverter = (config = {}) => {
 
   // Per note ---------------------------------------------------------------------------------------------------------
 
-  /** The note and its `.famd`, also one that was not there when the note was planned. */
+  /** The copies of what a note has from the backup, beside it under names of their own (`dropCopies`). */
+  const copiesOf = (item) => Object.entries({ ...item.giving, ...item.back }).filter(([relative]) => !holdsFile(item, relative))
+  /** The note and its `.famd`, also one that was not there when the note was planned, and the copies that go with it. */
   const lockPathsOf = (item) => {
     const planned = item.entries[layout.ENTRY.noteFamd]
     const { dir, stem } = splitStem(item.mainPath)
-    return [...new Set([item.mainPath, ...(planned ? [planned] : item.kind === 'story' ? [] : [`${dir}${stem}.famd`])])]
+    return [...new Set([item.mainPath, ...(planned ? [planned] : item.kind === 'story' ? [] : [`${dir}${stem}.famd`]), ...copiesOf(item).map(([, place]) => place)])]
   }
-  /** Saved moments ago, side pages included. */
+  /** Saved moments ago, side pages included, or a copy that would go is open in the window. */
   const isBusy = async (item) => {
+    if (copiesOf(item).some(([, place]) => openNow.has(fold(place)))) return true
     for (const relative of [...lockPathsOf(item), ...(item.kind === 'pdf' ? sidePagesOf(item.mainPath) : [])]) if (await cfg.isBusy(relative)) return true
     return false
   }
@@ -788,6 +847,10 @@ const createConverter = (config = {}) => {
    * kill it is known whose copy that is. What was put there once is the user's and is never put there again.
    */
   const giveBackOwn = async (root, journal, item) => {
+    // Found for a new plan that is not made.
+    for (const own of [item.ownInk, item.ownSide]) if (own) item.fromBackup = { ...item.fromBackup, [own.path]: own.backup }
+    delete item.ownInk
+    delete item.ownSide
     for (const relative of Object.keys(item.fromBackup ?? {})) {
       if (item.back?.[relative] !== undefined) continue
       const sha = item.legacy[relative]
@@ -820,11 +883,17 @@ const createConverter = (config = {}) => {
       return false
     }
   }
-  /** The archive has them by now, byte for byte. One that somebody changed since stays. */
+  /**
+   * The archive has them by now, byte for byte. One that somebody changed since stays. The caller has their locks, and the last look
+   * and the delete are one step: nothing this process saves can come in between.
+   */
   const dropCopies = async (root, item) => {
-    for (const [relative, place] of Object.entries({ ...item.giving, ...item.back })) {
-      if (holdsFile(item, relative) || !await isCopy(root, item, place, item.legacy[relative])) continue
-      await fsp.unlink(await at(root, place, item.mainPath))
+    for (const [relative, place] of copiesOf(item)) {
+      const file = await at(root, place, item.mainPath)
+      try {
+        if (sha256(fs.readFileSync(file)) !== item.legacy[relative]) continue
+        fs.unlinkSync(file)
+      } catch (error) { unlessMissing(null)(error); continue }
       removedNow.add(place)
     }
     delete item.giving
@@ -1445,12 +1514,14 @@ const createConverter = (config = {}) => {
    * the renderer calls it once per batch of 50 and syncs in between. Returns the progress summary plus
    * `{ converted, deferred, stopped, empty, skipped, removedPaths }`. `removedPaths` lists the vault paths this call
    * removed (legacy files, archives moved into the backup); the renderer marks them deleted for sync.
-   * Options: `exclude` (shared roots), `maxArchiveBytes`, `explicit` (see planItems), `stragglers`, `listCopies` (see listWaits).
+   * Options: `exclude` (shared roots), `maxArchiveBytes`, `explicit` (see planItems), `stragglers`, `listCopies` (see listWaits),
+   * `open` (the notes the window shows: a copy that would go with its note is not taken away under the pen, the note waits).
    */
-  const runBatch = async (root, { limit = BATCH_SIZE, stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false, listCopies = {} } = {}) => {
+  const runBatch = async (root, { limit = BATCH_SIZE, stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false, listCopies = {}, open: openNotes = [] } = {}) => {
     if (running.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     running.add(root)
     removedNow = new Set()
+    openNow = new Set(openNotes.map(fold))
     locators.delete(root)
     stayingWorksheets.delete(root)
     try {
@@ -1632,8 +1703,7 @@ const createConverter = (config = {}) => {
     const open = runs.filter((run) => !run.revertedAt).length
     // Handwriting and side pages that could not go back to their place, as long as they are there.
     const apart = []
-    const last = new Map(journal.items.map((item) => [item.mainPath, item]))
-    for (const item of last.values()) {
+    for (const item of new Set([...lastItems(journal), ...journal.items.filter((item) => item.left)])) {
       if (!['failed', 'excluded', 'reverted', 'superseded'].includes(item.state)) continue
       for (const [relative, place] of Object.entries(item.back ?? {})) {
         if (relative === place) continue
@@ -2405,6 +2475,7 @@ const runOptions = (options) => ({
   exclude: Array.isArray(options?.exclude) ? options.exclude.filter((value) => typeof value === 'string' && value.length <= 1024).slice(0, 10_000) : [],
   maxArchiveBytes: Number.isFinite(Number(options?.maxArchiveBytes)) && Number(options.maxArchiveBytes) > 0 ? Math.floor(Number(options.maxArchiveBytes)) : 0,
   explicit: options?.explicit === true,
+  open: Array.isArray(options?.open) ? options.open.filter((value) => typeof value === 'string' && value.length <= 1024).slice(0, 10_000) : [],
   listCopies: listCopiesOf(options),
 })
 

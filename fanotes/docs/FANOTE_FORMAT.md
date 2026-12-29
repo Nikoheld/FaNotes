@@ -202,7 +202,9 @@ read its contents through the format core.
   removes the friend's copy. See decision 0.5.
   - **`X.md` and `X.pdf` side by side:** a share, by link or with a person, takes `X.famd` along only with the one it belongs to
     (11.3 and 11.6; `src/lib/sync/shareOwner.ts`, desktop and web app). While nobody can say whose it is, it goes along as before,
-    because the note shows it too. When a file of the name cannot be read, nothing is sent this time. An `X.famd` that an older
+    because the note shows it too. When a file of the name cannot be read, nothing is sent this time.
+    The same when `X.pdf` is an archive already and `X.md` is still loose: an `X.famd` that is the PDF's by rule 1 of
+    "Handwriting beside a converted PDF" does not go along with the note. An `X.famd` that an older
     version sent with the wrong one stays with the friend as it is; what the friend changes in it never reaches the owner's file.
   - **A damaged `.famd`** (`electron/famdDamage.mjs`: empty, full of zeros, cut off, or without a payload beside a note or PDF) is not
     sent. The last whole version stays on the page and with the friend, and the share says "Wird nicht aktualisiert". A payload of a
@@ -1161,7 +1163,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
       the same value, also fields the reader does not know. Lists are compared as sets of whole items (two equal items
       count twice), never by id alone: a stroke that was moved or recoloured is another one. The size and origin of the
       page (`sourceWidth`, `sourceHeight`, `sourceOriginX`, `sourceOriginY`) and `pdfFrame` must be the same, and missing
-      in both or in none, since they say where the strokes lie. Not compared, because they are no content: `updatedAt`,
+      in both or in none, since they say where the strokes lie. In doubt the answer is no: either file is damaged, cut off,
+      full of zeros or of a schema or header version the reader does not know, or a page number of side pages is there
+      twice. Fields the reader does not know count at every depth, down to a single point. Not compared, because they are no content: `updatedAt`,
       `pageStats`, `inkHistory` and what the merge calls derived (`INK_DERIVED` in `src/lib/sync/autoMerge.ts`:
       `searchTranscript`, `transcriptUpdatedAt`, `transcriptMode`, `recognitionPreference`, `detectedRecognitionMode`,
       `mathSolverEnabled`, `mathSolverHistory`, `overlayQuality`, `overlayQualityZoom`). New items and new fields are welcome. The archive as it was goes
@@ -1187,8 +1191,17 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
       out because it is in a share by now, or its main file is gone), its own files go from the backup back into the vault, and nothing is
       written over: to their place when it is free and the handwriting is known as the note's there, else handwriting as a
       page of its own, `X (Handschrift).famd`, and side pages as `.fanotes/pdf-side/X (andere Fassung).pdf.famd`. Settings lists them.
-      If that is not possible now, the run stays open. The next plan of the note takes its own files again, and a copy
-      nobody changed goes once the archive has it. In a folder that is read-only by now they wait in the backup for that plan.
+      If that is not possible now, the run stays open. In a folder that is read-only by now they wait in the backup.
+
+      The next plan of the note takes its own files again, but only while the main file is **still that note**: a PDF by its
+      hash. A typed note may have been edited: it claims the handwriting (step 3 above), or at least half of its lines of the
+      time it was planned (trimmed, without empty ones) are still there. Otherwise another document has the name by now and
+      gets nothing of it: what was in the backup only goes into the vault as above, a copy that lies there stays, becomes a
+      page of its own, and Settings goes on listing it. The same when the main file is replaced before the note is planned again.
+
+      A copy nobody changed goes once the archive has it. Not while it is open in any column or window, or was saved less than
+      15 s ago: the note waits then. The conversion holds the lock of the copy, and compares its hash and deletes it in one step
+      under that lock, so that no save can come in between.
    5. The rules are the same with the roles swapped: the typed note keeps its own `.famd` when the PDF's ink is written over
       it, and ink a note claims goes into that note, whether its text is still loose or in its archive already, and whatever
       that archive is called.
