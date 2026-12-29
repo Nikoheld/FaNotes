@@ -770,6 +770,26 @@ const waiting = async (scene) => {
   await fsp.rm(path.join(root, placeOf(scene)))
   return root
 }
+const ROUNDS = 12
+/** One start with a limit on its rounds: a run that never ends is a red case here, not one that hangs. */
+const bounded = async (root, options = {}, extra = {}) => {
+  let rounds = 0
+  const result = await converter({ onBatch: async () => { if ((rounds += 1) >= ROUNDS) throw new Error(`${ROUNDS} rounds`) }, ...extra }).convertVault(root, options).catch((error) => ({ error: error.message }))
+  return result.error ?? (result.finished || result.empty ? 'ended' : 'not finished')
+}
+/** What can happen to a file in the backup. */
+const DAMAGE = {
+  gone: (file) => fsp.rm(file),
+  'full of zeros': async (file) => { const { size } = await fsp.stat(file); await fsp.rm(file); await fsp.writeFile(file, Buffer.alloc(size)) },
+  'cut off': async (file) => { const data = await fsp.readFile(file); await fsp.rm(file); await fsp.writeFile(file, data.subarray(0, data.length >> 1)) },
+}
+const stateOf = async (root, file) => (await has(root, file) ? sha(await read(root, file)) : 'gone')
+/** The backup of what is in the backup only is damaged: which file, and how it is now. */
+const losing = async (root, scene, damage) => {
+  const file = `.fanotes/legacy-backup/${(await lastItem(root, scene.main)).fromBackup[placeOf(scene)]}`
+  await damage(path.join(root, file))
+  return { file, before: await stateOf(root, file) }
+}
 /** Every way a waiting note is not converted after all. */
 const LEFT = {
   'the next start': (root) => converter().convertVault(root),
@@ -780,8 +800,8 @@ const LEFT = {
 /** Nothing of the old note is at its old place or in the new document: it is a page or a file of its own, and the settings say so. */
 const asStranger = async (root, scene, label, ids = [scene.own], homes = [scene.home], places_ = [placeOf(scene)], reports = ids.length) => {
   const at = await places(root)
-  const apart = (await converter().status(root)).apart ?? []
-  const wrong = []
+  const { apart = [], lost = [] } = await converter().status(root)
+  const wrong = lost.map((entry) => `${label}: reported as missing: ${JSON.stringify(entry)}`)
   for (const [index, id] of ids.entries()) {
     const file = path.join(root, places_[index])
     if (await has(root, places_[index]) && idsOf(await fsp.readFile(file, 'utf8')).includes(id)) wrong.push(`${label}: ${id} is at its old place beside another document`)
@@ -850,6 +870,7 @@ for (const [what, scene] of Object.entries(GIVEN_UP)) {
       if (deleted) {
         for (let starts = 0; starts < 2; starts += 1) await start('conversion', root)
         if (inAny(await places(root), scene.own, ...VISIBLE)) wrong.push(`${end}: deleted by the user, and there again`)
+        if ((await converter().status(root)).lost?.length) wrong.push(`${end}: deleted by the user, and reported as missing`)
         continue
       }
       const check = async (vault, label) => {
@@ -860,6 +881,62 @@ for (const [what, scene] of Object.entries(GIVEN_UP)) {
       }
       await check(await copyOf(root), end)
       if (end === 'given up') await everyKill('conversion', '', (vault, label) => check(vault, `${end}, ${label}`), (vault) => fsp.cp(root, vault, { recursive: true, preserveTimestamps: true }))
+    }
+    assert.deepEqual(wrong, [])
+  })
+  test(`${what}: back at its place, its backup is lost, then another document gets the name: it moves all the same`, async () => {
+    const wrong = []
+    const made = await waiting(scene)
+    for (const end of ['given up', 'converted back', 'left out']) for (const [how, damage] of Object.entries(DAMAGE)) {
+      const root = await copyOf(made)
+      await LEFT[end](root, scene)
+      const { file, before } = await losing(root, scene, damage)
+      await otherDocument(root, scene.main)
+      const check = async (vault, label) => {
+        for (let starts = 0; starts < 2; starts += 1) assert.equal(await bounded(vault), 'ended', label)
+        await importOnce(vault)
+        wrong.push(...await asStranger(vault, scene, `${end}, ${how}, ${label}`))
+        if (await stateOf(vault, file) !== before) wrong.push(`${end}, ${how}, ${label}: the damaged backup was changed`)
+      }
+      await check(await copyOf(root), 'the next starts')
+      // Also right after the journal was written, before the move.
+      if (how === 'gone') await everyKill('conversion', '', check, (vault) => fsp.cp(root, vault, { recursive: true, preserveTimestamps: true }))
+    }
+    assert.deepEqual(wrong, [])
+  })
+  test(`${what}: in the backup only, and the backup is lost: the note goes on, and the settings say what is missing`, async () => {
+    const wrong = []
+    const made = await waiting(scene)
+    const ends = {
+      ...LEFT,
+      'the text was edited': async (root) => { if (scene.kind === 'markdown') await write(root, 'Mix.md', utf8(`${LATER}Mehr\n`)); return converter().convertVault(root) },
+      'another document': async (root) => { await otherDocument(root, scene.main); return converter().convertVault(root) },
+      // Read-only for a while: it waits in the backup, and is lost there.
+      'read-only before': async (root) => converter().convertVault(root),
+    }
+    for (const [end, act] of Object.entries(ends)) for (const [how, damage] of Object.entries(DAMAGE)) {
+      const root = await copyOf(made)
+      if (end === 'read-only before') {
+        const file = '.fanotes/fanote-migration.json'
+        const journal = JSON.parse(await read(root, file))
+        // As a run in a folder that cannot be written leaves it.
+        Object.assign(journal.items.findLast((item) => item.mainPath === scene.main), { state: 'excluded', error: 'read-only' })
+        await write(root, file, JSON.stringify(journal))
+      }
+      const { file, before } = await losing(root, scene, damage)
+      const label = `${end}, ${how}`
+      const others = async () => { const at = await places(root); return [...new Set(VISIBLE.flatMap((name) => at[name]))].sort() }
+      const there = await others()
+      await act(root, scene)
+      for (let starts = 1; starts <= 3; starts += 1) {
+        const { lost } = await converter().status(root)
+        if (JSON.stringify(lost) !== JSON.stringify([{ note: scene.main, path: placeOf(scene), backup: file }])) wrong.push(`${label}, look ${starts}: reported ${JSON.stringify(lost)}`)
+        if (end !== 'left out') { const done = await bounded(root); if (done !== 'ended') wrong.push(`${label}, start ${starts}: ${done}`) }
+      }
+      if (await stateOf(root, file) !== before) wrong.push(`${label}: the damaged backup was changed`)
+      const now = await others()
+      for (const id of there) if (!now.includes(id)) wrong.push(`${label}: ${id} is gone as well`)
+      if (['the next start', 'the text was edited', 'another document', 'read-only before'].includes(end) && await has(root, scene.main)) wrong.push(`${label}: the note waits`)
     }
     assert.deepEqual(wrong, [])
   })
@@ -913,6 +990,15 @@ for (const [what, scene] of Object.entries(GIVEN_UP)) {
     assert.deepEqual(wrong, [])
   })
 }
+test('handwriting of a typed note: the same file is at its old place again, where nobody can tell whose it is: the note gets a page of its own', async () => {
+  const scene = GIVEN_UP['handwriting of a typed note']
+  const root = await waiting(scene)
+  await write(root, 'Mix.famd', scene.files['Mix.famd'])
+  await LEFT['converted back'](root, scene)
+  const own = async (file) => await has(root, file) && idsOf((await read(root, file)).toString('utf8')).includes(scene.own)
+  assert.deepEqual([await own('Mix.famd'), await own('Mix (Handschrift).famd')], [true, true])
+  assert.deepEqual((await converter().status(root)).lost, [])
+})
 /** Its own handwriting in the backup only since a kill, no copy of it, and then newer handwriting of the same document. */
 const NEWER = {
   'of a PDF': { files: VAULTS[RECORD], main: 'Mix.pdf', kind: 'pdf', own: 's41', first: penned(TEXT, [42]), then: penned('', [42, 44]) },
@@ -954,13 +1040,6 @@ for (const [name, main, home, own] of [[RECORD, 'Mix.pdf', 'pdf', 's41'], ['the 
 }
 
 // ── A note that was left out and joins again: the run ends ───────────────────────────────────────────────────────────────
-const ROUNDS = 12
-/** One start with a limit on its rounds: a run that never ends is a red case here, not one that hangs. */
-const bounded = async (root, options = {}, extra = {}) => {
-  let rounds = 0
-  const result = await converter({ onBatch: async () => { if ((rounds += 1) >= ROUNDS) throw new Error(`${ROUNDS} rounds`) }, ...extra }).convertVault(root, options).catch((error) => ({ error: error.message }))
-  return result.error ?? (result.finished || result.empty ? 'ended' : 'not finished')
-}
 const itemsOf = async (root) => JSON.parse(await read(root, '.fanotes/fanote-migration.json')).items
 /** `A.pdf` was planned, the run was cut off, and its folder is shared by then. */
 const leftOut = async (files = {}) => {

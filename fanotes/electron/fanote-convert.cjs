@@ -64,6 +64,8 @@ const holdsFile = (item, relative) => item.legacy[relative] !== undefined && (it
 const filesOf = (item) => Object.keys(item.legacy).filter((relative) => holdsFile(item, relative))
 /** Whether a trimmed line has a letter or a digit behind its list mark: `- [ ]`, `1.` and `---` are in any two notes. */
 const saysSomething = (line) => /[\p{L}\p{N}]/u.test(line.replace(/^(?:[-*+]|\d+[.)])(?:\s+|$)(?:\[[ xX]\](?:\s+|$))?/u, ''))
+/** The handwriting and the side pages of `item`, the files that nobody misses by looking at the note. */
+const drawnOf = (item) => [layout.ENTRY.noteFamd, layout.ENTRY.sidePages].map((entry) => item.entries[entry]).filter(Boolean)
 /** The names for what cannot go back to its place: handwriting becomes a page, side pages stay with the internal files. */
 const OWN_PAGE = 'Handschrift'
 const OWN_SIDE = 'andere Fassung'
@@ -499,7 +501,7 @@ const createConverter = (config = {}) => {
    * given up or left out, what it had from the backup. Of one converted back only while the copy lies there as it was put there.
    * Null when its name has another document by now (`leaveStrangers` ran before).
    */
-  const ownOf = async (root, before) => {
+  const ownOf = async (root, journal, before) => {
     if (before?.state === 'superseded') {
       if (!before.ownInk && !before.ownSide) return null
       if (!await isStill(root, before)) throw errorOf('EAGAIN', `${before.mainPath}: what the earlier note of this name had cannot be put back now`)
@@ -512,7 +514,11 @@ const createConverter = (config = {}) => {
       if (!relative || holdsFile(before, relative)) continue
       const sha = before.legacy[relative]
       // The user may have deleted that backup: the copy in the vault stays a page of its own then.
-      if (await hashFileStreaming(backupPathOf(root, before, relative)).catch(unlessMissing(null)) !== sha) continue
+      if (await hashFileStreaming(backupPathOf(root, before, relative)).catch(unlessMissing(null)) !== sha) {
+        // It waited there because its folder was read-only: it was never put into the vault.
+        if (before.state === 'excluded' && before.back?.[relative] === undefined && !before.lost?.[relative]) { nowLost(root, before, relative); journal.touch() }
+        continue
+      }
       if (before.state === 'reverted' && !await isCopy(root, before, before.back?.[relative], sha)) continue
       own[name] = { path: relative, sha, size: before.sizes?.[relative] ?? 0, backup: before.fromBackup[relative] }
     }
@@ -532,15 +538,17 @@ const createConverter = (config = {}) => {
       if (item.left || !(item.ownInk || item.ownSide || item.fromBackup) || !['failed', 'excluded', 'reverted', 'superseded'].includes(item.state)) continue
       try {
         if ((await locatorFor(root)).offlineUnder(item.mainPath) || !await exists(path.dirname(await at(root, item.mainPath))) || await isStill(root, item)) continue
-        // Put back at its old place, where nobody touched it since: it would go into the other document, and moves on.
+        // Put back at its old place, where nobody touched it since: it would go into the other document, and moves on. `giving`: noted
+        // by a run that was killed before the move.
         const strays = []
-        for (const relative of [item.entries[layout.ENTRY.noteFamd], item.entries[layout.ENTRY.sidePages]]) {
-          if (relative && item.back?.[relative] === relative && await exists(await at(root, item.mainPath)) && await isCopy(root, item, relative, item.legacy[relative])) strays.push(relative)
+        const underway = drawnOf(item).some((relative) => item.giving?.[relative] === relative)
+        for (const relative of drawnOf(item)) {
+          if ((item.back?.[relative] ?? item.giving?.[relative]) === relative && await exists(await at(root, item.mainPath)) && await isCopy(root, item, relative, item.legacy[relative])) strays.push(relative)
         }
-        for (const relative of strays) { item.giving = { ...item.giving, [relative]: relative }; delete item.back[relative] }
+        for (const relative of strays) { item.giving = { ...item.giving, [relative]: relative }; delete item.back?.[relative] }
         if (strays.length) await journal.flush()
         // Written back by the undo, or in an archive that was verified: not in the backup only.
-        if (strays.length || (item.state !== 'reverted' && !(item.state === 'failed' && item.failedAt === 'verified'))) await giveBackOwn(root, journal, item)
+        if (strays.length || underway || (item.state !== 'reverted' && !(item.state === 'failed' && item.failedAt === 'verified'))) await giveBackOwn(root, journal, item)
         item.left = true
         journal.touch()
       } catch (error) {
@@ -595,7 +603,7 @@ const createConverter = (config = {}) => {
       let item
       if (note.kind === 'famd' && copies.has(note.main.path)) continue
       try {
-        const own = await ownOf(root, journal?.items.findLast((other) => other.mainPath === note.main.path)) ?? {}
+        const own = await ownOf(root, journal, journal?.items.findLast((other) => other.mainPath === note.main.path)) ?? {}
         item = await buildItem(root, own.ownInk ? { ...note, famd: null } : note, { worksheets, assets }, migrationId, loc)
         if (own.ownInk || own.ownSide) await takeOwnInk(root, item, own)
       } catch (error) {
@@ -643,6 +651,7 @@ const createConverter = (config = {}) => {
       }
       items.push(item)
     }
+    if (journal?.dirty) await journal.flush()
     return { items, skipped }
   }
 
@@ -874,6 +883,24 @@ const createConverter = (config = {}) => {
       if (free) yield ink ? `${name}.famd` : `${name}.pdf.famd`
     }
   }
+  /** The name of its own that has exactly the file `relative` of `item`, null when none has: they are given out one after the other. */
+  const ownNameOf = async (root, journal, item, relative) => {
+    for await (const place of placesFor(root, journal, item, relative, null, true)) {
+      if (await isCopy(root, item, place, item.legacy[relative])) return place
+      if (!await exists(await at(root, place, item.mainPath))) return null
+    }
+    return null
+  }
+
+  /**
+   * Handwriting or side pages of `item` that were in the backup only, and are not there any more, or damaged: the note goes on without
+   * them, and the settings say what is missing and where it was (`status`). The caller writes the journal.
+   */
+  const nowLost = (root, item, relative) => {
+    if (!drawnOf(item).includes(relative)) return
+    item.lost = { ...item.lost, [relative]: path.relative(abs(root, BACKUP_ROOT), backupPathOf(root, item, relative)).split(path.sep).join('/') }
+  }
+
   /**
    * A note that is not converted after all: what it has from the backup only (`fromBackup`) goes back into the vault, to its place, or
    * under a name of its own when another file is there. Nothing is written over. The journal has the name before the file is there: after a
@@ -889,13 +916,24 @@ const createConverter = (config = {}) => {
     for (const relative of waiting) {
       const sha = item.legacy[relative]
       const backup = backupPathOf(root, item, relative)
-      const bytes = await fsp.readFile(backup).catch(unlessMissing(null))
-      if (!bytes || sha256(bytes) !== sha) { cfg.log('fanote conversion: a file of a note is not in its backup any more', { path: item.mainPath, file: relative }); continue }
-      // Killed after it was put there: that copy is it.
-      const begun = item.giving?.[relative]
-      const lies = await isCopy(root, item, begun, sha)
+      const found = async (file) => { const data = await fsp.readFile(file).catch(unlessMissing(null)); return data && sha256(data) === sha ? data : null }
+      const kept = await found(backup)
+      // Killed after it was put there: that copy is it. Without a backup, or beside another document, so is the very file at its old place.
+      const begun = item.giving?.[relative] ?? (another || !kept ? relative : null)
+      const copy = begun && await found(await at(root, begun, item.mainPath))
+      const lies = Boolean(copy)
+      const bytes = kept ?? copy
+      if (!bytes) {
+        // Killed right after it moved on: it is at the first name of its own.
+        const moved = item.giving?.[relative] === relative ? await ownNameOf(root, journal, item, relative) : null
+        if (moved) { item.back = { ...item.back, [relative]: moved }; continue }
+        cfg.log('fanote conversion: a file of a note is not in its backup any more', { path: item.mainPath, file: relative })
+        nowLost(root, item, relative)
+        continue
+      }
+      delete item.lost?.[relative]
       // At its old place, and the name got another document since: that copy moves on.
-      const strays = lies && another && begun === relative && [layout.ENTRY.noteFamd, layout.ENTRY.sidePages].some((entry) => item.entries[entry] === relative)
+      const strays = lies && another && begun === relative && drawnOf(item).includes(relative)
       if (lies && !strays) { item.back = { ...item.back, [relative]: begun }; continue }
       for await (const place of placesFor(root, journal, item, relative, bytes, another)) {
         const target = await at(root, place, item.mainPath)
@@ -1443,6 +1481,7 @@ const createConverter = (config = {}) => {
     if (famd && (!holdsFile(item, famd) || await newHandwriting(root, journal, item))) {
       const there = await planned(noteFamd)
       if (there) item.ownInk = await own(noteFamd, there)
+      else if (!holdsFile(item, famd)) nowLost(root, item, famd)
     }
     const side = item.entries[sidePages]
     if (side && (!holdsFile(item, side) || !await exists(await at(root, item.mainPath)))) {
@@ -1450,6 +1489,7 @@ const createConverter = (config = {}) => {
       const there = !holdsFile(item, side) || (now && sha256(now) !== item.legacy[side]) ? await planned(sidePages) : null
       const text = async () => Buffer.from(there.bytes ?? await fsp.readFile(there.file)).toString('utf8')
       if (there && (!holdsFile(item, side) || !containsHandwriting(now.toString('utf8'), await text()))) item.ownSide = await own(sidePages, there)
+      else if (!there && !holdsFile(item, side)) nowLost(root, item, side)
     }
     if (item.ownInk || item.ownSide) await journal.flush()
   }
@@ -1772,7 +1812,10 @@ const createConverter = (config = {}) => {
         for (const name of names) if (await at(root, name, item.mainPath).then(exists).catch(() => false)) { apart.push({ note: item.mainPath, path: name }); break }
       }
     }
-    return { ...summary, apart, phase: summary.reverted ? 'reverted' : summary.finished ? 'finished' : 'running', startedAt: journal.migration.startedAt, finishedAt: journal.migration.finishedAt || null, revertPending, runsToRevert: open }
+    // What was in the backup only and is not there any more.
+    const lost = new Map()
+    for (const item of journal.items) for (const [relative, backup] of Object.entries(item.lost ?? {})) lost.set(`${relative}\0${backup}`, { note: item.mainPath, path: relative, backup: `${BACKUP_ROOT}/${backup}` })
+    return { ...summary, apart, lost: [...lost.values()], phase: summary.reverted ? 'reverted' : summary.finished ? 'finished' : 'running', startedAt: journal.migration.startedAt, finishedAt: journal.migration.finishedAt || null, revertPending, runsToRevert: open }
   }
 
   // Convert back -----------------------------------------------------------------------------------------------------
