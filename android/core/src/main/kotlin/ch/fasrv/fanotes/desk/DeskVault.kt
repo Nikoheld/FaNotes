@@ -138,14 +138,14 @@ private fun managedNoteText(around: ManagedAround?, heading: String, block: Stri
 /** One deleted task: its id and when it was deleted (ISO time). */
 data class HomeworkTombstone(val id: String, val deletedAt: String)
 
-/** A note with no marker is new. A marker that does not parse must stay on disk. */
+/** A note with no marker is new. A marker that does not parse, or a file of zeros after a power cut, must stay on disk. */
 sealed class NoteMarkdownLoad<out T> {
     data class Ready<T>(val document: T) : NoteMarkdownLoad<T>()
     data object Unreadable : NoteMarkdownLoad<Nothing>()
 }
 
 fun loadHomeworkMarkdown(markdown: String): NoteMarkdownLoad<HomeworkDocument> {
-    if (markdown == UNREADABLE_MANAGED_NOTE_TEXT) return NoteMarkdownLoad.Unreadable
+    if (markdown == UNREADABLE_MANAGED_NOTE_TEXT || ch.fasrv.fanotes.famd.isZeroedText(markdown)) return NoteMarkdownLoad.Unreadable
     if (markdown.indexOf(HOMEWORK_START) < 0) return NoteMarkdownLoad.Ready(HomeworkDocument(emptyList(), around = managedAround(markdown, null, HOMEWORK_HEADING)))
     val block = locateEmbeddedJsonComment(markdown, HOMEWORK_START) ?: return NoteMarkdownLoad.Unreadable
     return try {
@@ -336,7 +336,7 @@ fun emptyCalendar(): CalendarDocument = CalendarDocument(
 )
 
 fun loadCalendarMarkdown(markdown: String): NoteMarkdownLoad<CalendarDocument> {
-    if (markdown == UNREADABLE_MANAGED_NOTE_TEXT) return NoteMarkdownLoad.Unreadable
+    if (markdown == UNREADABLE_MANAGED_NOTE_TEXT || ch.fasrv.fanotes.famd.isZeroedText(markdown)) return NoteMarkdownLoad.Unreadable
     if (markdown.indexOf(CALENDAR_START) < 0) return NoteMarkdownLoad.Ready(emptyCalendar().copy(around = managedAround(markdown, null, CALENDAR_HEADING)))
     val block = locateEmbeddedJsonComment(markdown, CALENDAR_START) ?: return NoteMarkdownLoad.Unreadable
     return try {

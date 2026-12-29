@@ -2670,15 +2670,29 @@ await test('harden: a synced account that was converted back during the final re
 
 await test('a damaged note is named once, stays on every device, and does not stop the others', async () => {
   const { A, B } = await pair('damaged')
+  const damaged = Buffer.from('# Kaputt\n\nText\0mehr Text\n')
   loose(A)
-  put(A.root, 'Kaputt.famd', Buffer.alloc(300))
+  put(A.root, 'Kaputt.famd', damaged)
   const outcome = await A.importer.run()
   assert.deepEqual([outcome.imported, outcome.left], [6, [{ path: 'Kaputt.famd', reason: 'damaged' }]])
   assert.deepEqual(A.importer.getLeft(), outcome.left)
   await A.importer.run(); await A.importer.run(true)
   assert.equal(A.notices.length, 1)
   await settle(A, B, 'damaged')
-  for (const device of [A, B]) assert.deepEqual(fs.readFileSync(path.join(device.root, 'Kaputt.famd')), Buffer.alloc(300))
+  for (const device of [A, B]) assert.deepEqual(fs.readFileSync(path.join(device.root, 'Kaputt.famd')), damaged)
+})
+
+await test('a note with nothing but zeros is named by the sync, stays here, reaches no other device, and does not stop the others', async () => {
+  const { A, B } = await pair('zeroed')
+  loose(A)
+  put(A.root, 'Kaputt.famd', Buffer.alloc(300))
+  const outcome = await A.importer.run()
+  assert.equal(outcome.imported, 6)
+  for (let round = 0; round < 3; round += 1) { await A.engine.syncNow('manual'); await B.engine.syncNow('manual') }
+  assert.deepEqual(A.engine.getState().failed.map(({ path: file }) => file), ['Kaputt.famd'])
+  assert.deepEqual(B.engine.getState().failed, [])
+  assert.deepEqual(fs.readFileSync(path.join(A.root, 'Kaputt.famd')), Buffer.alloc(300))
+  assert.deepEqual(notes(B.root), notes(A.root).filter((file) => file !== 'Kaputt.famd'))
 })
 
 // Up to 2026.12.1 the desktop wrote the ink of a typed note beside its archive. What such a pair becomes on two devices.

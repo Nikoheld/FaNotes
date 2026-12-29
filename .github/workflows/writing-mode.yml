@@ -24,6 +24,8 @@ on:
       - 'fanotes/src/lib/inkGrowRemap.ts'
       - 'fanotes/scripts/fixtures/calendar-merge-cases.json'
       - 'fanotes/scripts/fixtures/new-list-cases.json'
+      - 'fanotes/scripts/fixtures/zeroed-file-cases.json'
+      - 'fanotes/src/lib/zeroedFile.ts'
       - 'fanotes/src/lib/managedNoteStore.ts'
       - 'fanotes/src/lib/homework*.ts'
       - 'fanotes/src/lib/calendarModel.ts'
@@ -199,6 +201,7 @@ jobs:
       - run: node scripts/check-sync-nothing-dropped.mjs
       - run: node scripts/check-sync-excluded-sidecars.mjs
       - run: node scripts/check-sync-data-safety.mjs
+      - run: node scripts/check-sync-zeroed-file.mjs
       # `.fanotes/` metadata: shared merge vectors (also read by the Kotlin MetaMergeTest) and the two-device check.
       - run: node scripts/meta-merge-vectors.mjs --check
       - run: node scripts/check-sync-meta.mjs
