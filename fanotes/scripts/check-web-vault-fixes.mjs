@@ -61,6 +61,42 @@ try {
   assert.equal(famd.parseFamd(famdWithText('', famd.writePageStatsIntoNote('Neu', stats))).markdown.trim(), 'Neu', 'a note without a record yet')
   assert.throws(() => famdWithText('Text\n\n<!-- fanotes-famd:v1 chars=9 -->\n{"defekt"', 'Neu'), /nicht überschrieben/u, 'a record that cannot be read is not replaced')
 
+  // A save of the text: looking writes nothing, and an older `.md` keeps the handwriting it holds inside.
+  const { textSaveOf, noteStatsKey, movedNoteStatsKey, laterStats } = await server.ssrLoadModule('/src/lib/webNoteSave.ts')
+  const noteRecordAfterSave = (file, held, sent) => ({ nothing: () => null, into: () => famdWithText(held ?? '', sent), whole: () => sent })[textSaveOf(file, held, sent)]()
+  const seen = (text) => famd.writePageStatsIntoNote(text, stats)
+  for (const plain of ['A\n\nB', 'A\n\nB\n\n\n', 'A\r\n\r\nB\r\n', '\uFEFFA\n\nB  \n']) {
+    assert.equal(noteRecordAfterSave('N.md', plain, seen(famd.parseFamd(plain).markdown)), null, 'only looked at')
+    assert.equal(noteRecordAfterSave('N.md', plain, famd.parseFamd(plain).markdown), null)
+  }
+  assert.equal(noteRecordAfterSave('N.md', 'A\n', seen('B')), seen('B'), 'an edit of a plain note is stored as before')
+  assert.equal(noteRecordAfterSave('N.md', 'A\n', 'B'), 'B')
+  assert.equal(noteRecordAfterSave('N.famd', undefined, seen('')), null, 'a PDF that was looked at gets no companion')
+  assert.ok(noteRecordAfterSave('N.famd', undefined, seen('Text')).includes('Text'), 'one with text does')
+  for (const encoding of ['v1', 'v2']) {
+    const old = famd.serializeFamd('Text', { ...famd.emptyFamdPayload('2026-01-01T00:00:00.000Z'), ink: strokes }, encoding)
+    assert.equal(noteRecordAfterSave('N.md', old, seen('Text')), null, `${encoding}: looking leaves the ink`)
+    for (const sent of [seen('Neuer Text'), 'Neuer Text', seen('')]) {
+      const after = famd.parseFamd(noteRecordAfterSave('N.md', old, sent))
+      assert.deepEqual(after.payload.ink, famd.parseFamd(old).payload.ink, `${encoding}: typing leaves the ink`)
+      assert.equal(after.markdown, famd.stripFamdPayload(sent))
+    }
+    // A version from the history brings its own page.
+    const other = { version: 1, strokes: [{ points: [{ x: 0.5, y: 0.5 }, { x: 0.6, y: 0.6 }] }] }
+    const back = noteRecordAfterSave('N.md', old, famd.serializeFamd('Text', { ...famd.emptyFamdPayload(), ink: other }, 'v1'))
+    assert.deepEqual(famd.parseFamd(back).payload.ink, famd.parseFamd(famd.serializeFamd('Text', { ...famd.emptyFamdPayload(), ink: other }, encoding)).payload.ink, `${encoding}: a restored page replaces it`)
+  }
+  assert.ok(noteRecordAfterSave('N.famd', '', famd.serializeFamd('', { ...famd.emptyFamdPayload(), textFields: [box] }, 'v1')).includes('im Feld'), 'boxes that come with the text are stored')
+  assert.throws(() => noteRecordAfterSave('N.famd', '<!-- fanotes-famd:v1 chars=9 -->\n{"defekt"', seen('')), /nicht überschrieben/u, 'a damaged companion is still reported')
+  // The statistics of this browser: found from the note, its PDF and its companion, and they go along with a rename.
+  assert.equal(noteStatsKey('A/N.md'), noteStatsKey('A/N.famd'))
+  assert.equal(movedNoteStatsKey(noteStatsKey('A/N.md'), 'A/N.md', 'B/M.md'), noteStatsKey('B/M.md'))
+  assert.equal(movedNoteStatsKey(noteStatsKey('A/B/N.pdf'), 'A', 'C'), noteStatsKey('C/B/N.pdf'))
+  assert.equal(movedNoteStatsKey(noteStatsKey('AB/N.md'), 'A', 'C'), null)
+  assert.equal(movedNoteStatsKey(noteStatsKey('N.md'), 'N', 'M'), null, 'a folder N is not the note N')
+  assert.deepEqual([laterStats({ dwellMs: 5 }, { dwellMs: 9 }), laterStats({ dwellMs: 9 }, { dwellMs: 5 }), laterStats(null, undefined)], [{ dwellMs: 9 }, { dwellMs: 9 }, null])
+  assert.match(api, /textSaveOf\(path, stored, content\)/u, 'the save of the text goes through it')
+
   // Website viewer.
   const story = await server.ssrLoadModule('/src/siteViewer/story.ts')
   const sorted = ['a0l', 'a0', 'a0V'].map((key) => ({ key })).sort(story.compareParagraphs).map((p) => p.key)
