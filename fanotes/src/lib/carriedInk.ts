@@ -6,7 +6,8 @@
 /** The sheet as it is laid out (px) and the px of it that lie left of and above the text (the origin pad). */
 export type InkFrame = { w: number; h: number; ox: number; oy: number }
 type Stroke = { points: Array<{ x: number; y: number }> }
-export type CarriedInk<S extends Stroke = Stroke> = Array<{ stroke: S; frame: InkFrame }>
+/** `stored`: the frame is that of the stored page, not of the sheet as it was laid out: the stroke can come back long after, on a sheet of another width. */
+export type CarriedInk<S extends Stroke = Stroke> = Array<{ stroke: S; frame: InkFrame; stored?: boolean }>
 
 /** When the last pen stroke began (`event.timeStamp`), on whichever board. An undo pressed before it must not take it back. */
 export const lastPenStroke = { at: 0 }
@@ -22,14 +23,16 @@ export const insertStep = { running: false, unmeasured: false, lasso: false, dra
 export type KeptGesture = { pointerId: number; events: Array<{ event: PointerEvent; coalesced: PointerEvent[] }>; stop: () => void; ended: boolean }
 
 /** Keeps the stroke that begins with `down`, until it is lifted or `stop` is called. */
-export const keepGesture = (down: PointerEvent): KeptGesture => {
+export const keepGesture = (down: PointerEvent, ended?: () => void): KeptGesture => {
   // A browser empties an event's coalesced samples once it was dispatched.
   const snapshot = (event: PointerEvent) => ({ event, coalesced: [...(event.getCoalescedEvents?.() ?? [])] })
   const types = ['pointermove', 'pointerup', 'pointercancel'] as const
   const keep = (event: PointerEvent) => {
     if (gesture.ended || event.pointerId !== down.pointerId) return
     gesture.events.push(snapshot(event))
-    if (event.type !== 'pointermove') gesture.ended = true
+    if (event.type === 'pointermove') return
+    gesture.ended = true
+    ended?.()
   }
   const gesture: KeptGesture = { pointerId: down.pointerId, events: [snapshot(down)], ended: false, stop: () => { for (const type of types) window.removeEventListener(type, keep, true) } }
   for (const type of types) window.addEventListener(type, keep, true)
@@ -41,11 +44,11 @@ export const keepGesture = (down: PointerEvent): KeptGesture => {
  * the order they were made, and the board that comes takes them. `where`: the part of the window where the note lies; a function is asked at the pen's contact,
  * and with null from it the contact belongs to the board on the screen.
  */
-export const keepStrokes = (where: DOMRect | null | (() => DOMRect | null)): { gestures: KeptGesture[]; stop: () => void } => {
+export const keepStrokes = (where: DOMRect | null | ((event: PointerEvent) => DOMRect | null)): { gestures: KeptGesture[]; stop: () => void } => {
   const gestures: KeptGesture[] = []
   const keepOff = (event: PointerEvent) => {
     if (!(event.target instanceof Element)) return
-    const view = typeof where === 'function' ? where() : where
+    const view = typeof where === 'function' ? where(event) : where
     if (!view && typeof where === 'function') return
     const stroke = view !== null && (event.pointerType === 'pen' || (event.pointerType === 'mouse' && event.button === 0)) && gestures.length < 500 && gestures.every((gesture) => gesture.ended)
       && event.clientX >= view.left && event.clientX <= view.right && event.clientY >= view.top && event.clientY <= view.bottom && !event.target.closest('button, a, input, select, textarea, [role="button"], [role="dialog"], [role="menu"]')
@@ -72,12 +75,12 @@ const place = <S extends Stroke>({ stroke, frame: from }: CarriedInk<S>[number],
 }
 
 /** `page` with the carried strokes, and the page before each of them (its undo step). */
-export const withCarriedInk = <S extends Stroke>(page: readonly S[], carried: CarriedInk<S>, frame: InkFrame, fixed = false): { strokes: S[]; steps: S[][] } => {
+export const withCarriedInk = <S extends Stroke>(page: readonly S[], carried: CarriedInk<S>, frame: InkFrame, fixed = false, stored = frame): { strokes: S[]; steps: S[][] } => {
   let strokes = [...page]
   const steps: S[][] = []
   for (const item of carried) {
     steps.push(strokes)
-    strokes = [...strokes, place(item, frame, fixed)]
+    strokes = [...strokes, place(item, item.stored ? stored : frame, fixed)]
   }
   return { strokes, steps }
 }

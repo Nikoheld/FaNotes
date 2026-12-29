@@ -8,7 +8,7 @@ import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
 /** Pen editor for the focused split pane. It keeps its own undo stack and autosave. */
 /** `unsaved`: also a stroke that is still under the pen. */
-export type SplitInkFlush = { unsaved: () => boolean; flush: () => Promise<void> }
+export type SplitInkFlush = { unsaved: () => boolean; flush: () => Promise<void>; board: () => DrawingBoardHandle | null }
 
 export function SplitInkEditor({
   path,
@@ -19,6 +19,7 @@ export function SplitInkEditor({
   paper,
   onSaveDrawing,
   onUnsavedInk,
+  takeCarriedInk,
   flushRef,
 }: {
   path: string
@@ -31,6 +32,7 @@ export function SplitInkEditor({
   paper?: PaperStyle
   onSaveDrawing: (payload: DrawingSavePayload, notePath: string) => Promise<DrawingSaveResult>
   onUnsavedInk: DrawingBoardProps['onUnsavedInk']
+  takeCarriedInk: DrawingBoardProps['takeCarriedInk']
   /** What the rest of the app asks before the note or the app closes; null while no board is shown here. */
   flushRef: { current: SplitInkFlush | null }
 }) {
@@ -67,7 +69,7 @@ export function SplitInkEditor({
       },
     })
     aliveRef.current = true
-    flushRef.current = { unsaved, flush }
+    flushRef.current = { unsaved, flush, board: () => boardRef.current }
     return () => { unregister(); aliveRef.current = false; flushRef.current = null }
   }, [flushRef])
   // A board that has closed still reports, when its last save ends: that says nothing about the next one.
@@ -180,6 +182,7 @@ export function SplitInkEditor({
         onSettingsChange={() => undefined}
         onDirtyChange={noteDirty}
         onUnsavedInk={onUnsavedInk}
+        takeCarriedInk={takeCarriedInk}
         onOpenGlyphenWerk={() => undefined}
       />
     </Fragment>

@@ -34,6 +34,78 @@ try {
     assert.equal(withCarriedInk([], [carriedStroke(d, tall)], small, true).strokes[0].points[0].y, 1)
     assert.equal(withCarriedInk([], [carriedStroke(d, tall)], small).strokes[0].points[0].y, 1.8)
   })
+  const { pageWithStrokes, watchLeavingSheet } = await vite.ssrLoadModule('/src/lib/leavingInk.ts')
+  const page = (more) => JSON.stringify({ title: 'Heft', sourceWidth: 900, sourceHeight: 1000, updatedAt: 'alt', inkHistory: { alt: true }, strokes: [stroke(0.4)], ...more })
+  test('a waiting stroke on its stored page, for the recovery: nothing of the page is lost, and it is a newer one', () => {
+    const made = JSON.parse(pageWithStrokes(page(), [carriedStroke(c, small)], withCarriedInk, { pdf: false, now: 'neu' }))
+    assert.deepEqual([made.title, made.updatedAt, made.sourceHeight, made.inkHistory], ['Heft', 'neu', 1000, undefined])
+    assert.deepEqual(made.strokes.map((one) => one.points[0].y), [0.4, 0.5])
+  })
+  test('drawn below the end of the stored page: the page grows, and all strokes keep their place', () => {
+    const made = JSON.parse(pageWithStrokes(page(), [carriedStroke(d, tall)], withCarriedInk, { pdf: false, now: 'neu' }))
+    assert.equal(made.sourceHeight, 1800)
+    assert.deepEqual(made.strokes.map((one) => Math.round(one.points[0].y * made.sourceHeight)), [400, 1800])
+  })
+  test('the same on a page with bands, whose places are fractions as well: it does not grow', () => {
+    const made = JSON.parse(pageWithStrokes(page({ sections: [{}] }), [carriedStroke(d, tall)], withCarriedInk, { pdf: false, now: 'neu' }))
+    assert.equal(made.sourceHeight, 1000)
+    assert.deepEqual(made.strokes.map((one) => one.points[0].y), [0.4, 1])
+  })
+  test('a page that is damaged is none: it is never taken for an empty one', () => {
+    assert.throws(() => pageWithStrokes('{', [carriedStroke(c, small)], withCarriedInk, { pdf: false, now: 'neu' }))
+  })
+  test('a PDF in another width of the window: the stroke keeps its place in the stored page, not on the screen', () => {
+    const stored = { w: 1200, h: 1600, ox: 0, oy: 0 }
+    assert.equal(withCarriedInk([], [{ ...carriedStroke(c, stored), stored: true }], small, true, stored).strokes[0].points[0].y, 0.5)
+  })
+  await (async () => {
+    // A window of its own: listeners, one frame and its paint, when the test says so.
+    const heard = new Map(), frames = [], ports = []
+    class Element { closest() { return null } }
+    const window = {
+      addEventListener: (type, run) => heard.set(type, [...heard.get(type) ?? [], run]),
+      removeEventListener: (type, run) => heard.set(type, (heard.get(type) ?? []).filter((one) => one !== run)),
+      setTimeout: () => 0,
+    }
+    Object.assign(globalThis, { window, Element, document: { hidden: false }, requestAnimationFrame: (run) => frames.push(run) })
+    globalThis.MessageChannel = class { constructor() { this.port1 = { close: () => {} }; this.port2 = { postMessage: () => ports.push(() => this.port1.onmessage()) } } }
+    const send = (type, over = {}) => {
+      const event = { type, pointerId: 1, pointerType: 'pen', button: 0, clientX: 50, clientY: 50, timeStamp: performance.now(), target: new Element(), cancelable: true, preventDefault() {}, stopImmediatePropagation() { this.stopped = true }, ...over }
+      for (const run of [...heard.get(type) ?? []]) if (!event.stopped) run(event)
+      return Boolean(event.stopped)
+    }
+    const strokes = [], refused = []
+    const area = { left: 0, top: 0, right: 100, bottom: 100 }
+    const sheet = { area, takes: () => true, stroke: (gesture) => gesture.events.map(({ event }) => event.type), page: () => ({}) }
+    const watch = watchLeavingSheet({ sheet, area: () => area, onStroke: (made) => strokes.push(made), onRefused: () => refused.push(1) })
+    const whole = () => { const kept = send('pointerdown'); send('pointermove'); send('pointerup'); return kept }
+    test('before the new note is painted a press is one on the old note, beside it is none', () => {
+      assert.equal(whole(), true)
+      watch.changed()
+      assert.equal(whole(), true)
+      frames.splice(0).forEach((run) => run())
+      assert.equal(whole(), true)
+      assert.equal(send('pointerdown', { clientX: 150 }), false)
+      assert.deepEqual(strokes, Array(3).fill(['pointerdown', 'pointermove', 'pointerup']))
+    })
+    await new Promise((resolve) => { setTimeout(resolve, 5) })
+    const before = performance.now()
+    await new Promise((resolve) => { setTimeout(resolve, 5) })
+    ports.splice(0).forEach((run) => run())
+    await new Promise((resolve) => { setTimeout(resolve, 5) })
+    test('after that it is one on the new note, but one made before and handed out late is not', () => {
+      assert.equal(whole(), false)
+      assert.equal(send('pointerdown', { timeStamp: before }), true)
+      watch.finish()
+      assert.deepEqual(strokes.at(-1), ['pointerdown'])
+      assert.equal(strokes.length, 4)
+    })
+    test('an old note whose board is not there: the press is told, never swallowed silently', () => {
+      watchLeavingSheet({ sheet: null, area: () => area, onStroke: () => assert.fail('no board'), onRefused: () => refused.push(1) })
+      assert.equal(send('pointerdown'), true)
+      assert.equal(refused.length, 1)
+    })
+  })()
 } finally {
   await vite.close()
 }
