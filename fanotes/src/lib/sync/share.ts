@@ -4,7 +4,7 @@
 // Collapsed sections are opened first so the page matches the sheet with every
 // band open: hidden ink comes back, and the text column uses the editor's pad.
 
-import { deserializeSections, expandSection, readSectionTitle, sectionPoint, sortSections, type InkSection } from '../inkSections'
+import { expandSection, leftoversHoldInk, readSections, readSectionTitle, sectionPoint, sortSections, type InkSection } from '../inkSections'
 import { keepMarkOnPage } from '../noteCanvas'
 import { sha256Hex } from './crypto'
 import { noteInkMarkerId } from '../noteInkLink'
@@ -523,7 +523,9 @@ const openShareDrawing = (record: Record<string, unknown>, fieldsValue: unknown)
   let lost = 0
   const readStrokes = (value: unknown) => draftStrokes(value, () => { lost += 1 })
   const live = { strokes: readStrokes(record.strokes) }
-  const sections = deserializeSections<ShareStrokeDraft>(record.sections, readStrokes)
+  const { sections, leftovers } = readSections<ShareStrokeDraft>(record.sections, readStrokes)
+  // Handwriting of a section that nobody can open is not on the share.
+  if (leftoversHoldInk(leftovers)) lost += 1
   const visit = (fn: (stroke: ShareStrokeDraft) => void) => {
     for (const stroke of live.strokes) fn(stroke)
   }

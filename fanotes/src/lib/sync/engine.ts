@@ -15,7 +15,8 @@ import { trackActivity } from '../stallMonitor'
 import { ageWord, baseReason, baseWord, kindOfSyncPath, platformWord, sizeWord, syncErrorWord, type ConflictFacts, type MergeWhy, type SyncDiagnosticEvent } from './conflictInfo'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
-import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
+import { isFamdSyncPath, isFanoteSyncPath, noteIsNewer, type NoteSyncKind } from '../famd'
+import { isOnlyZeros, isZeroedFile } from '../zeroedFile'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
 import { baseCreated, fanoteBaseParts, fanoteCreated, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
 import { isAnotherNote, madeAtAnotherTime } from '../fanote/noteDate'
@@ -724,6 +725,8 @@ export class SyncEngine {
   private debounce: number | null = null
   /** Local files already reported as unreadable. A file that stays unreadable is reported once, not on every cycle. */
   private readonly unreadableLogged = new Set<string>()
+  /** Id -> revision that came damaged from another device. It is neither written over a file here nor downloaded again. */
+  private readonly damagedThere = new Map<string, number>()
   private readonly cleared = new Set<string>()
   /** Server copies of story scenes this session saw (revision and plain bytes), to check uploads against without a download. */
   private readonly storyBases = new Map<string, { revision: number; bytes: Uint8Array }>()
@@ -3442,6 +3445,8 @@ export class SyncEngine {
         ? local!.identity !== base.contentSha256
         : true))
     )
+    // Only a newer version settles it.
+    if (this.damagedThere.get(entry.id) === entry.revision) return { result: 'skipped', path: null }
     const download = await this.api.download(this.session, entry.id)
     if ('deleted' in download) {
       // Deleted again between the change list and the download; the tombstone arrives with the next pull.
@@ -3451,6 +3456,13 @@ export class SyncEngine {
     const plain = await decryptBytes(this.keys, entry.id, download.blob)
     if (await sha256Hex(plain) !== meta.sha256) throw new Error(`Die Prüfsumme von „${path}“ stimmt nach dem Entschlüsseln nicht.`)
     const judged = await judgeNote(path, plain, { rawSha256: meta.sha256 })
+    if (isZeroedFile(path, plain) || (judged.kind === 'unreadable' && local?.kind === 'present' && !noteIsNewer(path, plain))) {
+      // Another device (an older version of the app) has sent what a power cut or a copy that broke off left. The file here is
+      // the better one, and without one zeros are not worth writing. The entry waits for a newer version.
+      this.damagedThere.set(entry.id, download.revision)
+      this.log('warn', `Die Fassung von „${path}“ auf dem Server ist beschädigt und wird nicht übernommen.`)
+      return { result: 'skipped', path: null }
+    }
     const { bytes: plainCanonical, sha256: plainCanonicalSha } = await canonicalNote(path, plain, judged)
     const plainIdentity = isUnreadable(judged) ? '' : identityOf(judged)
     // Two archives with the same content are the same note whatever their preview says: the server's version is taken, no copy.
@@ -3627,7 +3639,7 @@ export class SyncEngine {
     // A blank version over this device's unchanged note is the other device's deliberate clear (the server takes a blank
     // upload only with the clear flag): it applies, and the host keeps the replaced version in the note's history. A
     // note edited here as well keeps its copy.
-    if (local && !storyAdopt && localChanged) {
+    if (local && !storyAdopt && localChanged && !isOnlyZeros(local.bytes)) {
       // The download took a while: an editor may have started on this file meanwhile (writing mode). Ask before the
       // copy is written, not after: a deferral that leaves a copy and a conflict entry behind would write a second
       // copy and a second entry for the same remote version when it is tried again.
@@ -3679,6 +3691,9 @@ export class SyncEngine {
       ...fanoteFacts(path, body),
       ...noteDates(path, body, remoteDate, remoteIsAnother ? [] : dates),
     }
+    // This write is known: with the time of the version before it, the push that follows would read and compare the whole file again.
+    // Not while the user's own cut or clearing is marked: that look also takes the mark away, which must not outlive its version.
+    if (stat.ctimeMs && this.state.ctimes && !this.cleared.has(path) && !this.state.trimmed?.includes(path)) this.state.ctimes[path] = stat.ctimeMs
     idIndex.set(entry.id, path)
     return { result, path }
   }
@@ -4732,30 +4747,35 @@ export class SyncEngine {
     const joined = this.isNewList(entry.path) && !refused ? await this.joinLists(entry.path, localBytes, plain) : null
     if (joined) return this.restoreListWith(entry, base.id, download, localBytes, plain, joined, depth)
     const at = new Date(this.options?.now?.() ?? Date.now())
-    const copyPath = await this.writeConflictCopy(entry.path, localBytes, at, at.getTime())
+    // Of a file with nothing but zeros in it there is nothing to keep.
+    const copyPath = isOnlyZeros(localBytes) ? null : await this.writeConflictCopy(entry.path, localBytes, at, at.getTime())
     let stat: SyncScanEntry
     try {
       stat = await this.writeGuarded(entry.path, plain, at.getTime(), { bytes: localBytes })
     } catch (error) {
       // A save landed between the check and the write: the copy holds outdated bytes and the next cycle makes a fresh one.
       if (error instanceof SyncStale) {
-        await this.host.remove(copyPath).catch(() => undefined)
+        if (copyPath) await this.host.remove(copyPath).catch(() => undefined)
         return 'skipped'
       }
       throw error
     }
     if (this.isNewList(entry.path)) this.forgetReplaced(entry.path)
-    const conflict = { path: entry.path, copyPath, at: at.toISOString() }
-    this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
-    this.log('warn', why === 'guard'
-      ? `Der Sync-Server hat die stark gekürzte Fassung von „${entry.path}“ nicht übernommen. Die lokale Kopie liegt unter „${copyPath}“.`
-      : judgedLocal.kind === 'blank'
-        ? `Leere Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`
-        : `Stark gekürzte Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`)
-    this.options?.onConflict?.(conflict)
+    if (copyPath) {
+      const conflict = { path: entry.path, copyPath, at: at.toISOString() }
+      this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
+      this.log('warn', why === 'guard'
+        ? `Der Sync-Server hat die stark gekürzte Fassung von „${entry.path}“ nicht übernommen. Die lokale Kopie liegt unter „${copyPath}“.`
+        : judgedLocal.kind === 'blank'
+          ? `Leere Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`
+          : isZeroedFile(entry.path, localBytes)
+            ? `Beschädigte Fassung von „${entry.path}“ wurde nicht hochgeladen. Was davon übrig ist, liegt unter „${copyPath}“.`
+            : `Stark gekürzte Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`)
+      this.options?.onConflict?.(conflict)
+    } else this.log('warn', `„${entry.path}“ bestand hier nur noch aus Nullen, wie nach einem Stromausfall. Die Fassung vom Server ist wieder da.`)
     const lost = corrupt ? 'corrupt' : why === 'blank' && judgedLocal.kind === 'blank' ? 'blank' : 'shrunk'
-    this.diagnoseConflict(entry.path, { type: lost, reason: `upload-${lost}`, outcome: 'copy', base: 'present' }, { base, bytes: plain.byteLength, copyPath })
-    this.options?.onApplied?.({ written: [entry.path, copyPath], removed: [] })
+    this.diagnoseConflict(entry.path, { type: lost, reason: `upload-${lost}`, outcome: copyPath ? 'copy' : 'restored', base: 'present' }, { base, bytes: plain.byteLength, ...(copyPath ? { copyPath } : {}) })
+    this.options?.onApplied?.({ written: copyPath ? [entry.path, copyPath] : [entry.path], removed: [] })
     const plainIdentity = isUnreadable(judgedPlain) ? '' : identityOf(judgedPlain)
     const { blank: _ignored, ...kept } = base
     this.state.files[entry.path] = {
@@ -4766,7 +4786,7 @@ export class SyncEngine {
       ...(plainIdentity ? { contentSha256: plainIdentity } : {}),
       ...noteDates(entry.path, plain),
     }
-    return 'conflict'
+    return copyPath ? 'conflict' : 'resolved'
   }
 
   /**

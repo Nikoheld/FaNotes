@@ -191,7 +191,9 @@ try {
   const join = (name) => ownerLive.join(record.id, { name })
   const { token } = await join('fabio')
   // The owner drew two strokes while no session ran.
-  pages.set('a1:Mathe/Blatt.pdf', { drawing: { schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 2546, strokes: [stroke(0.2, 0.1), stroke(0.2, 0.2)] }, fields: [] })
+  // Beside them, handwriting of a section nobody can read: an entry without id and edges (src/lib/inkSections.ts).
+  const unread = [{ hidden: { widthPx: 900, heightPx: 200, strokes: [stroke(0.3, 0.3)] } }]
+  pages.set('a1:Mathe/Blatt.pdf', { drawing: { schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 2546, strokes: [stroke(0.2, 0.1), stroke(0.2, 0.2)], sections: structuredClone(unread) }, fields: [] })
   await ownerLive.bind({ shareId: record.id, sharePath: 'Mathe/Blatt.pdf', vaultPath: 'Mathe/Blatt.pdf', role: 'owner', name: 'fabio', token, basis: '' })
   ok('the server keeps the note\'s ink live', await until(() => ownerLive.inkLiveFor('Mathe/Blatt.pdf')))
   const stateOf = async () => {
@@ -224,6 +226,7 @@ try {
   ok('the owner\'s file gets the other person\'s stroke (note not open)', await until(() => ownerPage()?.drawing?.strokes?.length === 3), JSON.stringify(ownerPage()?.drawing?.strokes?.length))
   ok('the owner\'s file gets the other person\'s text box', await until(() => ownerPage()?.fields?.some((field) => field.text === 'von Anna')))
   ok('the page geometry of the owner\'s file stays', ownerPage()?.drawing?.sourceHeight === 2546)
+  ok('what the owner\'s app cannot read of a section stays in the owner\'s file, once', JSON.stringify(ownerPage()?.drawing?.sections) === JSON.stringify(unread), JSON.stringify(ownerPage()?.drawing?.sections)?.slice(0, 120))
 
   // The owner quits, erases one of the first strokes offline, starts again: the erase reaches the share.
   await ownerLive.persistNow()
