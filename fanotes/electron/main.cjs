@@ -202,6 +202,7 @@ const pdfOcrStore = lazyModule(() => require('./pdf-ocr.cjs'))
 const pageTextStore = lazyModule(() => require('./page-text.cjs'))
 const dataFileWrite = lazyModule(() => require('./data-file-write.cjs'))
 const { composeMarkdownSave, incomingPayload } = require('./markdown-save.cjs')
+const { createKeepBeforeSync } = require('./keep-before-sync.cjs')
 const {
   composeFile: composeFamdOffThread,
   composeInk: composeInkOffThread,
@@ -3974,6 +3975,8 @@ async function snapshotNoteHistory(relativePath, { force = false, strict = false
     }
   }
 }
+
+const keepBeforeSync = createKeepBeforeSync({ read: (relativePath) => readOptionalNoteFile(relativePath), snapshot: snapshotNoteHistory })
 
 /**
  * A first `.famd` save for a PDF that only carries page statistics is kept in the local statistics store, keyed by
@@ -10077,10 +10080,7 @@ function registerIpcHandlers() {
         if (fanoteVaultInstance) await fanoteVaultInstance.snapshotBeforeReplace(root, await fanoteArchiveAbsolute(root, relativePath, { allowMissing: true })).catch(() => undefined)
         return
       }
-      if (!['.md', '.markdown', '.famd'].includes(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
-      const here = next ? await readOptionalNoteFile(relativePath).catch(() => null) : null
-      const force = typeof here === 'string' && require('./note-history.cjs').losesMuch(here, Buffer.from(next).toString('utf8'))
-      await snapshotNoteHistory(relativePath, { force })
+      await keepBeforeSync(relativePath, next)
     },
   }))
   // .fanote conversion (docs/FANOTE_FORMAT.md 11). The working-copy layer gives the preview renderer and the busy check
