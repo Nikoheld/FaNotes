@@ -281,6 +281,7 @@ class FanoteMigration(
      */
     fun prepare(): MigrationJournal {
         lost.clear()
+        unclear.clear()
         // Before anything is read or planned: what would go into another document of the name moves on.
         val movedOn = leaveStrangers()
         earlierNotes = null
@@ -479,6 +480,9 @@ class FanoteMigration(
 
     /** Notes the plan left out because the storage did not answer, and why: the run reports them. */
     private val unplanned = LinkedHashMap<String, String>()
+
+    /** Notes of this run whose name became unclear (11.3) after the plan. */
+    private val unclear = LinkedHashSet<String>()
 
     /** Files that are in neither the vault nor the backup any more -> what the run says about them. */
     private val lost = LinkedHashMap<String, String>()
@@ -1292,6 +1296,7 @@ class FanoteMigration(
                     // 11.3: nothing of the name is converted. Not tried again on a timer: a later run asks again.
                     unanswered.remove(index)
                     val waiting = items[index]
+                    unclear.add(waiting.main)
                     if (isBegun(waiting)) items[index] = waiting.copy(error = unclearName(waiting.main))
                     else { dropped.add(index); unplanned[waiting.main] = unclearName(waiting.main) }
                     continue
@@ -1706,7 +1711,9 @@ class FanoteMigration(
 
     /** What stays in the vault is not to be deleted elsewhere, whatever a cut-off run had announced for its path. */
     private fun unmarkKept() {
-        for (file in unplanned.keys) if (runCatching { io.exists(file) }.getOrDefault(false)) hooks.legacyRestored(file)
+        // Handwriting and side pages stay with the notes that wait, also those a run had announced before it was cut off.
+        val beside = (unplanned.keys + unclear).filter { isMigrationCandidate(it) }.flatMap { listOf(it.substringBeforeLast('.') + FAMD_EXTENSION, pdfSidePagesPath(it)) }
+        for (file in (unplanned.keys + unclear + beside).toSet()) if (runCatching { io.exists(file) }.getOrDefault(false)) hooks.legacyRestored(file)
     }
 
     /**
