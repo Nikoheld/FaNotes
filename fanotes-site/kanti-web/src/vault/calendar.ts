@@ -466,6 +466,11 @@ export const ruleAfterSave = (event: CalendarEvent, day: string, next: CalendarE
   return result.events.find((item) => item.id === 'preview') ?? result.events.find((item) => item.id === event.id) ?? event
 }
 
+/** Where a new event goes, as on the desktop: the calendar used last while it is shown, otherwise the first one shown. */
+export const calendarForNewEvent = (calendars: ReadonlyArray<{ id: string; visible: boolean }>, last: string): string | undefined => (
+  (calendars.find((calendar) => calendar.visible && calendar.id === last) ?? calendars.find((calendar) => calendar.visible) ?? calendars[0])?.id
+)
+
 /** Copies a school exam into the "Schule" calendar (Kotlin importExam); it is not added twice. */
 export const addExam = (document: CalendarDocument, exam: { id: string; title: string; start: string; end: string; room: string; comment: string }): CalendarDocument => {
   const id = `schulnetz-${exam.id}`
