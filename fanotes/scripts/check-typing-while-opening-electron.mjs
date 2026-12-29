@@ -21,7 +21,7 @@ const wordFile = async (line) => {
   zip.file('word/document.xml', `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${line}</w:t></w:r></w:p></w:body></w:document>`)
   return zip.generateAsync({ type: 'nodebuffer' })
 }
-const app = await startTextBoxApp({ label: 'typing while a note opens', notes: {}, md: {
+const app = await startTextBoxApp({ settings: { storiesEnabled: true }, label: 'typing while a note opens', notes: {}, md: {
   'Klein.md': '# Klein\n\nText\n', 'Zwei.md': '# Zwei\n\nText\n', 'Weg.md': '# Weg\n\nText\n', 'Buch.pdf': makePdf(Array.from({ length: 30 }, () => '[0 0 595 842]')),
   'Tinte.famd': inkNote('Tinte'), 'Liste.famd': inkNote('Liste'),
   'Seite.html': '<!doctype html><title>Seite</title><p>Eine Seite.</p>', 'Bild.png': Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'),
