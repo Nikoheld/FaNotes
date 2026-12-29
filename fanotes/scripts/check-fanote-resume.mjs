@@ -241,7 +241,7 @@ test('conversion: resumed from an older version, whose backup was a hard link th
 const SIDE = '.fanotes/pdf-side/Mix.pdf.famd'
 const INK_LINE = '<!-- fanotes-ink:draw-1 -->'
 const pen = (...ns) => ({ ...ink(ns[0]), strokes: ns.flatMap((n) => ink(n).strokes) })
-const penned = (text, ns, more = {}) => famdFor(text, { ink: pen(...ns), ...more })
+const penned = (text, ns, more = {}) => famdFor(text, { ...(ns.length ? { ink: pen(...ns) } : {}), ...more })
 /** Side pages as the app writes them: one entry per page of the PDF. */
 const sided = (...ns) => famdFor('', { ink: { schemaVersion: 1, kind: 'fanotes-pdf-side-pages', pdf: 'Mix.pdf', updatedAt: '2026-03-01T10:00:00.000Z', ink: ns.map((n) => ({ page: n, width: 595, height: 842, ink: { sourceWidth: 1, sourceHeight: 1, ...ink(n) } })) } })
 const idsIn = (value) => {
@@ -435,6 +435,12 @@ const STAYS = {
     const { 'Mix.famd': _ink, ...files } = VAULTS[RECORD]
     const { root } = await converted(files)
     await write(root, 'Mix.famd', penned('', [43]))
+    return { root, reason: 'unclear', pdf: [] }
+  },
+  'the archive has a text box on an empty sheet that lies elsewhere': async () => {
+    const sheet = (origin, ...ns) => penned('', [], { ink: { version: 1, sourceWidth: 900, sourceHeight: 1200, ...origin, strokes: ns.flatMap((n) => ink(n).strokes) }, textFields: [{ id: 'b1', x: 0.1, y: 0.1, text: 'Text' }] })
+    const { root } = await converted({ ...VAULTS[RECORD], 'Mix.famd': sheet({}) })
+    await write(root, 'Mix.famd', sheet({ sourceOriginY: 5 }, 43))
     return { root, reason: 'unclear', pdf: [] }
   },
   'no record of this device': async () => {
@@ -722,6 +728,219 @@ for (const [what, scene] of Object.entries(GIVEN_UP)) {
   })
 }
 
+// ── The place of the old handwriting is free, and another document has the name (11.3, rule 4) ─────────────────────────
+const placeOf = (scene) => (scene.home === 'pdfSide' ? SIDE : 'Mix.famd')
+/** Something of `fsp` fails (`fails(...args)`) while `run` goes: it ends like a killed one, with what is on the disk until then. */
+const stopping = async (name, fails, run) => {
+  const real = fsp[name]
+  let hit = 0
+  fsp[name] = async (...args) => {
+    const when = fails(...args)
+    if (when === 'after') await real(...args)
+    if (when) { hit += 1; throw Object.assign(new Error('killed'), { code: 'ENOSPC' }) }
+    return real(...args)
+  }
+  try { await run().catch(() => {}) } finally { fsp[name] = real }
+  assert.ok(hit > 0, `${name} was stopped`)
+}
+/** The note waits with its own handwriting (or side pages) in the backup only, and nothing lies at their place. */
+const waiting = async (scene) => {
+  const root = folder()
+  for (const [file, data] of Object.entries(scene.files)) await write(root, file, data, 3)
+  await stopping('unlink', (file) => String(file).endsWith(scene.home === 'pdfSide' ? SIDE : scene.main), () => converter().convertVault(root))
+  await scene.other(root)
+  await assert.rejects(cannotWrite(scene.kind, 'ENOSPC').convertVault(root))
+  const item = await lastItem(root, scene.main)
+  assert.equal(item.state, 'planned')
+  assert.ok(item.fromBackup?.[placeOf(scene)], 'its own is in the backup only')
+  await fsp.rm(path.join(root, placeOf(scene)))
+  return root
+}
+/** Every way a waiting note is not converted after all. */
+const LEFT = {
+  'the next start': (root) => converter().convertVault(root),
+  'given up': (root, { kind }) => cannotWrite(kind).convertVault(root),
+  'converted back': (root) => converter().revertVault(root),
+  'left out': (root, { main }) => converter().convertVault(root, { exclude: [main] }),
+}
+/** Nothing of the old note is at its old place or in the new document: it is a page or a file of its own, and the settings say so. */
+const asStranger = async (root, scene, label, ids = [scene.own], homes = [scene.home], places_ = [placeOf(scene)], reports = ids.length) => {
+  const at = await places(root)
+  const apart = (await converter().status(root)).apart ?? []
+  const wrong = []
+  for (const [index, id] of ids.entries()) {
+    const file = path.join(root, places_[index])
+    if (await has(root, places_[index]) && idsOf(await fsp.readFile(file, 'utf8')).includes(id)) wrong.push(`${label}: ${id} is at its old place beside another document`)
+    if (at[homes[index]].includes(id)) wrong.push(`${label}: ${id} went into another document`)
+    if (!inAny(at, id, 'page', 'loose', 'side')) wrong.push(`${label}: ${id} is nowhere: ${JSON.stringify(at)}`)
+  }
+  if (apart.length !== reports) wrong.push(`${label}: reported ${JSON.stringify(apart)}`)
+  return wrong
+}
+for (const [what, scene] of Object.entries(GIVEN_UP)) {
+  test(`${what}: its place is free, and another document has the name`, async () => {
+    const wrong = []
+    const made = await waiting(scene)
+    for (const [end, act] of Object.entries(LEFT)) {
+      const root = await copyOf(made)
+      await otherDocument(root, scene.main)
+      await act(root, scene).catch((error) => wrong.push(`${end}: ${error.message}`))
+      wrong.push(...await asStranger(root, scene, end))
+      // Left out for as long as it is shared.
+      for (let starts = 0; starts < 2; starts += 1) await (end === 'left out' ? act(root, scene) : start('conversion', root))
+      wrong.push(...await asStranger(root, scene, `${end}, more starts`))
+      if ((await read(root, '.fanotes/fanote-migration.json')).includes('"giving"')) wrong.push(`${end}: still under way`)
+    }
+    assert.deepEqual(wrong, [])
+  })
+  test(`${what}: its place is free, and the note is the same or gone: it goes back as before`, async () => {
+    const wrong = []
+    const made = await waiting(scene)
+    // Of a typed note beside a PDF of the name: whose it is could not be told at its old place.
+    const [home, reported] = scene.kind === 'markdown' ? ['Mix (Handschrift).famd', 1] : [placeOf(scene), 0]
+    for (const gone of [false, true]) for (const end of ['given up', 'converted back', 'left out']) {
+      if (gone && end === 'left out') continue
+      const root = await copyOf(made)
+      if (gone) await fsp.rm(path.join(root, scene.main))
+      await LEFT[end](root, scene)
+      // Without its PDF the handwriting is a page by itself, and becomes one in the same run.
+      const file = [home, ...(gone ? [home.replace(/\.famd$/u, '.fanote')] : [])]
+      if (!inAny(await places(root), scene.own, 'loose', 'page', 'side') || !(await Promise.all(file.map((name) => has(root, name)))).includes(true)) wrong.push(`${end}${gone ? ', gone' : ''}: ${JSON.stringify(await places(root))}`)
+      if ((await converter().status(root)).apart?.length !== reported) wrong.push(`${end}${gone ? ', gone' : ''}: reported ${JSON.stringify((await converter().status(root)).apart)}`)
+    }
+    assert.deepEqual(wrong, [])
+  })
+  test(`${what}: killed at every file operation while another document has the name`, async () => {
+    const wrong = []
+    const made = await waiting(scene)
+    await otherDocument(made, scene.main)
+    const kills = await everyKill('conversion', '', async (root, label) => {
+      for (let starts = 0; starts < 2; starts += 1) await start('conversion', root)
+      wrong.push(...await asStranger(root, scene, label))
+      const at = await places(root)
+      const shown = [...at.page, ...at.loose, ...at.side].filter((id) => id === scene.own).length
+      if (shown !== 1) wrong.push(`${label}: ${shown} times in the vault`)
+    }, (root) => fsp.cp(made, root, { recursive: true, preserveTimestamps: true }))
+    assert.deepEqual(wrong, [])
+    assert.ok(kills > 10, `${kills} kills`)
+  })
+  test(`${what}: its place was noted before a kill, then another document gets the name`, async () => {
+    const made = await waiting(scene)
+    const place = scene.kind === 'markdown' ? 'Mix (Handschrift).famd' : placeOf(scene)
+    const noted = async (root) => { const { giving, back } = await lastItem(root, scene.main); return { giving: giving?.[placeOf(scene)], back } }
+    // Before the copy is there, and when the copy is there but the journal could not say so any more.
+    const cuts = {
+      'no copy yet': (root) => stopping('copyFile', (_from, to) => path.dirname(String(to)) === path.dirname(path.join(root, place)), () => converter().revertVault(root)),
+      'the copy is there': (root) => stopping('rename', (_from, to) => String(to).endsWith('fanote-migration.json') && fs.existsSync(path.join(root, place)), () => converter().revertVault(root)),
+    }
+    const wrong = []
+    for (const [name, cut] of Object.entries(cuts)) {
+      const root = await copyOf(made)
+      await cut(root)
+      assert.deepEqual(await noted(root), { giving: place, back: undefined })
+      assert.equal(await has(root, place), name === 'the copy is there')
+      await otherDocument(root, scene.main)
+      const check = async (vault, label) => {
+        for (let starts = 0; starts < 2; starts += 1) await start('conversion', vault)
+        wrong.push(...await asStranger(vault, scene, `${name}, ${label}`))
+        const at = await places(vault)
+        const times = VISIBLE.reduce((sum, where) => sum + at[where].filter((id) => id === scene.own).length, 0)
+        if (times !== 1) wrong.push(`${name}, ${label}: ${times} times in the vault: ${JSON.stringify(at)}`)
+      }
+      await check(await copyOf(root), 'the next starts')
+      await everyKill('conversion', '', check, (vault) => fsp.cp(root, vault, { recursive: true, preserveTimestamps: true }))
+    }
+    assert.deepEqual(wrong, [])
+  })
+  test(`${what} that came back: killed when the copy was taken away, then another document gets the name`, async () => {
+    const { root, copy } = await withCopy(scene)
+    const { unlinkSync } = fs
+    const real = fsp.rename
+    // The journal is not written any more after the copy went.
+    let cut = false
+    fs.unlinkSync = (file) => { unlinkSync(file); if (String(file) === path.join(root, copy)) cut = true }
+    fsp.rename = async (from, to) => { if (cut) throw Object.assign(new Error('killed'), { code: 'ENOSPC' }); return real(from, to) }
+    try { await converter().convertVault(root, { explicit: true }).catch(() => {}) } finally { fs.unlinkSync = unlinkSync; fsp.rename = real }
+    assert.ok(cut, 'the copy was taken away')
+    assert.equal(await has(root, copy), false)
+    await otherDocument(root, scene.main)
+    const wrong = []
+    for (let starts = 1; starts <= 2; starts += 1) {
+      await start('conversion', root)
+      // Of a PDF both files went into the archive, and both are its own again.
+      wrong.push(...await asStranger(root, scene, `start ${starts}`, undefined, undefined, undefined, scene.kind === 'pdf' ? 2 : 1))
+      for (const { path: named } of (await converter().status(root)).apart ?? []) if (!await has(root, named)) wrong.push(`start ${starts}: ${named} is reported and not there`)
+    }
+    assert.deepEqual(wrong, [])
+  })
+}
+/** Its own handwriting in the backup only since a kill, no copy of it, and then newer handwriting of the same document. */
+const NEWER = {
+  'of a PDF': { files: VAULTS[RECORD], main: 'Mix.pdf', kind: 'pdf', own: 's41', first: penned(TEXT, [42]), then: penned('', [42, 44]) },
+  'of a typed note': { files: VAULTS['the typed note has the handwriting'], main: 'Mix.md', kind: 'markdown', own: 's42', first: penned('', [41]), then: penned(TEXT, [41, 44]) },
+}
+for (const [what, scene] of Object.entries(NEWER)) {
+  test(`newer handwriting ${what} after two kills, while its older one is in the backup only: both are in the vault`, async () => {
+    const root = folder()
+    for (const [file, data] of Object.entries(scene.files)) await write(root, file, data, 3)
+    await assert.rejects(converter({ writeFanote: async () => { throw Object.assign(new Error('killed'), { code: 'ENOSPC' }) } }).convertVault(root))
+    await write(root, 'Mix.famd', scene.first)
+    await assert.rejects(cannotWrite(scene.kind, 'ENOSPC').convertVault(root))
+    await write(root, 'Mix.famd', scene.then)
+    const wrong = []
+    for (let starts = 1; starts <= 3; starts += 1) {
+      await start('conversion', root)
+      const at = await places(root)
+      for (const id of [scene.own, 's44']) if (!VISIBLE.some((name) => at[name].includes(id))) wrong.push(`start ${starts}: ${id} is not in the vault: ${JSON.stringify(at)}`)
+    }
+    assert.deepEqual(wrong, [])
+  })
+}
+for (const [name, main, home, own] of [[RECORD, 'Mix.pdf', 'pdf', 's41'], ['the typed note has the handwriting', 'Mix.md', 'note', 's42']]) {
+  test(`${name}: killed when its old files were gone, then another document gets the name`, async () => {
+    const root = folder()
+    for (const [file, data] of Object.entries(VAULTS[name])) await write(root, file, data, 3)
+    await stopping('unlink', (file) => String(file) === path.join(root, 'Mix.famd') && 'after', () => converter().convertVault(root))
+    assert.equal(await has(root, main) || await has(root, 'Mix.famd'), false, 'its old files are gone')
+    await otherDocument(root, main)
+    const pdf = main.endsWith('.pdf')
+    const [ids, homes, files] = pdf ? [[own, 's51'], [home, 'pdfSide'], ['Mix.famd', SIDE]] : [[own], [home], ['Mix.famd']]
+    const wrong = []
+    for (let starts = 1; starts <= 3; starts += 1) {
+      await start('conversion', root)
+      wrong.push(...await asStranger(root, { own, home }, `start ${starts}`, ids, homes, files))
+    }
+    assert.deepEqual(wrong, [])
+  })
+}
+
+const HALF = {
+  counts: ['- [ ] Milch', '- [x] a', '1. Zelle', '## 3', 'é', '漢', '½', 'x', '[x]'],
+  not: ['- [ ]', '- [x]', '* [X]', '-\u00a0[x]', '-', '1.', '2)', '---', '***', '>', '| --- |', '#'],
+}
+test('half of the lines are still there: only lines that say something count', async () => {
+  const scene = GIVEN_UP['handwriting of a typed note']
+  const wrong = []
+  for (const [kind, all] of Object.entries(HALF)) for (const line of all) {
+    const root = folder()
+    // Three lines of each: the only ones the two texts have in common.
+    const old = `Alpha\nBeta\n${line}\n\n  ${line}\n${line}\n`
+    await write(root, 'Mix.md', utf8(old), 3)
+    await write(root, 'Mix.pdf', fakePdf(900, 5), 3)
+    await write(root, 'Mix.famd', penned(old, [42]), 3)
+    await stopping('unlink', (file) => String(file).endsWith('Mix.md'), () => converter().convertVault(root))
+    await write(root, 'Mix.famd', penned('', [43]))
+    await write(root, 'Mix.md', utf8(`${line}\nBrot\nKäse\n`))
+    for (let starts = 0; starts < 2; starts += 1) await converter().convertVault(root)
+    const at = await places(root)
+    const same = at.note.includes(scene.own)
+    if (same !== (kind === 'counts')) wrong.push(`${line}: ${same ? 'the same note' : 'another one'}`)
+    if (!VISIBLE.some((name) => at[name].includes(scene.own))) wrong.push(`${line}: not in the vault`)
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+  assert.deepEqual(wrong, [])
+})
+
 test('"contains everything" looks at all of the handwriting, not at the strokes alone', () => {
   const { containsHandwriting } = require('../electron/fanote-companion.cjs')
   // As it stands in a file, also what this version does not know and would not write.
@@ -767,6 +986,7 @@ test('"contains everything" says no in doubt: every wrong yes a review of the ta
   const sheet = (strokes, extra = {}) => ({ version: 1, sourceWidth: 900, sourceHeight: 1200, ...extra, strokes })
   const pages = (list, extra = {}) => ({ schemaVersion: 1, kind: 'fanotes-pdf-side-pages', ink: list.map(([page, drawing]) => ({ page, width: 595, ...extra, ink: drawing })) })
   const [a, b] = [stroke('s1'), stroke('s2')]
+  const box = { id: 'b1', x: 0.1, y: 0.1, text: 'Text' }
   for (const [oldName, old] of Object.entries(packings)) for (const [newName, fresh] of Object.entries(packings)) {
     const [was, now] = [old, fresh].map((pack) => (drawing, extra = {}, text = '') => pack({ ink: drawing, ...extra }, text))
     const both = was(sheet([a, b]))
@@ -784,10 +1004,15 @@ test('"contains everything" says no in doubt: every wrong yes a review of the ta
       'name that is not compared, deeper': [was(sheet([a], { zz: { pageStats: { a: 1 } } })), now(sheet([a], { zz: {} }))], 'name that is not compared, in a stroke': [was(sheet([stroke('s1', { pageStats: { a: 1 } })])), next],
       'side page gone': [was(pages([[1, sheet([a])], [2, sheet([b])]])), now(pages([[1, sheet([a])]]))], 'side page twice in the older one': [was(pages([[1, sheet([a])], [1, sheet([a])]])), now(pages([[1, sheet([a])]]))],
       'side page twice in the newer one': [was(pages([[1, sheet([a])]])), now(pages([[1, sheet([a])], [1, sheet([a, b])]]))], 'width of a side page': [was(pages([[1, sheet([a])]])), now(pages([[1, sheet([a])]], { width: 600 }))],
+      'size of an empty sheet': [was(sheet([])), now(sheet([a], { sourceHeight: 2000 }))], 'size of an empty sheet with a box': [was(sheet([]), { textFields: [box] }), now(sheet([], { sourceWidth: 800 }), { textFields: [box] })],
+      'empty sheet without a size': [was(sheet([], { sourceWidth: undefined }), { textFields: [box] }), now(sheet([a]), { textFields: [box] })], 'origin of an empty sheet': [was(sheet([])), now(sheet([a], { sourceOriginY: 5 }))],
+      'frame of an empty sheet, in the newer one only': [was(sheet([]), { textFields: [box] }), now(sheet([]), { textFields: [box], pdfFrame: 2 })], 'frame of an empty sheet, in the older one only': [was(sheet([]), { pdfFrame: 2 }), now(sheet([a]))],
+      'frame without a sheet': [was(null, { textFields: [box] }), now(null, { textFields: [box], pdfFrame: 2 })], 'size of an empty side page': [was(pages([[1, sheet([])]])), now(pages([[1, sheet([a], { sourceWidth: 800 })]]))],
       'ink on another side page': [was(pages([[1, sheet([a])]])), now(pages([[2, sheet([a])]]))], 'unknown field of a side page': [was(pages([[1, sheet([a])]], { zz: 1 })), now(pages([[1, sheet([a])]]))],
     }
     const yes = {
       same: [one, next], more: [one, now(sheet([a, b]))], order: [was(sheet([b, a])), now(sheet([a, b]))], 'only what is not compared': [was(sheet([a], { searchTranscript: 'a', inkHistory: [1] }), { pageStats: { a: 1 } }), next],
+      'more on an empty sheet': [was(sheet([]), { textFields: [box] }), now(sheet([a]), { textFields: [box] })], 'more on an empty side page': [was(pages([[1, sheet([])]])), now(pages([[1, sheet([a])]]))], 'a first sheet beside a box': [was(null, { textFields: [box] }), now(sheet([a]), { textFields: [box] })],
       'more side pages': [was(pages([[1, sheet([a])]])), now(pages([[2, sheet([b])], [1, sheet([b, a])]]))], 'older is empty': ['', next],
     }
     const says = (cases, wanted) => Object.entries(cases).filter(([, [held, loose]]) => containsHandwriting(loose, held) !== wanted).map(([what]) => what)

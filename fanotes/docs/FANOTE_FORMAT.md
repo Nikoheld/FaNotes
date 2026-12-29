@@ -1195,7 +1195,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 
       The next plan of the note takes its own files again, but only while the main file is **still that note**: a PDF by its
       hash. A typed note may have been edited: it claims the handwriting (step 3 above), or at least half of its lines of the
-      time it was planned (trimmed, without empty ones) are still there. Otherwise another document has the name by now and
+      time it was planned are still there. Lines are compared trimmed and whole, and only those count that have a letter or a
+      digit behind a list mark at their start (`^(?:[-*+]|\d+[.)])(?:\s+|$)(?:\[[ xX]\](?:\s+|$))?`): `- [ ]`, `1.` and `---` are
+      in any two texts. When no planned line counts, the answer is no. Otherwise another document has the name by now and
       gets nothing of it: what was in the backup only goes into the vault as above, a copy that lies there stays, becomes a
       page of its own, and Settings goes on listing it. The same when the main file is replaced before the note is planned again.
 
