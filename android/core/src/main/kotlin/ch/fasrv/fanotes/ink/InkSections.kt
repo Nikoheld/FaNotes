@@ -241,6 +241,20 @@ private fun readSectionArray(items: List<JsonValue>): ReadSections {
     return ReadSections(accepted.sortedBy { it.top }, dropped)
 }
 
+/**
+ * The edges of a section as every reader takes them (desktop `readSectionEdges`; the cases of all are in
+ * `fanotes/scripts/fixtures/section-read-cases.json`). A head above the page is read as one at its top, however far
+ * above: raising a section used to round to whole px and could leave it there, and a reader that skipped the section
+ * lost the handwriting folded away in it. When the whole head is above the page it keeps its height. Null: these are no
+ * edges, and the entry is kept as it is stored.
+ */
+internal fun readSectionEdges(top: Double, bodyTop: Double): Pair<Double, Double>? {
+    if (!top.isFinite() || !bodyTop.isFinite() || bodyTop <= top) return null
+    val head = if (top < 0) 0.0 else top
+    val body = if (top < 0 && !(bodyTop > 0)) bodyTop - top else bodyTop
+    return if (body > 1.5) null else head to body
+}
+
 /** Desktop `readSectionList`: entries with unusable edges are returned as rejected (kept verbatim by the caller). */
 private fun readSectionList(items: List<JsonValue>, allowNested: Boolean): Pair<List<ReadEntry>, List<JsonValue>> {
     val out = ArrayList<ReadEntry>()
@@ -248,9 +262,9 @@ private fun readSectionList(items: List<JsonValue>, allowNested: Boolean): Pair<
     for (item in items) {
         val obj = item as? JsonValue.Obj
         if (obj == null) { rejected += item; continue }
-        val top = jsNumberOf(obj["top"])
-        val bodyTop = jsNumberOf(obj["bodyTop"])
-        if (!top.isFinite() || !bodyTop.isFinite() || bodyTop <= top || top < 0 || bodyTop > 1.5) { rejected += item; continue }
+        val edges = readSectionEdges(jsNumberOf(obj["top"]), jsNumberOf(obj["bodyTop"]))
+        if (edges == null) { rejected += item; continue }
+        val (top, bodyTop) = edges
         val rawId = (obj["id"] as? JsonValue.Str)?.value
         val id = if (rawId != null && rawId.length <= 64) rawId else "section-${out.size + 1}"
         val rawParent = (obj["parentId"] as? JsonValue.Str)?.value
@@ -362,8 +376,10 @@ private fun placeJson(id: String, y: Double, extra: JsonValue.Obj?): JsonValue.O
 /** Desktop `serializeOne`, then the fields this client does not know. */
 internal fun InkSection.toJson(): JsonValue.Obj = JsonValue.Obj().also { obj ->
     obj.put("id", jsonString(id))
-    obj.put("top", jsonNumber(top))
-    obj.put("bodyTop", jsonNumber(bodyTop))
+    // As every reader takes them: older versions leave out a section whose head is above the page.
+    val edges = readSectionEdges(top, bodyTop)
+    obj.put("top", jsonNumber(edges?.first ?: top))
+    obj.put("bodyTop", jsonNumber(edges?.second ?: bodyTop))
     obj.put("collapsed", jsonBool(collapsed))
     if (parentId != null) obj.put("parentId", jsonString(parentId))
     if (left != 0.0 && !left.isNaN()) obj.put("left", jsonNumber(left))
