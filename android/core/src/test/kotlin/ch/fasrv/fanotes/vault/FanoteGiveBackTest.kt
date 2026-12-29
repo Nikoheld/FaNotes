@@ -38,9 +38,10 @@ class FanoteGiveBackTest {
         """{"id":"$it","tool":"pen","color":"#111111","size":3,"createdAt":"$now","points":[{"x":0.2,"y":0.2,"t":0,"p":0.5}]}"""
     }
 
+    /** Without [text]: drawn on the PDF, as the record of its page layout says (11.3 step 9). */
     private fun famd(text: String, ids: Collection<String>): ByteArray {
         val payload = emptyFamdPayload(now)
-        payload.fields["ink"] = parseJson("""{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now","strokes":[${strokes(ids)}]}""")
+        payload.fields["ink"] = parseJson("""{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now"${if (text.isEmpty()) ""","pdfLayout":{"column":760,"top":20,"gap":14,"border":1}""" else ""},"strokes":[${strokes(ids)}]}""")
         return serializeFamd(text, payload).encodeToByteArray()
     }
 

@@ -282,6 +282,7 @@ class FamdOwnerSafetyTest {
     @Test
     fun aFileThatTurnsOutToBeTheNotesWhileConvertingGoesToTheNote() {
         val pdfs = famd("", layout = true)
+        val notes = famd("<!-- fanotes-ink:ink-note -->\n", layout = true)
         val root = shared(pdfs)
         val disk = DirectoryVault(root)
         val work = Files.createTempDirectory("famd-safety-work")
@@ -291,15 +292,17 @@ class FamdOwnerSafetyTest {
             if (!edited && item.state == MigrationItemState.WRITTEN && item.main == "X.pdf") {
                 edited = true
                 disk.write("X.md", "<!-- fanotes-ink:ink-note -->\n".encodeToByteArray())
-                disk.write("X.famd", famd("<!-- fanotes-ink:ink-note -->\n", layout = true))
+                disk.write("X.famd", notes)
             }
         }.run()
         assertTrue(edited)
         assertTrue(report.finished, "$report")
         val archives = disk.files().filter { it.endsWith(".fanote") }
-        val withInk = archives.filter { archiveFamd(disk, it) != null }
-        assertEquals(1, withInk.size, "${disk.files()}")
-        assertEquals(ch.fasrv.fanotes.fanote.FanoteKind.MARKDOWN, openVaultFanote(disk, withInk.single())!!.use { it.kind }, "$archives")
+        fun of(kind: ch.fasrv.fanotes.fanote.FanoteKind) = archives.single { path -> openVaultFanote(disk, path)!!.use { it.kind } == kind }
+        // The note has the file it claims; the PDF keeps the one that was its own until then, and nothing of the new one.
+        assertEquals(2, archives.size, "$archives")
+        assertTrue(archiveFamd(disk, of(ch.fasrv.fanotes.fanote.FanoteKind.MARKDOWN)).contentEquals(notes), "${disk.files()}")
+        assertTrue(archiveFamd(disk, of(ch.fasrv.fanotes.fanote.FanoteKind.PDF)).contentEquals(pdfs), "${disk.files()}")
         root.toFile().deleteRecursively()
         work.toFile().deleteRecursively()
     }

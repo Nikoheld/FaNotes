@@ -25,11 +25,11 @@ class FanoteInkLineOwnerTest {
     private val drawn = "# Made-up text\n" + line("ink-n")
     private val edited = drawn + "a line from another program\n"
 
-    /** An `.famd` with one stroke for each of [strokes]. [id]: the drawing's own id in the payload. */
-    private fun famd(text: String, vararg strokes: String, id: String? = null, onPdf: Boolean = false): ByteArray {
+    /** An `.famd` with one stroke for each of [strokes]. [id]: the drawing's own id in the payload. [layout]: drawn on the PDF (11.3 step 9). */
+    private fun famd(text: String, vararg strokes: String, id: String? = null, onPdf: Boolean = false, layout: Boolean = false): ByteArray {
         val payload = emptyFamdPayload(now)
         val lines = strokes.joinToString(",") { """{"id":"$it","tool":"pen","color":"#111111","size":3,"createdAt":"$now","points":[{"x":0.2,"y":0.2,"t":0,"p":0.5}]}""" }
-        payload.fields["ink"] = parseJson("""{${if (id == null) "" else "\"id\":\"$id\","}"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now","strokes":[$lines]}""")
+        payload.fields["ink"] = parseJson("""{${if (id == null) "" else "\"id\":\"$id\","}"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now"${if (layout) ""","pdfLayout":{"column":760,"top":20,"gap":14,"border":1}""" else ""},"strokes":[$lines]}""")
         if (onPdf) payload.fields["pdfFrame"] = parseJson("1")
         return serializeFamd(text, payload).encodeToByteArray()
     }
@@ -75,10 +75,18 @@ class FanoteInkLineOwnerTest {
         }
     }
 
-    /** Converts [files] and says which of `.md`, `.markdown`, `.pdf` got the stroke of `X.famd`. */
+    /** Converts [files] and says which of `.md`, `.markdown`, `.pdf` got the stroke of `X.famd`; "waits": 11.3 is unclear, and no file changed. */
     private fun ownerOf(message: String, vararg files: Pair<String, Any>): String {
         val v = Vault(*files)
-        assertTrue(v.run().finished, message)
+        val before = v.files()
+        val report = v.run()
+        assertTrue(report.finished, message)
+        if (v.io.exists("X.famd")) {
+            assertEquals(before, v.files(), message)
+            assertEquals(files.map { it.first }.filter { !it.endsWith(".famd") }.toSet(), report.failed.map { it.first }.toSet(), "$message: the run names what waits")
+            v.root.toFile().deleteRecursively()
+            return "waits"
+        }
         val got = v.io.walkFiles().map { it.path }.filter { it.endsWith(".fanote") && !it.startsWith(".") }.mapNotNull { path ->
             openVaultFanote(v.io, path)!!.use { a -> if ("note.famd" !in a.names) null else if (a.kind?.id == "pdf") ".pdf" else a.manifest.legacyExtension ?: ".md" }
         }
@@ -97,7 +105,7 @@ class FanoteInkLineOwnerTest {
         // The .md, the .markdown, the text in the .famd (it names ink-n), and who gets it beside a PDF and without one.
         val rows = listOf(
             listOf(own, none, drawn, ".md", ".md"), listOf(none, own, drawn, ".markdown", ".markdown"), listOf(own, own, drawn, ".md", ".md"),
-            listOf(none, none, drawn, ".pdf", ".md"), listOf(foreign, none, drawn, ".pdf", ".md"), listOf(none, foreign, drawn, ".pdf", ".md"),
+            listOf(none, none, drawn, "waits", ".md"), listOf(foreign, none, drawn, "waits", ".md"), listOf(none, foreign, drawn, "waits", ".md"),
             listOf(foreign, own, drawn, ".markdown", ".markdown"), listOf(own, foreign, drawn, ".md", ".md"),
             // The mirrored text wins, whichever of the two has the line.
             listOf(own, drawn, drawn, ".markdown", ".markdown"), listOf(drawn, own, drawn, ".md", ".md"),
@@ -119,13 +127,13 @@ class FanoteInkLineOwnerTest {
             assertEquals(ending, owner(edited, famd(drawn, "n1")))
             assertEquals(ending, owner(edited, famd("", "n1", id = "ink-n")), "the id stands in the payload only")
             assertEquals(ending, owner(line("ink-n"), famd("", "n1", id = "ink-n")), "nothing but the line")
-            assertEquals(".pdf", owner("x\n" + line("ink-other"), famd(drawn, "n1", id = "ink-n")), "another id")
-            assertEquals(".pdf", owner("something else\n", famd(drawn, "n1", id = "ink-n")), "no line")
-            assertEquals(".pdf", owner("something else\n", famd("", "n1")), "no line and no text")
+            assertEquals("waits", owner("x\n" + line("ink-other"), famd(drawn, "n1", id = "ink-n")), "another id")
+            assertEquals("waits", owner("something else\n", famd(drawn, "n1", id = "ink-n")), "no line")
+            assertEquals("waits", owner("something else\n", famd("", "n1")), "no line and no text")
             // As everywhere in the apps, the line counts wherever it stands.
             assertEquals(ending, owner("Prose with <!-- fanotes-ink:ink-n --> in the middle.\n", famd(drawn, "n1")))
             assertEquals(ending, owner("```\n" + line("ink-n") + "```\n", famd(drawn, "n1")))
-            assertEquals(".pdf", owner("The drawing is called fanotes-ink:ink-n here.\n", famd(drawn, "n1")), "no line, only its id")
+            assertEquals("waits", owner("The drawing is called fanotes-ink:ink-n here.\n", famd(drawn, "n1")), "no line, only its id")
         }
     }
 
@@ -158,34 +166,24 @@ class FanoteInkLineOwnerTest {
         }
     }
 
-    /** A drawing whose payload is cut off: what the text in front says still counts. */
+    /** Nobody may write into a damaged file, so also one whose text names the note waits, byte for byte (11.3 step 2). */
     @Test
-    fun aDamagedDrawingGoesWithTheTextItNames() {
-        val whole = famd(drawn, "n1")
-        val v = Vault("X.md" to edited, "X.pdf" to pdf, "X.famd" to whole.copyOf(whole.size - 40))
-        v.run()
-        val note = openVaultFanote(v.io, "X.fanote")!!.use { it.kind?.id to ("note.famd" in it.names) }
-        assertEquals("markdown" to true, note)
-    }
-
-    /** Damaged so that nothing says whose it is: it goes to the PDF, and not one byte of it changes on the way. */
-    @Test
-    fun aDamagedDrawingThatNamesNobodyKeepsEveryByte() {
+    fun aDamagedDrawingWaitsWithEveryByte() {
+        val named = famd(drawn, "n1")
         val whole = famd("", "n1", id = "ink-n")
-        val cut = whole.copyOf(whole.decodeToString().indexOf("ink-n"))
-        for ((how, damaged) in listOf("zeroed" to ByteArray(whole.size), "cut off before its id" to cut, "cut off near its end" to whole.copyOf(whole.size - 40))) {
-            val v = Vault("X.md" to edited, "X.pdf" to pdf, "X.famd" to damaged)
-            repeat(2) { run ->
-                assertTrue(v.run().finished, how)
-                val kept = v.io.walkFiles().map { it.path }.filter { !it.startsWith(".") }.mapNotNull { path ->
-                    if (path.endsWith(".famd")) path to v.io.read(path)!!
-                    else openVaultFanote(v.io, path)!!.use { if ("note.famd" in it.names) it.kind?.id to it.read("note.famd") else null }
-                }
-                assertEquals(listOf<String?>("pdf"), kept.map { it.first }, "$how, run ${run + 1}")
-                assertContentEquals(damaged, kept.single().second, "$how, run ${run + 1}")
-            }
-            v.root.toFile().deleteRecursively()
+        val rows = listOf(
+            "names the note" to named.copyOf(named.size - 40), "zeroed" to ByteArray(whole.size),
+            "cut off before its id" to whole.copyOf(whole.decodeToString().indexOf("ink-n")), "cut off near its end" to whole.copyOf(whole.size - 40),
+        )
+        for ((how, damaged) in rows) for (besidePdf in listOf(true, false)) {
+            val files = listOfNotNull<Pair<String, Any>>("X.md" to edited, if (besidePdf) "X.pdf" to pdf else null, "X.famd" to damaged)
+            assertEquals("waits", ownerOf("$how, with a PDF: $besidePdf", *files.toTypedArray()))
         }
+        // Without a text note there is no question, and the archive takes the bytes as they are.
+        val v = Vault("X.pdf" to pdf, "X.famd" to whole.copyOf(whole.size - 40))
+        assertTrue(v.run().finished)
+        assertContentEquals(whole.copyOf(whole.size - 40), openVaultFanote(v.io, "X.fanote")!!.use { it.read("note.famd") })
+        v.root.toFile().deleteRecursively()
     }
 
     @Test
@@ -248,7 +246,7 @@ class FanoteInkLineOwnerTest {
             }
         } }
         for (ending in listOf(".md", ".markdown")) {
-            val v = Vault("X$ending" to "# Made-up text, no line\n", "X.pdf" to pdf, "X.famd" to famd(drawn, "n1"), side to sidePages("d1"))
+            val v = Vault("X$ending" to "# Made-up text, no line\n", "X.pdf" to pdf, "X.famd" to famd("", "n1", id = "ink-n", layout = true), side to sidePages("d1"))
             assertTrue(try { v.run(refusing(v)); false } catch (_: Killed) { true })
             v.put("X$ending", edited)
             assertTrue(v.run().finished)
@@ -259,7 +257,7 @@ class FanoteInkLineOwnerTest {
     /** The line arrives while the run is on, before the notes of the name get their turn. */
     @Test
     fun aLineThatArrivesDuringTheRunNeverDoublesTheDrawing() {
-        val v = Vault("A.md" to "first\n", "X.md" to "# Made-up text, no line\n", "X.pdf" to pdf, "X.famd" to famd(drawn, "n1"))
+        val v = Vault("A.md" to "first\n", "X.md" to "# Made-up text, no line\n", "X.pdf" to pdf, "X.famd" to famd("", "n1", id = "ink-n", layout = true))
         var arrived = false
         assertTrue(v.run(at = { if (!arrived) { arrived = true; v.put("X.md", edited) } }).finished)
         assertTrue(arrived)

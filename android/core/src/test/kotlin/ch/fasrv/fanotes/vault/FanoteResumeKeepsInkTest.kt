@@ -54,10 +54,11 @@ class FanoteResumeKeepsInkTest {
         """{"id":"$it","tool":"pen","color":"#111111","size":3,"createdAt":"$now","points":[{"x":0.2,"y":0.2,"t":0,"p":0.5}]}"""
     }
 
+    /** Without [text]: drawn on the PDF, as the record of its page layout says (11.3 step 9). */
     private fun famd(text: String, stroke: String, box: String? = null, vararg more: String): ByteArray {
         val payload = emptyFamdPayload(now)
         payload.fields["ink"] = parseJson(
-            """{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now",
+            """{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now"${if (text.isEmpty()) ""","pdfLayout":{"column":760,"top":20,"gap":14,"border":1}""" else ""},
               "strokes":[${strokes(listOf(stroke) + more)}]}""",
         )
         if (box != null) payload.fields["textFields"] = parseJson("""[{"id":"$box","page":1,"x":0.5,"y":0.5,"width":0.3,"fontSize":16,"text":"box"}]""")
