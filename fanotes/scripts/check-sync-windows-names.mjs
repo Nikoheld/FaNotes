@@ -8,6 +8,7 @@ import { listenLocal } from './lib/local-http.mjs'
 
 import { originalPath } from '../electron/windowsNames.mjs'
 import { isWindowsUnsafePath, safeEntryName } from '../electron/entry-names.cjs'
+import { retryWhileBusy } from '../electron/fs-retry.cjs'
 import { historyFolderName, listNoteHistory, readNoteHistory, recordNoteHistorySnapshot } from '../electron/note-history.cjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -34,6 +35,12 @@ if (process.platform === 'win32') {
   await handle.close()
   const flush = files.sync
   files.sync = function sync() { return flush.call(this).catch((error) => { if (error.code !== 'EPERM') throw error }) }
+  // Nor does it wait for a virus scanner that has a file open. The app does; its folders stay as they are, so that is checked.
+  const ofApp = ['vault', 'profile'].map((name) => join(dataDirectory, name))
+  for (const name of ['rename', 'rm', 'unlink', 'link']) {
+    const run = fs.promises[name]
+    fs.promises[name] = (path, ...rest) => (ofApp.some((folder) => String(path).startsWith(folder)) ? run(path, ...rest) : retryWhileBusy(() => run(path, ...rest)))
+  }
 }
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
 httpServer.on('request', async (request, response) => {
