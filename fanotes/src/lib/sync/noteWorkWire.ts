@@ -17,6 +17,8 @@ const isPlaceholder = (value: object): value is Placeholder => '$bytes' in value
 
 const walk = (value: unknown, change: (leaf: Uint8Array | Placeholder) => unknown): unknown => {
   if (!value || typeof value !== 'object') return value
+  // A key goes along as it is: a handle whose bytes nobody can read out.
+  if (typeof CryptoKey !== 'undefined' && value instanceof CryptoKey) return value
   if (value instanceof Uint8Array || isPlaceholder(value)) return change(value)
   if (Array.isArray(value)) return value.map((item) => walk(item, change))
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, walk(item, change)]))

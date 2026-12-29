@@ -20,9 +20,13 @@ const SILENCE_MS = 90_000
 const MAX_CRASHES = 3
 
 /** The worker could not do it; the work is done here instead. */
-class NoteWorkerTrouble extends Error {}
+export class NoteWorkerTrouble extends Error {}
+/** The key of this work is no longer in use here (signed out, another account or vault): it is done nowhere. */
+export class KeyWorkDropped extends Error {
+  constructor() { super('Synchronisierung angehalten.') }
+}
 
-type Waiting = { more: () => void; done: (result: unknown) => void; failed: (error: Error) => void }
+type Waiting = { more: () => void; done: (result: unknown) => void; failed: (error: Error) => void; withKey?: boolean }
 let worker: Worker | null = null
 let crashes = 0
 let nextId = 1
@@ -30,10 +34,17 @@ const waiting = new Map<number, Waiting>()
 let idleTimer: ReturnType<typeof setTimeout> | null = null
 let silenceTimer: ReturnType<typeof setTimeout> | null = null
 let silences = 0
+/** Messages of the worker so far: a sign of life for `limitMs`. */
+let heard = 0
+/** The worker now running was given a key. */
+let hasKey = false
+/** This window cannot hand a key to a worker. */
+let keysStay = false
 
 const stop = () => {
   worker?.terminate()
   worker = null
+  hasKey = false
   if (silenceTimer) clearTimeout(silenceTimer)
   silenceTimer = null
 }
@@ -73,6 +84,7 @@ const ensureWorker = (): Worker | null => {
   const current = worker
   current.onmessage = ({ data }: MessageEvent<FromNoteWorker>) => {
     if (worker !== current) return
+    heard += 1
     listen()
     const entry = waiting.get(data.id)
     if (data.type === 'more') { entry?.more(); return }
@@ -91,29 +103,55 @@ const ensureWorker = (): Worker | null => {
 /** Out of memory or stack there says nothing about the note: it is tried here. */
 const workError = (error: WorkError) => (error.name === 'RangeError' || error.name === 'DataCloneError' ? new NoteWorkerTrouble(error.message) : fromWorkError(error))
 
-const ask = async (target: Worker, name: NoteWorkName, input: unknown): Promise<unknown> => {
+type AskOptions = { limitMs?: number; withKey?: boolean }
+const ask = async (target: Worker, name: NoteWorkName, input: unknown, { limitMs, withKey = false }: AskOptions = {}): Promise<unknown> => {
   const id = nextId++
   const { rest, fields } = byteFields.take(input)
   const send = <T>(message: ToNoteWorker, transfer: Transferable[], settle: (resolve: (value: T) => void, reject: (error: Error) => void) => Waiting) => new Promise<T>((resolve, reject) => {
     // Every part goes to the same worker: another one would not have the earlier parts.
     if (worker !== target) { reject(new NoteWorkerTrouble('the worker is gone')); return }
-    waiting.set(id, settle(resolve, reject))
+    waiting.set(id, { ...settle(resolve, reject), withKey })
     if (!silenceTimer) listen()
     try {
+      if (withKey && message.type === 'run') hasKey = true
       target.postMessage(message, transfer)
     } catch (error) {
       waiting.delete(id)
+      if (withKey && message.type === 'run') keysStay = true
       reject(new NoteWorkerTrouble(error instanceof Error ? error.message : String(error)))
     }
   })
-  for (const [field, bytes] of fields.entries()) {
-    for (let offset = 0; offset < bytes.byteLength; offset += PART_BYTES) {
-      // `slice` copies just this part; posting the view itself would copy the whole buffer behind it.
-      const part = bytes.slice(offset, offset + PART_BYTES)
-      await send<void>({ id, type: 'part', field, size: bytes.byteLength, offset, bytes: part }, [part.buffer], (resolve, reject) => ({ more: resolve, done: () => reject(new NoteWorkerTrouble('out of step')), failed: reject }))
+  let timer: ReturnType<typeof setTimeout> | null = null
+  if (limitMs) {
+    // Two halves without a sign of life, not one whole: after the computer slept, one timer is late and the worker is fine.
+    let known = heard
+    let silent = 0
+    const look = () => {
+      silent = heard === known ? silent + 1 : 0
+      known = heard
+      if (silent < 2) { timer = setTimeout(look, limitMs / 2); return }
+      const entry = waiting.get(id)
+      // Whatever it still answers to this request finds nobody waiting.
+      waiting.delete(id)
+      // Other work may be what keeps it busy, and that has a limit of its own.
+      if (!waiting.size) crashed('no answer')
+      entry?.failed(new NoteWorkerTrouble('no answer'))
     }
+    timer = setTimeout(look, limitMs / 2)
   }
-  return send<unknown>({ id, type: 'run', name, input: rest }, [], (resolve, reject) => ({ more: () => undefined, done: resolve, failed: reject }))
+  try {
+    for (const [field, bytes] of fields.entries()) {
+      for (let offset = 0; offset < bytes.byteLength; offset += PART_BYTES) {
+        // `slice` copies just this part; posting the view itself would copy the whole buffer behind it. The caller's bytes stay whole:
+        // when the worker dies, the work is done here on them.
+        const part = bytes.slice(offset, offset + PART_BYTES)
+        await send<void>({ id, type: 'part', field, size: bytes.byteLength, offset, bytes: part }, [part.buffer], (resolve, reject) => ({ more: resolve, done: () => reject(new NoteWorkerTrouble('out of step')), failed: reject }))
+      }
+    }
+    return await send<unknown>({ id, type: 'run', name, input: rest }, [], (resolve, reject) => ({ more: () => undefined, done: resolve, failed: reject }))
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 /** Bytes and characters of a request. */
@@ -131,6 +169,13 @@ const inWindow = async <K extends NoteWorkName>(name: K, input: NoteWorkInput<K>
   (noteWork[name] as (value: NoteWorkInput<K>) => unknown)(input) as NoteWorkResult<K>
 )
 
+/** Ends the worker after a while without work. */
+const idleSoon = () => {
+  if (waiting.size || !worker) return
+  if (idleTimer) clearTimeout(idleTimer)
+  idleTimer = setTimeout(() => { if (!waiting.size) stop() }, IDLE_MS)
+}
+
 export const runNoteWork = async <K extends NoteWorkName>(name: K, input: NoteWorkInput<K>): Promise<NoteWorkResult<K>> => {
   const size = sizeOf(input)
   const target = size < inlineBytes() || size > MAX_BYTES ? null : ensureWorker()
@@ -142,9 +187,30 @@ export const runNoteWork = async <K extends NoteWorkName>(name: K, input: NoteWo
     if (error instanceof NoteWorkerTrouble) return await inWindow(name, input)
     throw error
   } finally {
-    if (!waiting.size && worker) {
-      if (idleTimer) clearTimeout(idleTimer)
-      idleTimer = setTimeout(() => { if (!waiting.size) stop() }, IDLE_MS)
-    }
+    idleSoon()
   }
+}
+
+/**
+ * The same in the worker or not at all (`fileWork.ts`): throws `NoteWorkerTrouble` when the worker cannot do it, and the caller
+ * decides how it is done here. `limitMs`: how long the worker may give no sign of life. `withKey`: the request holds a key.
+ */
+export const runInWorker = async <K extends NoteWorkName>(name: K, input: NoteWorkInput<K>, options: AskOptions): Promise<NoteWorkResult<K>> => {
+  const target = (options.withKey && keysStay) || sizeOf(input) > MAX_BYTES ? null : ensureWorker()
+  if (!target) throw new NoteWorkerTrouble('no worker')
+  if (idleTimer) { clearTimeout(idleTimer); idleTimer = null }
+  try {
+    return await ask(target, name, input, options) as NoteWorkResult<K>
+  } finally {
+    idleSoon()
+  }
+}
+
+/** Signed out, another account or another vault: the worker ends, and with it every key it was given. Work with a key is thrown away. */
+export const dropKeyWork = () => {
+  if (!hasKey && ![...waiting.values()].some((entry) => entry.withKey)) return
+  stop()
+  const lost = [...waiting.values()]
+  waiting.clear()
+  for (const entry of lost) entry.failed(entry.withKey ? new KeyWorkDropped() : new NoteWorkerTrouble('the worker was ended'))
 }

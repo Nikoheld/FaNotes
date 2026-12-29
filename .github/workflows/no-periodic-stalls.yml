@@ -10,6 +10,9 @@ on:
       - 'fanotes/src/lib/useContextFreeCallback.ts'
       - 'fanotes/src/lib/sync/engine.ts'
       - 'fanotes/src/lib/sync/note*.ts'
+      - 'fanotes/src/lib/sync/fileWork.ts'
+      - 'fanotes/src/lib/sync/api.ts'
+      - 'fanotes/src/lib/sync/crypto.ts'
       - 'fanotes/src/lib/sync/autoMerge.ts'
       - 'fanotes/src/lib/sync/fanoteMerge.ts'
       - 'fanotes/src/lib/sync/metaMerge.ts'
@@ -20,6 +23,7 @@ on:
       - 'fanotes/scripts/check-sync-stalls.mjs'
       - 'fanotes/scripts/check-sync-ink-stalls.mjs'
       - 'fanotes/scripts/check-sync-note-judge.mjs'
+      - 'fanotes/scripts/check-sync-file-work.mjs'
       - 'fanotes/scripts/check-sync-edit-during-work.mjs'
       - 'fanotes/scripts/lib/note-worker-shim.mjs'
       - 'fanotes/scripts/lib/local-http.mjs'
@@ -139,6 +143,11 @@ jobs:
           for check in check-sync-data-safety check-sync-item-merge check-sync-fewer-conflicts check-fanote-sync; do
             node --import ./scripts/lib/note-worker-shim.mjs "scripts/$check.mjs"
           done
+      # Checksum, decryption and encryption of large files in that worker: it dies, hangs and answers late at every moment.
+      - name: Large files go through the worker as they would through the window
+        if: matrix.part == 'sync'
+        timeout-minutes: 6
+        run: npm run check:sync-file-work
       # 120,000 point notes (.famd and .fanote) come, go, merge and conflict while the user types.
       - name: Big handwritten notes sync without blocking the window
         if: matrix.part == 'sync'

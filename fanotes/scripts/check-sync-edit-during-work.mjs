@@ -144,6 +144,15 @@ const guarded = (device) => {
   device.engine.host.remove = async (path, vault, expect) => { await stale(path, expect); return remove(path, vault, expect) }
 }
 
+/**
+ * A worker is started three times and no more. When it is made to die, whole files stay out of it (check-sync-file-work.mjs lets it die
+ * with them), so its deaths fall on the notes that are judged and merged here.
+ */
+const setCrash = (crash) => {
+  noteWorkerOptions.crash = crash
+  if (crash) globalThis.fanotesFileWorkFrom = Infinity
+  else delete globalThis.fanotesFileWorkFrom
+}
 const LINES = ['eins', 'zwei', 'drei', 'vier', 'fuenf', 'sechs', 'sieben', 'acht', 'neun']
 const with_ = (changes) => LINES.map((line, index) => changes[index] ?? line)
 const [S1, S2, OF_B, OF_A, LATE] = ['s1', 's2', 'vonB', 'vonA', 'spaet'].map((id, index) => strokeOf(id, 30 * index))
@@ -170,7 +179,7 @@ const situations = {
 }
 for (const crash of [0, 5]) {
   // Every engine copy gives up on a worker that died three times and goes on in the window.
-  noteWorkerOptions.crash = crash
+  setCrash(crash)
   for (const [title, situation] of Object.entries(situations)) {
     await check(`${title}: a save during any piece of work${crash ? ' of a worker that dies again and again' : ''} is kept and merged`, async () => {
       const during = new Set()
@@ -219,7 +228,7 @@ for (const crash of [0, 5]) {
 // Two callers at once: while a cycle uploads something big, the express lane fetches new small notes beside it, through the
 // same worker and the same memory of judged versions. The user makes (or changes) a note of that very name meanwhile.
 for (const crash of [0, 5]) {
-  noteWorkerOptions.crash = crash
+  setCrash(crash)
   await check(`a note fetched beside a big upload${crash ? ' with a worker that dies again and again' : ''}: the user's file of the same name is never replaced`, async () => {
     const during = new Set()
     let at = 1

@@ -131,6 +131,33 @@ export type FanoteFormatView = {
 }
 export type FanoteStep = 'request' | 'claim' | 'heartbeat' | 'progress' | 'release' | 'done' | 'abort' | 'revert'
 
+/** From here on a body is read as it comes in. `arrayBuffer()` hands it over in one go, up to 124 ms in one piece for 60 MB. */
+const STREAM_FROM_BYTES = 4 * 1024 * 1024
+const STREAM_UP_TO_BYTES = 512 * 1024 * 1024
+
+/**
+ * The whole body. `length` is only what the headers say: a proxy may have packed the body on the way, so more or fewer bytes
+ * are taken as they are, and the caller compares the hash. A connection that breaks off is an error from the reader.
+ */
+const wholeBody = async (response: Response, length: number): Promise<Uint8Array> => {
+  if (!(length > STREAM_FROM_BYTES && length <= STREAM_UP_TO_BYTES) || !response.body) return new Uint8Array(await response.arrayBuffer())
+  const reader = response.body.getReader()
+  let whole = new Uint8Array(length)
+  let filled = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (filled + value.byteLength > whole.byteLength) {
+      const larger = new Uint8Array(Math.max(whole.byteLength * 2, filled + value.byteLength))
+      larger.set(whole.subarray(0, filled))
+      whole = larger
+    }
+    whole.set(value, filled)
+    filled += value.byteLength
+  }
+  return filled === whole.byteLength ? whole : whole.slice(0, filled)
+}
+
 export class SyncApiError extends Error {
   constructor(public status: number, message: string, public entry: SyncRemoteEntry | null = null, public reason: SyncRejectReason | null = null, public retryAfterMs: number | null = null, public abort: 'aborted' | 'timeout' | null = null) {
     super(message)
@@ -332,7 +359,7 @@ export class SyncApi {
       if (Number.isFinite(length) && length > 0) extend(length)
       const meta = response.headers.get('X-FaNotes-Meta') ?? ''
       const sha256 = response.headers.get('X-FaNotes-Sha256') ?? ''
-      return { revision, meta, sha256, blob: new Uint8Array(await response.arrayBuffer()) }
+      return { revision, meta, sha256, blob: await wholeBody(response, length) }
     })
   }
 
