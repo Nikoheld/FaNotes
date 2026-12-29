@@ -1079,8 +1079,9 @@ export type FaNotesApi = {
     confidence: number
   }>
   /** `expect`: fingerprints (noteTextFingerprint) of the texts the file may hold; another one refuses the save (NOTE_STALE).
-   * `statisticsOnly`: nobody edited the note, only its page statistics moved on (desktop: the sync does not wait for it). */
-  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean; /** The version of the handwriting (`inkVersion`) the one in `content` was made from. */ inkBase?: string }) => Promise<{ modifiedAt: string }>
+   * `statisticsOnly`: nobody edited the note, only its page statistics moved on (desktop: the sync does not wait for it).
+   * `untouched`: the text is the one the tab read or saved last, so the file keeps its own to the last byte and nothing else is added to the note (desktop). */
+  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean; untouched?: boolean; /** The version of the handwriting (`inkVersion`) the one in `content` was made from. */ inkBase?: string }) => Promise<{ modifiedAt: string }>
   handwritingLearning?: (op?: 'snapshot' | 'scan' | 'enabled' | 'templates' | 'retrieve', value?: unknown) => Promise<import('./lib/personalHandwritingClient').LearningSnapshot | null>
   readRecognitionModel?: () => Promise<string | null>
   writeRecognitionModel?: (content: string) => Promise<{ modifiedAt: string }>
@@ -1530,6 +1531,8 @@ export type FanoteConvertStatus = {
   revertPending?: boolean
   /** Conversion runs that are not converted back yet. */
   runsToRevert?: number
+  /** Handwriting and side pages of a note that is not converted, put beside it because another file is at their place. */
+  apart?: Array<{ note: string; path: string }>
 }
 export type FanoteBatchResult = {
   migrationId: string | null
@@ -1547,7 +1550,7 @@ export type FanoteBatchResult = {
   skipped?: Array<{ path: string; reason: string; bytes?: number }>
 }
 /** Shared roots to leave alone, the sync server's per-file limit, and whether the user started the run. */
-export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean; /** Old list files that cannot be united with their archive (looseLists.ts), path -> SHA-256: only these become a copy of their own. */ listCopies?: Record<string, string> }
+export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean; /** Notes the window has open. */ open?: string[]; /** Old list files that cannot be united with their archive (looseLists.ts), path -> SHA-256: only these become a copy of their own. */ listCopies?: Record<string, string> }
 export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; /** Of `gone`: notes whose folder is not there. */ goneFolders?: number; failed: Array<{ path: string; error: string; /** The folder that is not there. Asked again, its notes count as gone. */ folder?: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
 export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
 /** `archives`: new notes may be .fanote (a local vault, or the account is converted); never under `excluded` roots or "Mit mir geteilt/". */

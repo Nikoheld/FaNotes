@@ -2180,10 +2180,10 @@ class InkSurfaceView @JvmOverloads constructor(
                         onInkNotice(InkNotice("success", SCRIBBLE_ERASE_NOTICE_TEXT))
                     }
                 } else {
-                    val stroke = current.endStroke(style, nowIso())
-                    if (stroke != null) {
-                        if (!paintIntoTiles(current, stroke)) invalidateTiles(stroke)
-                        onStroke(stroke)
+                    val strokes = current.endStrokeOnThePaper(style, nowIso(), pageStays())
+                    if (strokes.isNotEmpty()) {
+                        if (strokes.size > 1 || !paintIntoTiles(current, strokes[0])) strokes.forEach(::invalidateTiles)
+                        strokes.forEach(onStroke)
                         edited()
                         if (tookShape) onInkNotice(InkNotice("success", FORM_TAKEN_NOTICE_TEXT))
                     }
@@ -2546,14 +2546,16 @@ class InkSurfaceView @JvmOverloads constructor(
         if (sheetOnly) drawFreshStrokes(canvas, current, scale) else drawTiles(canvas, current, scale)
         val live = if (sheetOnly) emptyList() else current.livePoints
         if (live.isNotEmpty()) {
-            val liveStroke = InkStroke(ch.fasrv.fanotes.ink.joinedPoints(live, predicted), style.baseWidth, style.pressureEnabled, style.color, purpose = style.purpose, brush = style.brush, opacity = style.opacity ?: brushOpacity(style.brush) ?: 1.0, colorEffect = style.colorEffect)
-            if (liveLayers.supports(canvas, liveStroke, rotation)) {
+            val points = ch.fasrv.fanotes.ink.joinedPoints(live, predicted)
+            val liveStroke = styled(points)
+            val pieces = onThePaper(points)
+            if (pieces.singleOrNull() === points && liveLayers.supports(canvas, liveStroke, rotation)) {
                 liveLayers.draw(canvas, inkPaint, liveStroke, live.size, pageLeft, pageTop, sessionWidth(), sessionHeight(), scale, strokeSmoothing.toDouble(), parseColor(liveStroke.color))
             } else {
                 if (!liveLayers.isEmpty) liveLayers.clear()
                 canvas.save()
                 canvas.translate(pageLeft, pageTop)
-                drawStroke(canvas, liveStroke, scale)
+                for (piece in pieces) drawStroke(canvas, if (piece === points) liveStroke else styled(piece), scale)
                 canvas.restore()
             }
         } else if (!liveLayers.isEmpty) {
@@ -3847,9 +3849,22 @@ class InkSurfaceView @JvmOverloads constructor(
         onSheetActive(active)
     }
 
+    /** Whether the note names a sheet or picture, also one that is not read yet, cannot be read or is folded away. */
+    var notesSheet: () -> Boolean = { false }
+
+    /**
+     * Beside a sheet or picture the page grows only at the bottom, wherever the pen is: both are laid out from the page's
+     * width and corner, so paper at the top or a side moved them, and the text boxes, under the ink for good.
+     */
+    private fun pageStays() = session?.fixedSheet != true && (notesSheet() || backdropSource.any { it.worksheetId.isNotEmpty() })
+
+    private fun onThePaper(points: List<StrokePoint>) = strokeOnThePaper(points, sessionWidth(), sessionHeight(), pageStays())
+
+    private fun styled(points: List<StrokePoint>) = strokeOf(points, style)
+
     private fun addGrownSample(current: InkSession, sample: StrokePoint): Boolean {
         val before = current.document
-        val accepted = current.addSample(sample) { x, y -> ch.fasrv.fanotes.desk.onWorksheet(currentPlacements(pixelsPerPageUnit()), x, y) }
+        val accepted = current.addSample(sample) { _, _ -> pageStays() }
         settleGrownPage(before)
         return accepted
     }
@@ -4997,6 +5012,7 @@ class InkSurfaceView @JvmOverloads constructor(
 
     /** Where each sheet page starts, in page px (the layout the paper draws). */
     internal fun sheetTops(): List<Double> = currentPlacements(pixelsPerPageUnit()).map { it.top }
+    internal fun sheetBoxes(): List<ch.fasrv.fanotes.desk.WorksheetPlacement> = currentPlacements(pixelsPerPageUnit())
 
     private fun openWorksheetId(): String? = backdrop.firstOrNull { it.worksheetId.isNotEmpty() }?.worksheetId
 
@@ -5199,6 +5215,37 @@ private data class GuideDrag(
 )
 
 private data class GuideFinger(val pointerId: Int, val grabX: Double, val grabY: Double)
+
+private fun strokeOf(points: List<StrokePoint>, style: ch.fasrv.fanotes.ink.StrokeStyle) =
+    InkStroke(points, style.baseWidth, style.pressureEnabled, style.color, purpose = style.purpose, brush = style.brush, opacity = style.opacity ?: brushOpacity(style.brush) ?: 1.0, colorEffect = style.colorEffect)
+
+/**
+ * The pieces of a stroke that lie on a page of [width] x [height] px that [stays]: each ends or starts exactly on the edge
+ * the pen crossed, as on Kanti+ and on a PDF page. Below the page there is paper. A stroke that never left it comes back
+ * as it is.
+ */
+private fun strokeOnThePaper(points: List<StrokePoint>, width: Double, height: Double, stays: Boolean): List<List<StrokePoint>> {
+    if (!stays || points.all { it.x in 0.0..1.0 && it.y >= 0.0 }) return listOf(points)
+    val clip = ch.fasrv.fanotes.ink.PdfPageStrokeClip(ch.fasrv.fanotes.ink.PdfInkPage(0, 0.0, width, 1e9))
+    val pieces = ArrayList<MutableList<StrokePoint>>()
+    for (point in points) {
+        val step = clip.add(point.x * width, point.y * height)
+        val edge = step.edge?.let { (x, y) -> point.copy(x = x / width, y = y / height) }
+        if (step.start) pieces += ArrayList<StrokePoint>()
+        if (edge != null) pieces.lastOrNull()?.add(edge)
+        if (step.append) pieces.last() += point
+    }
+    return pieces
+}
+
+/** Ends the stroke under the pen. Over the edge of a page that [stays] it is cut there; all pieces are one step to undo. */
+internal fun InkSession.endStrokeOnThePaper(style: ch.fasrv.fanotes.ink.StrokeStyle, now: String, stays: Boolean): List<InkStroke> {
+    val live = livePoints
+    val pieces = strokeOnThePaper(live, document.sourceWidth, document.sourceHeight, stays)
+    if (pieces.singleOrNull() === live) return listOfNotNull(endStroke(style, now))
+    cancelStroke()
+    return pieces.map { strokeOf(it, style) }.also { commitHandwriting(it, now) }
+}
 
 data class BackdropSlice(
     val topPagePx: Float,

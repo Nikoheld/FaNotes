@@ -3,6 +3,29 @@ import { uiFormat, uiText } from '../../i18n'
 import type { FanoteImportLeft } from '../../types'
 import type { OldNotesImport } from './importClient'
 
+const SIDE_FOLDER = '.fanotes/pdf-side/'
+/** The PDF whose side pages the file `path` holds, or null. Nobody sees that file: whatever is said names the PDF as well. */
+export const pdfOfSidePages = (path: string): string | null => (
+  path.startsWith(SIDE_FOLDER) && /\.famd$/iu.test(path) ? path.slice(SIDE_FOLDER.length).replace(/\.famd$/iu, '') : null
+)
+
+/** The line for a note that stays: what it is called, and why. */
+export const leftLine = ({ path, reason }: FanoteImportLeft): { path: string; reason: string } => {
+  const pdf = pdfOfSidePages(path)
+  if (pdf === null) return { path, reason: leftReason(reason) }
+  return {
+    path: pdf,
+    reason: reason === 'unclear'
+      ? uiFormat('Zu diesem PDF gibt es zusätzliche Seiten in einer anderen Fassung als in der Notiz. Sie liegen unverändert in der Datei „{p1}“.', 'There are extra pages for this PDF in another version than the ones in the note. They are unchanged in the file “{p1}”.', { p1: path })
+      : `${leftReason(reason)} (${path})`,
+  }
+}
+
+/** The line for handwriting or side pages of `note` that were put beside it, because another file is at their place. */
+export const apartLine = ({ note, path }: { note: string; path: string }): { path: string; text: string } => (path.startsWith(SIDE_FOLDER)
+  ? { path: note, text: uiFormat('Zusätzliche Seiten dieses PDFs liegen in der Datei „{p1}“, weil an ihrem Platz eine andere Fassung liegt.', 'Extra pages of this PDF are in the file “{p1}”, because another version is at their place.', { p1: path }) }
+  : { path: path.replace(/\.(?:famd|fanote)$/iu, ''), text: uiFormat('Handschrift der Notiz „{p1}“. Sie ist eine eigene Seite, weil unter ihrem Namen eine andere Handschrift liegt.', 'Handwriting of the note “{p1}”. It is a page of its own, because other handwriting has its name.', { p1: note }) })
+
 /** Why a note stays in the old format, in plain words. */
 export const leftReason = (reason: FanoteImportLeft['reason']): string => {
   switch (reason) {

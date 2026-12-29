@@ -106,7 +106,16 @@ jobs:
       - name: Conversion, backup, journal, convert back
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
       - name: A killed conversion is finished after somebody wrote on (a PDF and a note of one name, every kill point)
-        run: node scripts/check-fanote-resume.mjs
+        # Three parts side by side, all cases: what starts with "the PDF", what starts with "the typed", and everything else.
+        run: |
+          part() { node "$1" scripts/check-fanote-resume.mjs; }
+          part --test-name-pattern='^the PDF has' & pdf=$!
+          part --test-name-pattern='^the typed note' & typed=$!
+          failed=0
+          part --test-skip-pattern='^the PDF has|^the typed note' || failed=1
+          wait "$pdf" || failed=1
+          wait "$typed" || failed=1
+          exit "$failed"
       - name: Importer for old-format notes (kill points, names, locked/damaged/changing files, full disk, network share)
         run: node scripts/check-fanote-import.mjs
       - name: List of the old note names (before the old file goes, kill points, damaged list, two devices)

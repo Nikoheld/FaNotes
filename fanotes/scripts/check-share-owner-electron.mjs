@@ -35,6 +35,19 @@ make('Heft', 'note')
 make('Offen', 'unclear')
 make('Allein', 'note', false)
 make('Zu', 'pdf')
+// The PDF is an archive already and the note is not: without a sign, the handwriting beside them waits for the PDF (11.3).
+const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')
+const converted = async (name, whose, archive) => {
+  make(name, whose, false)
+  const { bytes } = await store.core.writeFanote({ kind: 'pdf', title: name, created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z', generator: store.generatorFor('0.0.0'), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+    entries: new Map([['document.pdf', Buffer.from('%PDF-1.4 made up')], ['preview.pdf', store.placeholderPreviewPdf()]]) })
+  fs.writeFileSync(inVault(archive), bytes)
+}
+await converted('Schon', 'unclear', 'Schon.fanote')
+await converted('Fach/Schon', 'unclear', 'Fach/Schon (PDF).fanote')
+await converted('Eigen', 'note', 'Eigen.fanote')
+fs.writeFileSync(inVault('Fremd.fanote'), 'no archive')
+make('Fremd', 'unclear', false)
 // What a power cut leaves of a file, of a note alone and beside a PDF.
 const DAMAGE = { leer: () => Buffer.alloc(0), nullen: (bytes) => Buffer.alloc(bytes.length), gekuerzt: (bytes) => bytes.subarray(0, bytes.length - 40), ohne: (bytes) => bytes.subarray(0, bytes.lastIndexOf('<!-- fanotes-famd:')) }
 for (const [kind, break_] of Object.entries(DAMAGE)) for (const pdf of [true, false]) {
@@ -58,6 +71,9 @@ try {
     ok(`${name}: ${withFamd ? 'its handwriting goes along' : 'the handwriting of the other file stays'}`, info?.outcome === outcome && info.withFamd === withFamd, JSON.stringify(info))
   }
   for (const name of ['Papier', 'Fach/Papier']) { await is(`${name}.md`, 'pdf', false); await is(`${name}.pdf`, 'pdf', true) }
+  for (const name of ['Schon', 'Fach/Schon']) await is(`${name}.md`, 'pdf-not-here', false)
+  ok('Eigen.md: beside a converted PDF, but its own', await ask('Eigen.md') === null)
+  ok('Fremd.md: nobody can read the archive beside it, so nothing is sent', (await ask('Fremd.md'))?.outcome === 'unreadable', JSON.stringify(await ask('Fremd.md')))
   await is('Heft.md', 'note', true)
   await is('Heft.pdf', 'note', false)
   const open = await ask('Offen.md')
