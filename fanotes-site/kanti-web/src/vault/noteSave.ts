@@ -16,16 +16,19 @@ export const withText = (file: string, draft: string): string => {
 }
 
 /**
- * The change is "replace the text I started from" (`base`, the whole file). If the file is no longer that, nothing is written.
+ * The change is "replace the text I started from" (`base`, the whole file). If the text is no longer that, nothing is
+ * written. A drawing that another device changed meanwhile is taken as it is now.
  * A file that is gone stays gone: it was deleted, or the account was converted and the note now is `<name>.fanote`.
  */
 export const saveNoteText = async (backend: VaultBackend, path: string, base: string, draft: string): Promise<void> => {
-  const next = withText(base, draft)
+  const startedFrom = splitPayload(base).text
   await backend.update(path, (current) => {
     if (current === null) throw new VaultError('gone', 'The note is gone.')
+    const file = textOf(current)!
+    const next = withText(file, draft)
     // The text is there already: an earlier save arrived and only its answer was lost.
-    if (textOf(current) === next) return null
-    if (textOf(current) !== base) throw new VaultError('conflict', 'The note was changed elsewhere.')
+    if (next === file) return null
+    if (splitPayload(file).text !== startedFrom) throw new VaultError('conflict', 'The note was changed elsewhere.')
     return bytesOf(next)
   })
 }

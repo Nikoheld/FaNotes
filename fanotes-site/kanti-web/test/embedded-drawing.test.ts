@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { crc32Hex, readFamd, splitPayload } from '../src/lib/famd'
 import { MemoryBackend } from '../src/vault/backend'
+import type { VaultError } from '../src/vault/client'
 import { loadHomework, serializeHomework, textOf } from '../src/vault/files'
 import { editableText, saveNoteText, withText } from '../src/vault/noteSave'
 
@@ -41,6 +42,31 @@ describe('a drawing inside a text note', () => {
       expect(splitPayload(file)).toEqual({ text: file, drawing: '' })
       expect(withText(file, 'neu\n')).toBe('neu\n')
     }
+  })
+  it('another device changed the file while the text was edited', async () => {
+    const old = `Text\n\n${block(2)}`
+    const drawing = `\n\n${block(2).replace('0.2', '0.3')}`
+    const to = async (now: string, draft: string, base = old) => {
+      const backend = new MemoryBackend({ [PATH]: now })
+      const done = await saveNoteText(backend, PATH, base, draft).then(() => 'saved', (problem) => (problem as VaultError).code)
+      return [done, textOf(backend.files.get(PATH)!.bytes)]
+    }
+    // Only the drawing: the newer one stays, never the one the editor started with.
+    expect(await to(`Text${drawing}`, 'neu')).toEqual(['saved', `neu${drawing}`])
+    // The save had arrived, and the drawing was changed after it.
+    expect(await to(`neu${drawing}`, 'neu')).toEqual(['saved', `neu${drawing}`])
+    // The text too, or the drawing came or went: nothing is written.
+    expect(await to(`anders${drawing}`, 'neu')).toEqual(['conflict', `anders${drawing}`])
+    expect(await to('anders', 'neu')).toEqual(['conflict', 'anders'])
+    expect(await to(`anders${drawing}`, 'neu', 'Text')).toEqual(['conflict', `anders${drawing}`])
+  })
+  it('is kept with several megabytes', async () => {
+    const strokes = Array.from({ length: 1500 }, (_, stroke) => ({ points: Array.from({ length: 120 }, (_, i) => ({ x: ((stroke * 7 + i) % 997) / 997, y: ((stroke * 13 + i) % 991) / 991, pressure: 0.5 })), baseWidth: 4 }))
+    const json = JSON.stringify({ schema: 'fanotes-famd-v2', ink: { ...ink, strokes } })
+    expect(json.length).toBeGreaterThan(8_000_000)
+    const drawing = `\n\n<!-- fanotes-famd:v2 chars=${json.length} crc=${crc32Hex(json)} -->\n${json}\n`
+    expect(editableText(`Text${drawing}`)).toBe('Text')
+    expect(await save(`Text${drawing}`, 'neu') === `neu${drawing}`).toBe(true)
   })
   it('the first task goes before it', () => {
     const file = `Mein Text\n\n${block(2)}`

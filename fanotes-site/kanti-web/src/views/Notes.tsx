@@ -131,7 +131,8 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, e
   const [draft, setDraft] = useState(kept?.draft ?? '')
   // The whole file the edit started from, and what the editor showed of it.
   const [base, setBase] = useState(kept?.base ?? '')
-  const changed = useMemo(() => draft !== editableText(base), [draft, base])
+  const started = useMemo(() => editableText(base), [base])
+  const changed = draft !== started
   useEffect(() => {
     if (editing && changed) drafts.set(note.path, { draft, base })
     // The page shows the note anew once the editor is closed (it may be gone from the list).
