@@ -939,6 +939,10 @@ export type ShareSourceAnswer = {
   /** With a proven archive: since when it lies where it is (ms), as far as the file system tells. */
   restsSince?: number
   rival?: string
+  /** Which file it is: a loose file, or the archive this device made of it. */
+  seen?: string
+  /** The hash of what is in the archive. */
+  content?: string
   hidden?: boolean
 }
 
@@ -1005,7 +1009,7 @@ export type FaNotesApi = {
   readNoteTagSources?: (paths: readonly string[]) => Promise<Array<{ tags?: string[]; text?: string; key?: string | null } | null>>
   rememberNoteTags?: (records: ReadonlyArray<{ path: string; key: string; tags: string[] }>) => Promise<void>
   /** Which file stands for a shared path, or what became of the archive a share remembers (electron/share-source.cjs). */
-  shareSource?: (relativePath: string, archivePath?: string, held?: string, files?: readonly string[]) => Promise<ShareSourceAnswer>
+  shareSource?: (relativePath: string, archivePath?: string, held?: string, files?: readonly string[], wanted?: string) => Promise<ShareSourceAnswer>
   readAssetDataUrl: (relativePath: string) => Promise<string>
   readAssetBytes: (relativePath: string) => Promise<Uint8Array>
   loadSpellingResources: () => Promise<SpellingResources>

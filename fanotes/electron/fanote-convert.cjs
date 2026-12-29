@@ -211,6 +211,8 @@ const buildItem = async (root, note, indexes, migrationId, loc) => {
       for (const file of indexes.assets.get(id) || []) await addFile(file.path, `${layout.ENTRY.assets}${file.name}`, file, { keepCopy: true })
     }
   }
+  // Which file it was, for a share dialog that is open now (share-source.cjs). It goes only while it still has the bytes hashed above.
+  const mark = note.kind === 'story' ? null : await loc.physical(note.main.path).then(fileMark).catch(() => null)
   const all = [...times.births, ...times.mtimes]
   const mtimes = times.mtimes.length ? times.mtimes : [0]
   const target = layout.archivePathForStem(dir, layout.isListNameOfOther(dir, stem, note.kind, legacyExtension) ? `${stem}${layout.kindSuffix(note.kind)}` : stem)
@@ -218,6 +220,7 @@ const buildItem = async (root, note, indexes, migrationId, loc) => {
     migrationId,
     kind: note.kind,
     mainPath: note.main.path,
+    ...(mark ? { mark } : {}),
     desired: target,
     target,
     naming: 'numbered',

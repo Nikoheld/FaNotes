@@ -1,4 +1,5 @@
 import { isPdfNotePath } from '../famd'
+import { ShareIncompleteError } from './shareSource'
 
 /**
  * Whether the `X.famd` of a note or PDF is certainly the handwriting of another file of its name (`X.pdf` beside `X.md`): a share
@@ -11,4 +12,15 @@ export const inkIsOfAnother = async (path: string): Promise<boolean> => {
   if (!info || info.withFamd) return false
   if (info.outcome === 'unreadable') throw new Error('A file with the name of the note cannot be read now.')
   return info.outcome === 'note' || info.outcome === 'pdf' || info.outcome === 'pdf-not-here'
+}
+
+/**
+ * Reads what a share takes of a note between two questions: an archive or the `X.famd` can come, go or change meanwhile, and then the
+ * handwriting that was read is perhaps another file's. Another answer: nothing is sent this time.
+ */
+export const readOwnInk = async <T>(path: string, read: (foreign: boolean) => Promise<T>): Promise<T> => {
+  const foreign = await inkIsOfAnother(path)
+  const value = await read(foreign)
+  if (await inkIsOfAnother(path) !== foreign) throw new ShareIncompleteError('unreadable')
+  return value
 }
