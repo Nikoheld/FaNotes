@@ -21,9 +21,15 @@ class SectionTurns internal constructor(private val turns: List<Turn>) {
     data class Landing(val top: Double, val section: String? = null, val at: Double = 0.0)
 
     /** The place [top] after this step, or before it with [back]. What the step did not move stays, also in the room it made. */
-    internal fun land(top: Double, back: Boolean): Landing {
-        var y = top
-        for (turn in if (back) turns.asReversed() else turns) when (turn) {
+    internal fun land(top: Double, back: Boolean): Landing = land(Landing(top), back)
+
+    /** The same for a place that may be folded away on this side: it comes out where its section's body opens. */
+    internal fun land(start: Landing, back: Boolean): Landing {
+        var y = start.top
+        var folded = start.section
+        for (turn in if (back) turns.asReversed() else turns) if (folded != null) {
+            if (turn is Fold && turn.section == folded && turn.opens != back) { y = turn.top + start.at * (turn.bottom - turn.top); folded = null }
+        } else when (turn) {
             is Shift -> if (!back) { if (reaches(y, turn.from)) y += turn.by } else if (reaches(y, turn.from + turn.by)) y -= turn.by
             is Fold -> {
                 val height = turn.bottom - turn.top
@@ -37,7 +43,7 @@ class SectionTurns internal constructor(private val turns: List<Turn>) {
                 reaches(y, band.start + moved) && !reaches(y, band.end + moved)
             }?.let { y += if (back) -it.by else it.by }
         }
-        return Landing(y)
+        return if (folded != null) start else Landing(y)
     }
 
     /** The engine takes what begins exactly on an edge along; the way over the sheet's fractions may round it a hair up. */
@@ -75,6 +81,17 @@ fun withFolded(document: InkDocument, boxes: Map<String, SectionTurns.Landing?>,
     }
     val sections = visit(sectionsOf(document))
     return if (changed) withSections(document, sections) else document
+}
+
+/** The text boxes, or the [pictures], that are folded away now, by id: in which section, and where in its body. */
+internal fun foldedPlaces(document: InkDocument, pictures: Boolean): Map<String, SectionTurns.Landing> {
+    val places = HashMap<String, SectionTurns.Landing>()
+    fun visit(list: List<InkSection>) { for (section in list) section.hidden?.let { hidden ->
+        if (pictures) hidden.pictures.forEach { places[it.id] = SectionTurns.Landing(0.0, section.id, it.y) } else hidden.textBoxes.forEach { places[it.id] = SectionTurns.Landing(0.0, section.id, it.y) }
+        visit(hidden.sections)
+    } }
+    visit(sectionsOf(document))
+    return places
 }
 
 /** Every section that is folded now, those inside a folded one included. */

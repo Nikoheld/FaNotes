@@ -1,12 +1,12 @@
 package ch.fasrv.fanotes.companion
 
-import ch.fasrv.fanotes.desk.BOX_MIN_WIDTH
 import ch.fasrv.fanotes.desk.BoxPlace
 import ch.fasrv.fanotes.desk.BoxSide
 import ch.fasrv.fanotes.desk.BoxesOverStep
 import ch.fasrv.fanotes.desk.NoteTextField
 import ch.fasrv.fanotes.desk.SheetFrame
 import ch.fasrv.fanotes.desk.boxesOverStep
+import ch.fasrv.fanotes.desk.heldBy
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.SectionTurns
 
@@ -26,7 +26,7 @@ class PageStep(var before: BoxSide, var after: BoxSide, private val turns: Secti
         fun untouched(field: NoteTextField, frame: SheetFrame): Boolean {
             val now = BoxPlace.of(field, frame)
             return field.text == first.text && field.fontSize == first.fontSize && field.color == first.color && field.bold == first.bold &&
-                now.near(if (field.width == BOX_MIN_WIDTH) firstPlace.copy(width = now.width) else firstPlace)
+                now.near(firstPlace.heldBy(frame))
         }
     }
 

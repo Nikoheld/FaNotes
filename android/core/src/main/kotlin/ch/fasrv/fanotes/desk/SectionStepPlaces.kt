@@ -2,11 +2,13 @@ package ch.fasrv.fanotes.desk
 
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.SectionTurns
+import ch.fasrv.fanotes.ink.foldedPlaces
 import ch.fasrv.fanotes.ink.foldedSectionIds
 import ch.fasrv.fanotes.ink.hiddenSectionPictureIds
 import ch.fasrv.fanotes.ink.hiddenSectionTextBoxIds
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.max
 
 /*
  * Where the text boxes and placed pictures go when a section step is undone or redone. One rule for both, on the tablet and in
@@ -49,8 +51,11 @@ fun placedOn(field: NoteTextField, place: BoxPlace, frame: SheetFrame): NoteText
 }
 
 // What a stored box is held to (`clampWidth`).
-const val BOX_MIN_WIDTH = 0.12
+private const val BOX_MIN_WIDTH = 0.12
 private const val BOX_MAX_WIDTH = 0.92
+
+/** A box is never narrower or wider than a share of the sheet: this one as the sheet [frame] alone leaves it. */
+fun BoxPlace.heldBy(frame: SheetFrame) = copy(width = width.coerceIn(BOX_MIN_WIDTH * frame.width, BOX_MAX_WIDTH * frame.width))
 
 /** The text boxes as they lay on one side of a step. */
 class BoxSide(val frame: SheetFrame, fields: List<NoteTextField>) {
@@ -69,30 +74,31 @@ internal data class StepPlace(val place: BoxPlace, val still: Boolean, val still
 
 /**
  * The rule. [now] is the place on the page being left, [was] the one the step gave it there, [there] the one on the other side
- * (null: not known to the step). [untouched]: nobody can have moved it, whatever the sheet did. [height] is its own height.
- * A fold it lands in has to be one of [folds] (one that held it before), else it stays on show where the user put it. On the sheet [from] it lay inside the page:
- * then it lies inside the page [to], too.
+ * (null: not known to the step). [untouched]: its numbers are the step's own. [hidden]: it is folded away now, and there; the
+ * user can have moved it while its section was open. [held]: the width of [was] that the sheet [from] alone leaves it. [height] is its own height.
+ * A fold it lands in has to be one of [folds] (one that held it before), else it stays on show where the user put it. It hangs
+ * no further below the page [to] than it did below the page [from].
  */
 internal fun placeOverStep(
-    now: BoxPlace, was: BoxPlace?, there: BoxPlace?, untouched: Boolean, height: Double,
+    now: BoxPlace, was: BoxPlace?, there: BoxPlace?, untouched: Boolean, hidden: SectionTurns.Landing?, held: Double?, height: Double,
     turns: SectionTurns, back: Boolean, folds: Set<String>, from: SheetFrame, to: SheetFrame,
 ): StepPlace {
     val known = was != null && there != null
     val still = known && (untouched || now.nearTop(was!!))
     val stillAcross = known && (untouched || now.nearAcross(was!!))
-    // A box is never narrower than a share of the sheet: on a wider sheet that alone made it wider.
-    val held = abs(now.width - BOX_MIN_WIDTH * from.width) < 1e-6 || abs(now.width - BOX_MAX_WIDTH * from.width) < 1e-6
     var left = if (stillAcross) there!!.left else now.left
     val width = when {
-        stillAcross || (known && held) -> there!!.width
+        stillAcross || (known && held != null && abs(now.width - held) < 0.5) -> there!!.width
         else -> now.width
     }
     if (still) return StepPlace(BoxPlace(left, there!!.top, width), true, stillAcross)
-    if (untouched) return StepPlace(BoxPlace(left, now.top, width), false, stillAcross)
-    val landing = turns.land(now.top, back)
+    val landing = turns.land(hidden ?: SectionTurns.Landing(now.top), back)
+    // Folded away on both sides: its place in the body stays.
+    if (hidden != null && landing == hidden) return StepPlace(BoxPlace(left, now.top, width), false, stillAcross)
     if (landing.section != null && landing.section in folds) return StepPlace(BoxPlace(left, now.top, width), false, stillAcross, landing)
     var top = if (landing.section != null) now.top else landing.top
-    if (now.top + height <= from.height - from.originY + 0.5) top = top.coerceAtMost(to.height - to.originY - height)
+    val below = if (hidden != null) 0.0 else max(0.0, now.top + height - (from.height - from.originY))
+    top = top.coerceAtMost(to.height - to.originY - height + below)
     if (now.left + now.width <= from.width - from.originX + 0.5) left = left.coerceAtMost(to.width - to.originX - width)
     return StepPlace(BoxPlace(left.coerceAtLeast(-to.originX), top.coerceAtLeast(-to.originY), width), false, stillAcross)
 }
@@ -104,7 +110,7 @@ class BoxesOverStep(val fields: List<NoteTextField>, val folds: Map<String, Sect
 fun boxesOverStep(fields: List<NoteTextField>, left: BoxSide, goal: BoxSide, turns: SectionTurns, back: Boolean, from: InkDocument, to: InkDocument): BoxesOverStep {
     val was = SheetFrame(from)
     val frame = SheetFrame(to)
-    val hidden = hiddenSectionTextBoxIds(from)
+    val hidden = foldedPlaces(from, pictures = false)
     val hiddenThere = hiddenSectionTextBoxIds(to)
     val closed = foldedSectionIds(to)
     val folds = LinkedHashMap<String, SectionTurns.Landing?>()
@@ -114,8 +120,9 @@ fun boxesOverStep(fields: List<NoteTextField>, left: BoxSide, goal: BoxSide, tur
         val there = goal.field(field.id)
         val same = old != null && old.x == field.x && old.y == field.y && old.width == field.width && old.aspect == field.aspect
         val now = BoxPlace.of(field, was)
-        val height = field.fontSize * 1.5 + 8.0
-        val at = placeOverStep(now, left.place(field.id), goal.place(field.id), (same && there != null) || field.id in hidden, height, turns, back, if (field.id in hiddenThere) closed else emptySet(), was, frame)
+        // Lines that wrap are not known here.
+        val height = field.fontSize * 1.5 * (field.text.count { it == '\n' } + 1) + 8.0
+        val at = placeOverStep(now, left.place(field.id), goal.place(field.id), same && there != null, hidden[field.id], left.place(field.id)?.heldBy(was)?.width, height, turns, back, if (field.id in hiddenThere) closed else emptySet(), was, frame)
         if (at.fold != null) folds[field.id] = at.fold
         else if (!at.still && field.id !in hidden && field.id in hiddenThere) folds[field.id] = null
         if (at.still && goal.frame == frame) {
@@ -135,18 +142,18 @@ internal class PicturesOverStep(val places: Map<String, SheetImagePlacement>, va
 internal fun picturesOverStep(sheets: List<PlacedSheet>, left: PictureSide, goal: PictureSide, turns: SectionTurns, back: Boolean, from: InkDocument, to: InkDocument): PicturesOverStep {
     val was = SheetFrame(from)
     val frame = SheetFrame(to)
-    val hidden = hiddenSectionPictureIds(from)
+    val hidden = foldedPlaces(from, pictures = true)
     val hiddenThere = hiddenSectionPictureIds(to)
     val closed = foldedSectionIds(to)
     val folds = LinkedHashMap<String, SectionTurns.Landing?>()
     val next = LinkedHashMap<String, SheetImagePlacement>()
     for (sheet in sheets) {
         val now = BoxPlace.of(sheet.placement, was)
-        val untouched = left.places[sheet.id] == sheet.placement || sheet.id in hidden
+        val untouched = left.places[sheet.id] == sheet.placement
         val height = now.width * clampSheetAspect(sheet.aspect)
         // A picture's numbers do not follow a sheet that grows wider: moved only, it has the width of the step.
         val known = goal.place(sheet.id)?.takeIf { left.places[sheet.id]?.width == sheet.placement.width }
-        val at = placeOverStep(now, left.place(sheet.id), goal.place(sheet.id), untouched, height, turns, back, if (sheet.id in hiddenThere) closed else emptySet(), was, frame)
+        val at = placeOverStep(now, left.place(sheet.id), goal.place(sheet.id), untouched, hidden[sheet.id], null, height, turns, back, if (sheet.id in hiddenThere) closed else emptySet(), was, frame)
             .let { if (known == null) it else it.copy(place = it.place.copy(width = known.width)) }
         if (at.fold != null) folds[sheet.id] = at.fold
         else if (!at.still && sheet.id !in hidden && sheet.id in hiddenThere) folds[sheet.id] = null

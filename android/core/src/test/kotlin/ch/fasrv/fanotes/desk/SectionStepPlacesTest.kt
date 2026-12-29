@@ -181,6 +181,56 @@ class SectionStepPlacesTest {
         assertTrue(page.shown("in")); page.assertAt("in", 90.0, 1100.0)
     }
 
+    /** The fold behind it had the box and the picture in their old places: they keep what the user did while the section was open. */
+    @Test fun whatIsChangedInTheOpenedSectionKeepsThatBehindTheFoldToo() {
+        for (sideways in listOf(false, true)) {
+            val (page, _) = opened()
+            val old = page.box("in").top
+            page.drag("in", if (sideways) old else 1100.0, 0.05)
+            page.boxes = page.boxes.map { if (it.id == "in") it.copy(width = 0.5) else it }
+            page.sheets = page.sheets.map { if (it.id == "in") it.copy(placement = it.placement.copy(width = 0.5)) else it }
+            val open = page.state; val places = page.box("in") to page.picture("in")
+            fun same(what: String) {
+                assertTrue(page.shown("in"), what)
+                assertTrue(page.box("in").near(places.first) && page.picture("in").near(places.second), "$what: ${page.box("in")}, ${page.picture("in")}, not $places")
+                assertEquals(open.first.last().y, page.boxes.last().y, 1e-6, "$what: low")
+            }
+            repeat(2) {
+                page.undo(); assertFalse(page.shown("in")); page.undo(); same("undo")
+                page.redo(); assertFalse(page.shown("in")); page.redo(); same("redo")
+            }
+        }
+    }
+
+    @Test fun aWidthAtTheLimitIsKept() {
+        for (width in listOf(0.12, 0.92, 0.5)) for (grown in listOf(false, true)) {
+            val page = Page("low" to 1000.0)
+            page.insert(600.0)
+            if (grown) page.write(0.96, 0.4, dx = 0.02)
+            page.boxes = page.boxes.map { it.copy(x = 0.05, width = width) }
+            page.sheets = page.sheets.map { it.copy(placement = it.placement.copy(x = 0.05, width = width)) }
+            val wide = page.box("low").width
+            // The stroke that made the sheet wider: the paper stays.
+            if (grown) page.undo()
+            assertEquals(wide, page.box("low").width, 0.51, "$width, $grown")
+            // Behind the insert the sheet is the narrow one again: a box can be no wider than its share of that.
+            page.undo(); assertEquals(minOf(wide, 0.92 * 900.0), page.box("low").width, 0.51, "$width, $grown, undo")
+            if (!grown) assertEquals(wide, page.picture("low").width, 0.51, "$width, undo, picture")
+            page.redo(); assertEquals(wide, page.box("low").width, 0.51, "$width, $grown, redo")
+        }
+    }
+
+    @Test fun aBoxOfManyLinesIsWhollyOnThePageAfterTheUndo() {
+        val page = Page("low" to 1000.0, ink = listOf(margin(0.01, 0.9)))
+        val id = page.insert(200.0); page.insert(900.0); page.toggle(id)
+        val height = 5 * 24.0 + 8
+        page.boxes = page.boxes.map { it.copy(text = "1\n2\n3\n4\n5") }
+        val top = page.doc.sourceHeight - height
+        page.drag("low", top)
+        page.undo(); assertEquals(page.doc.sourceHeight - height, page.box("low").top, 0.51)
+        page.redo(); assertEquals(top, page.box("low").top, 0.51)
+    }
+
     /** Between the undo of a fold and its redo. */
     @Test fun aRedoOfAFoldLeavesOnShowWhatWasTakenOutOrPutIn() {
         val page = Page("in" to 800.0, "out" to 200.0)
@@ -198,7 +248,7 @@ class SectionStepPlacesTest {
         val (page, _) = opened()
         val turns = page.boxTurns()
         val place = BoxPlace(90.0, 900.0, 270.0)
-        fun over(folds: Set<String>, turns: SectionTurns) = placeOverStep(place, null, null, false, 32.0, turns, true, folds, sheet, sheet)
+        fun over(folds: Set<String>, turns: SectionTurns) = placeOverStep(place, null, null, false, null, null, 32.0, turns, true, folds, sheet, sheet)
         assertEquals(place, over(emptySet(), turns).place); assertEquals(null, over(emptySet(), turns).fold)
         assertNotEquals(null, over(sectionsOf(page.doc).mapTo(HashSet()) { it.id }, turns).fold)
         assertEquals(place, over(emptySet(), SectionTurns.NONE).place)
