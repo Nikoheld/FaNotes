@@ -237,6 +237,7 @@
     "check:section-first-stroke-electron": "node scripts/check-section-first-stroke-electron.mjs",
     "check:section-width-devices-electron": "node scripts/check-section-width-devices-electron.mjs",
     "check:sheet-grow-under-pen-electron": "node scripts/check-sheet-grow-under-pen-electron.mjs",
+    "check:section-head-top-electron": "node scripts/check-section-head-top-electron.mjs",
     "check:section-shrink-drag-electron": "node scripts/check-section-shrink-drag-electron.mjs",
     "check:section-pictures-electron": "node scripts/check-section-pictures-electron.mjs",
     "check:section-text-fields-electron": "node scripts/check-section-text-fields-electron.mjs",

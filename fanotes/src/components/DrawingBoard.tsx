@@ -146,7 +146,7 @@ import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
 import { decodeInkHistory, encodePersistedInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
 import { fittingInkHistory, inkStrokeMark, withFittingInkHistory, withInkHistoryMark } from '../../electron/inkHistoryMark.mjs'
 import { carryStepEntries } from '../lib/inkStepCarry'
-import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
+import { expandPackedInk, expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
 import { snapOrTidy } from '../lib/strokeTidy'
 import { followLineSample, keepFollowOnLine, lineFollowPoints, startLineFollow, type LineFollow } from '../lib/lineFollow'
@@ -407,6 +407,7 @@ import {
   sectionPoint,
   strokeTop,
   type InkSection,
+  type SectionLeftovers,
   type SerializedSection,
   hiddenSectionPictureIds,
   hiddenSectionTextFieldIds,
@@ -417,13 +418,13 @@ import {
   clampSectionLeft,
   clampSectionWidth,
   collapseSection,
-  deserializeSections,
   expandSection,
   growBodyRoom,
   keepSectionEdgesOnPage,
   fitSectionRight,
   applyBodyResize,
   minBodyHeightPx,
+  pageHeightForHeads,
   planBodyResize,
   planSectionDrag,
   planSectionRaise,
@@ -435,6 +436,7 @@ import {
   planInsertSection,
   planMergeSections,
   sectionsAfterMerge,
+  readSections,
   reorderSection,
   sectionMoveLayout,
   sectionRaiseLimit,
@@ -2620,6 +2622,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [tapTool])
   /** Collapsible sections, kept sorted by header top. The ref is what callbacks read; the state renders the bands. */
   const sectionsRef = useRef<InkSection<InkStroke>[]>([])
+  /** Stored with the sections of this page and not readable here: every save writes it back. */
+  const sectionLeftoversRef = useRef<SectionLeftovers | null>(null)
   const [sections, setSections] = useState<InkSection<InkStroke>[]>([])
   // Keyboard mode makes this board inert, so the title and the edge handles are portaled onto the paper.
   const [sectionTitleHost, setSectionTitleHost] = useState<HTMLElement | null>(null)
@@ -4640,6 +4644,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       loadedDrawingJsonRef.current = initialDrawingJson
       strokesRef.current = []
       sectionsRef.current = []
+      sectionLeftoversRef.current = null
       setSections([])
       committedCanvasDirtyRef.current = true
       inkHydratingRef.current = false
@@ -4702,7 +4707,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const applyLoaded = (
       raw: Partial<DrawingDocument>,
       strokes: InkStroke[],
-      loadedSections: ReturnType<typeof deserializeSections<InkStroke>>,
+      { sections: loadedSections, leftovers }: ReturnType<typeof readSections<InkStroke>>,
       history: { undo: InkStroke[][]; redo: InkStroke[][] },
     ) => {
       if (cancelled || token !== inkOpenTokenRef.current) return
@@ -4732,6 +4737,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setConstructionLayersState(loadedLayers)
       setActiveLayerIdState(loadedActive)
       sectionsRef.current = loadedSections
+      sectionLeftoversRef.current = leftovers
       setSections(loadedSections)
       setSectionPlacing(null)
       applyPageBox(raw)
@@ -4787,7 +4793,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // The page grows around it on screen (fitLoadedPageRef). A PDF's sheet is its pages and does not grow for it.
         const bounds = { clampToSheet: false }
         const strokes = safeInkStrokes(raw.strokes, initialColorRef.current, bounds)
-        const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => safeInkStrokes(value, initialColorRef.current, { clampToSheet: false }))
+        const loadedSections = readSections<InkStroke>(raw.sections, (value) => safeInkStrokes(value, initialColorRef.current, { clampToSheet: false }))
         const history = decodeInkHistory(strokes, raw.inkHistory, (entry) => {
           const parsed = safeInkStrokes([entry], initialColorRef.current, bounds)
           return parsed.length === 1 ? parsed[0] : null
@@ -4819,7 +4825,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     // The restore, written once: it yields where a restore across frames
     // waits for the next frame, and an open in one pass runs straight through.
-    function* readChunk(list: unknown, marks?: string[]): Generator<void, InkStroke[]> {
+    function* readChunk(list: unknown, marks?: string[], each?: (stored: unknown, safe: InkStroke[]) => void): Generator<void, InkStroke[]> {
       if (!Array.isArray(list)) return []
       const out: InkStroke[] = []
       let points = 0
@@ -4829,6 +4835,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         const stored = expandPackedStroke(entry, columns)
         marks?.push(inkStrokeMark(stored))
         const safe = safeInkStrokes([stored], initialColorRef.current, { clampToSheet: false })
+        each?.(stored, safe)
         for (const stroke of safe) {
           out.push(stroke)
           points += stroke.points.length
@@ -4843,22 +4850,42 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       return out
     }
-    function* expandHidden(value: unknown): Generator<void, void> {
+    /**
+     * The strokes inside the sections come back as they are stored, also those the board cannot show: they are written
+     * back like that (`readSections`), and a packed one means nothing without its columns. `usable`: what is shown of each.
+     */
+    function* expandHidden(value: unknown, usable: Map<unknown, InkStroke[]>): Generator<void, void> {
       if (!Array.isArray(value)) return
-      for (const entry of value) {
-        if (!entry || typeof entry !== 'object') continue
-        const section = entry as { collapsed?: unknown; hidden?: { strokes?: unknown; sections?: unknown } }
-        if (section.collapsed !== true || !section.hidden || typeof section.hidden !== 'object') continue
-        section.hidden.strokes = yield* readChunk(section.hidden.strokes)
-        yield* expandHidden(section.hidden.sections)
+      const plain = (entry: unknown): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry) && !('famdOpen' in (entry as object))
+      // Also a stroke where no reader looks for one.
+      const expandRest = (entry: Record<string, unknown>, walked: readonly string[]) => {
+        for (const key of Object.keys(entry)) if (!walked.includes(key)) entry[key] = expandPackedInk(entry[key], columns)
+      }
+      for (const [index, entry] of value.entries()) {
+        if (!plain(entry)) { value[index] = expandPackedInk(entry, columns); continue }
+        const { hidden } = entry
+        if (!plain(hidden)) { expandRest(entry, []); continue }
+        expandRest(entry, ['hidden'])
+        const lists = ['strokes', 'sections'].filter((key) => Array.isArray(hidden[key]))
+        expandRest(hidden, lists)
+        if (Array.isArray(hidden.strokes)) {
+          const list: unknown[] = []
+          yield* readChunk(hidden.strokes, undefined, (stored, safe) => {
+            list.push(stored)
+            usable.set(stored, safe)
+          })
+          hidden.strokes = list
+        }
+        yield* expandHidden(hidden.sections, usable)
       }
     }
     function* restorePacked(raw: Partial<DrawingDocument>): Generator<void, void> {
       const marks: string[] = []
       const strokes = yield* readChunk(raw.strokes, raw.inkHistory?.page ? marks : undefined)
-      yield* expandHidden(raw.sections)
-      const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => (
-        Array.isArray(value) ? value as InkStroke[] : []
+      const usable = new Map<unknown, InkStroke[]>()
+      yield* expandHidden(raw.sections, usable)
+      const loadedSections = readSections<InkStroke>(raw.sections, (value) => (
+        Array.isArray(value) ? value.flatMap((stroke) => usable.get(stroke) ?? []) : []
       ))
       const encoded = fittingInkHistory(raw, (_stroke, index) => marks[index])
       let history = { undo: [] as InkStroke[][], redo: [] as InkStroke[][] }
@@ -7446,6 +7473,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * an undo snapshot from before would resurrect them where they no longer
    * belong, so those two start the history afresh.
    */
+  /** `pageHeightForHeads` of this page. The sheet of a PDF is its pages and does not grow for a head. */
+  const headsNeedHeight = useCallback((sheetHeight: number, pageHeight: number) => (
+    resolvePaperElement()?.classList.contains('is-pdf-note') ? pageHeight : pageHeightForHeads(sectionsRef.current, sheetHeight, pageHeight)
+  ), [resolvePaperElement])
+
   const afterSectionChange = useCallback((options: { resetHistory?: boolean } = {}) => {
     if (options.resetHistory) {
       undoRef.current = []
@@ -7458,10 +7490,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     canvasQualityKeyRef.current = ''
     bumpInkRevision({ redrawCommitted: true })
     setDirty(true)
+    // Every head stays on the page: only its height grows, nothing moves on the paper.
+    const { height } = sheetPx()
+    const needed = headsNeedHeight(height, height)
+    if (needed > height) setPageExtent(needed, sourceWidthRef.current)
     fitPageToInk()
     planInkWindowNow()
     redraw(true)
-  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, planInkWindowNow, redraw, setDirty, updateHistoryState])
+  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, headsNeedHeight, planInkWindowNow, redraw, setDirty, setPageExtent, sheetPx, updateHistoryState])
+
+  /** The page height a section step may shrink to: what hung below the page is not taken off the heads above it. `sheet`: the one the sections are measured against now. */
+  const shrunkPageHeight = useCallback((height: number, sheet: { height: number }) => (
+    headsNeedHeight(sheet.height, Math.max(WRITE_SLACK_HEIGHT, height))
+  ), [headsNeedHeight])
 
   /** Grows the write page by `px` at the bottom without moving any mark; returns the sheet after the grow. */
   const growSheetBy = useCallback((px: number) => {
@@ -7522,14 +7563,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       strokesRef.current = collapseSection(plan, withSectionPictures(strokesRef.current), sectionsRef.current, sheet, forEachTrackedStroke, cloneSectionStroke)
       // The text folds while the page still holds the sheet, so the page then shrinks to what is left on it.
       foldHeading(true)
-      if (plan.hiddenPx > 0) setPageExtent(Math.max(WRITE_SLACK_HEIGHT, sourceHeightRef.current - plan.hiddenPx), sourceWidthRef.current)
+      if (plan.hiddenPx > 0) setPageExtent(shrunkPageHeight(sourceHeightRef.current - plan.hiddenPx, sheet), sourceWidthRef.current)
     }
     strokesRef.current = finishSectionPictures(strokesRef.current)
     indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
     commitSections([...sectionsRef.current])
     if (!section.collapsed) foldHeading(false)
     afterSectionChange({ resetHistory: true })
-  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures, setPageExtent, sheetPx, withSectionPictures])
+  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures, setPageExtent, sheetPx, shrunkPageHeight, withSectionPictures])
 
   /** Takes the bands of a step off the sheet or puts them back. Titles typed meanwhile in other bands stay. */
   const switchBands = useCallback((step: SectionShiftStep) => {
@@ -7619,13 +7660,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       applyBodyResize(plan, sectionsRef.current, growSheetBy(plan.deltaPx), forEachTrackedStroke)
     } else {
       applyBodyResize(plan, sectionsRef.current, sheet, forEachTrackedStroke)
-      setPageExtent(Math.max(WRITE_SLACK_HEIGHT, sourceHeightRef.current + plan.deltaPx), sourceWidthRef.current)
+      setPageExtent(shrunkPageHeight(sourceHeightRef.current + plan.deltaPx, sheet), sourceWidthRef.current)
     }
     strokesRef.current = finishSectionPictures(strokesRef.current)
     commitSections([...sectionsRef.current])
     afterSectionChange()
     return plan.deltaPx
-  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx, switchBands, withSectionPictures])
+  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx, shrunkPageHeight, switchBands, withSectionPictures])
 
   /** A resize or move by the user: one undo step, shared with the pen history. */
   const shiftSectionAsStep = useCallback((step: SectionShiftStep) => {
@@ -10562,7 +10603,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       detectedRecognitionMode: activeMode,
       mathSolverEnabled,
       mathSolverHistory: mathSolverHistoryRef.current,
-      sections: sectionsRef.current.length ? serializeSections(sectionsRef.current) : undefined,
+      sections: sectionsRef.current.length || sectionLeftoversRef.current ? serializeSections(sectionsRef.current, sectionLeftoversRef.current) : undefined,
       ...(inkHistory ? { inkHistory } : {}),
       ...(pdfLayout ? { pdfLayout } : {}),
       ...constructionLayerFields(layersRef.current, activeLayerRef.current, strokesRef.current),
