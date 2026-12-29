@@ -4429,10 +4429,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const keptChangedRef = useRef<(path: string) => void>(() => undefined)
   const [keptInk] = useState(() => new KeptInk<DrawingSavePayload>({
     pathOf: (page) => boardNoteNow(page) || '',
-    onKept: (path, reason) => {
+    onKept: (path, _reason, stuck) => {
       keptChangedRef.current(path)
       const name = stripExtension(fileName(path))
-      toastRef.current(reason === 'failed'
+      toastRef.current(!stuck
         ? uiFormat('Die Handschrift in „{p1}“ ist noch nicht gespeichert – neuer Versuch folgt.', 'The handwriting in “{p1}” is not saved yet – trying again.', { p1: name })
         : uiFormat('Was du auf „{p1}“ gezeichnet hast, kann nicht auf diese Seite gespeichert werden. FaNotes behält es und sichert es beim Beenden.', 'What you drew on “{p1}” cannot be saved onto this page. FaNotes keeps it and stores it when you quit.', { p1: name }), 'error')
     },
@@ -10078,8 +10078,11 @@ export default function App({ startupBootstrap }: AppProps) {
     reloadNoteInk,
     saveDrawing: saveDrawingAsset,
     onError: (message) => toast(message, 'error'),
+    onUnreadable: (state) => toast(state === 'newer'
+      ? uiFormat('Die leeren Seiten neben „{p1}“ brauchen eine neuere FaNotes-Version. FaNotes zeigt sie nicht an und überschreibt sie nicht.', 'The blank pages beside “{p1}” need a newer version of FaNotes. FaNotes does not show or overwrite them.', { p1: activeTab?.title ?? '' })
+      : uiFormat('Die Datei der leeren Seiten neben „{p1}“ ist beschädigt. FaNotes kann sie nicht anzeigen und überschreibt sie nicht.', 'The file of the blank pages beside “{p1}” is damaged. FaNotes cannot show it and does not overwrite it.', { p1: activeTab?.title ?? '' }), 'error'),
     keepPage: keepUnsavedInk,
-    keepSide: (payload, save) => keptInk.add(payload, 'failed', save, false),
+    keepSide: (payload, save, stuck) => keptInk.add(payload, 'failed', save, false, stuck),
   })
   pdfSideShownRef.current = pdfSide.shown
   pdfSideRef.current = pdfSide

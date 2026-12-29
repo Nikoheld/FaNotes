@@ -76,6 +76,19 @@ try {
     assert.deepEqual(written, ['beside', 'page', 'more beside'])
     assert.deepEqual(told.filter((line) => line.startsWith('saved')), ['saved b.pdf'], 'said once, when all of it is saved')
   }
+  {
+    // The file beside the PDF is damaged: saving again does not help as things are, until the file is whole again.
+    const { kept, told } = make()
+    let whole = false
+    const { unreadableSidePagesError } = await vite.ssrLoadModule('/electron/sidePagesMerge.mjs')
+    kept.add(page('b.pdf', 'beside'), 'failed', async () => { if (!whole) throw new Error(`Error invoking remote method: ${unreadableSidePagesError('damaged')}`) }, false)
+    assert.equal(kept.stuck, null)
+    assert.equal(await kept.flush(), false)
+    assert.equal(kept.stuck, 'b.pdf', 'whoever cannot go on is told to quit and restore')
+    whole = true
+    assert.equal(await kept.flush(), true)
+    assert.deepEqual([kept.stuck, told.at(-1)], [null, 'saved b.pdf'])
+  }
   console.log('kept ink: ok')
 } finally {
   await vite.close()

@@ -64,7 +64,8 @@ class InkSectionsForeignDataTest {
         val folded = saved(toggleSection(doc, "a"))
         val text = folded.toJson().stringify()
         assertTrue("#123456" in text && "\"note\":\"foreign\"" in text, text)
-        assertEquals(1, folded.opaqueStrokes.size)
+        assertEquals(0, folded.opaqueStrokes.size)
+        assertEquals(1, stored(folded).count { it["top"] == null && "#123456" in it.stringify() })
         // And unfolding again still keeps it.
         val open = saved(toggleSection(folded, "a"))
         assertTrue("#123456" in open.toJson().stringify())
