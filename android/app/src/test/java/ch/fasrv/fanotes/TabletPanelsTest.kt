@@ -1918,6 +1918,52 @@ class TabletPanelsTest {
         settle("the open note back too") { model.open.value?.path == "Brief.md" }
     }
 
+    // ---- the page of a note with a picture ----
+
+    /** Pen strokes at the left, right and top edge of the page in [pane]. */
+    private fun writeAtTheEdges(pane: InkSurfaceView, document: () -> ch.fasrv.fanotes.ink.InkDocument) {
+        val at = IntArray(2).also { pane.getLocationInWindow(it) }
+        var place = Triple(0f, 0f, 1f)
+        pane.onCamera = { x, y, s -> place = Triple(x, y, s) }
+        for ((from, to) in listOf(Offset(200f, 400f) to Offset(50f, 400f), Offset(700f, 400f) to Offset(850f, 400f), Offset(400f, 40f) to Offset(500f, 40f))) {
+            pane.resetView()
+            idle(200)
+            val had = document().strokes.size
+            fun Offset.onScreen() = Offset(at[0] + place.first + x * place.third, at[1] + place.second + y * place.third)
+            drag(from.onScreen(), to.onScreen(), MotionEvent.TOOL_TYPE_STYLUS)
+            assertEquals("a stroke $from to $to, page at $place", had + 1, document().strokes.size)
+        }
+    }
+
+    private fun page(document: ch.fasrv.fanotes.ink.InkDocument) = listOf(document.sourceWidth, document.sourceHeight, document.originX, document.originY)
+
+    /** The file of the picture has not arrived: nothing of it is on the screen, but the note names it. */
+    @Test
+    fun aNoteThatNamesAPictureKeepsItsPage() {
+        put("Bild.md", "# Bild\n\n<!-- fanotes-worksheet:ws-1 -->\n")
+        put("Ohne.md", "# Ohne\n")
+        start("Bild.md")
+        settle("the page") { page()?.ink?.isShown == true && model.open.value?.path == "Bild.md" }
+        writeAtTheEdges(page()!!.ink) { model.session.document }
+        assertEquals(listOf(900.0, 1273.0, 0.0, 0.0), page(model.session.document))
+        model.openPath("Ohne.md")
+        settle("the other note") { model.open.value?.path == "Ohne.md" }
+        writeAtTheEdges(page()!!.ink) { model.session.document }
+        assertTrue("a note without a picture grows: ${page(model.session.document)}", model.session.document.run { sourceWidth > 900 && originX > 0 && originY > 0 })
+    }
+
+    @Test
+    fun aNoteThatNamesAPictureKeepsItsPageInTheSplitToo() {
+        put("Haupt.md", "haupt\n")
+        put("Bild.md", "# Bild\n\n<!-- fanotes-worksheet:ws-1 -->\n")
+        start("Haupt.md")
+        model.openInSplit("Bild.md")
+        settle("the split") { model.splitPath.value == "Bild.md" && model.splitEditable.value }
+        val pane = under(activity.window.decorView).filterIsInstance<InkSurfaceView>().first { it.splitPane }
+        writeAtTheEdges(pane) { model.splitSession.document }
+        assertEquals(listOf(900.0, 1273.0, 0.0, 0.0), page(model.splitSession.document))
+    }
+
     // ---- a move taken back when something came in between ----
 
     private fun everyFile(word: String) = graph.defaultRoot.walk().onEnter { !it.name.startsWith(".") }.filter { it.isFile && word in it.name }.map { it.relativeTo(graph.defaultRoot).path }.sorted().joinToString()
