@@ -430,8 +430,8 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
             onDragEnd={api.dragEnd}
             onKeyDown={(event) => api.keyDown(event, entry.relativePath)}
             title={isFolder
-              ? `${entry.relativePath}${entry.locations?.length ? ` · Verknüpfter Ordner (${entry.locations.length})` : ''} · Ziehen, um in einen Ordner oder auf die oberste Ebene zu legen`
-              : `${entry.relativePath} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben${multiSelect ? ' · Strg+Klick wählt mehrere' : ''}`}
+              ? `${originalPath(entry.relativePath)}${entry.locations?.length ? ` · Verknüpfter Ordner (${entry.locations.length})` : ''} · Ziehen, um in einen Ordner oder auf die oberste Ebene zu legen`
+              : `${originalPath(entry.relativePath)} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben${multiSelect ? ' · Strg+Klick wählt mehrere' : ''}`}
             type="button"
           >
             {drawn && <span className="file-tree__chevron" aria-hidden="true">
