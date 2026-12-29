@@ -549,8 +549,11 @@ class FanoteMigration(
         // Lists that gave no answer: handwriting of any name may be an earlier note's there.
         val silent = ArrayList<String>()
         for ((main, given) in givenBack(silent)) {
-            if (main.lowercase() !in taken) continue
             try {
+                if (main.lowercase() !in taken) {
+                    if (strays(given.migrationId, given.item).isNotEmpty()) blocked[planKey(main)] = main
+                    continue
+                }
                 val own = ownAgain(given)
                 if (own == null) {
                     if (strays(given.migrationId, given.item).isNotEmpty()) blocked[planKey(main)] = main
@@ -758,7 +761,16 @@ class FanoteMigration(
      */
     private fun strays(migrationId: String, item: MigrationItem): Set<String> {
         val there = (item.giving + item.back).filter { (file, place) -> place == file && hashOf(file) == item.legacy[file] }.keys
-        return if (there.isEmpty() || !exists(item.main) || isStillThatNote(migrationId, item)) emptySet() else there
+        if (there.isEmpty()) return emptySet()
+        return if (if (exists(item.main)) isStillThatNote(migrationId, item) else !otherKindCame(item)) emptySet() else there
+    }
+
+    /** The note of [item] is gone and a document of the other kind has its name: a text that does not claim its ink, or a PDF alone. */
+    private fun otherKindCame(item: MigrationItem): Boolean {
+        val famd = ownFamdOf(item) ?: return false
+        val texts = textsBeside(famd)
+        return if (item.kind == FanoteKind.PDF.id) texts.isNotEmpty() && texts.none { claimsFile(it, famd) }
+        else texts.isEmpty() && exists(famd.substringBeforeLast('.') + ".pdf")
     }
 
     /** [givenBack] as [ofAnEarlierNote] read it, once a run. */
@@ -779,7 +791,7 @@ class FanoteMigration(
                 // The file itself is the source, whatever became of its backup: into the backup with it first.
                 backup(given.migrationId, item, there.toList())
                 val from = there.mapNotNull { file -> plannedBytes(given.migrationId, item, file)?.let { file to it } }.toMap()
-                giveBack(given.migrationId, item.copy(fromBackup = item.fromBackup + from), { record(given.migrationId, it) }, only = from.keys) { _, place ->
+                giveBack(given.migrationId, item.copy(fromBackup = item.fromBackup + from), { record(given.migrationId, it) }, stranger = !exists(item.main), only = from.keys) { _, place ->
                     moved[place] = strangerNotice(item, place)
                 }
             } catch (error: Exception) {
@@ -810,19 +822,23 @@ class FanoteMigration(
         for (place in copies.values) unplanned[place] = strangerNotice(item, place)
     }
 
-    private fun strangerNotice(item: MigrationItem, place: String) = "${item.main} is another note now. Handwriting the earlier one had is $place."
+    private fun strangerNotice(item: MigrationItem, place: String) = "${item.main} is ${if (exists(item.main)) "" else "gone, and its name is that of "}another note now. Handwriting the earlier one had is $place."
 
     /**
      * Another document has the name of the note of [item] by now: the handwriting and side pages of the earlier one that are
      * not at their place (in the backup only, or removed by this conversion) become pages of their own, and [item] no longer
-     * names them. [item] as it is else.
+     * names them. [item] as it is else. [archivedBefore]: its archive was there before this turn, so what still lies at its place was not
+     * removed yet and is the earlier note's too.
      */
-    private fun withoutStrangers(migrationId: String, item: MigrationItem, record: (MigrationItem) -> Unit): MigrationItem {
+    private fun withoutStrangers(migrationId: String, item: MigrationItem, archivedBefore: Boolean, record: (MigrationItem) -> Unit): MigrationItem {
         // A file that is gone while nothing was removed yet (PLANNED) was deleted by somebody: it does not come back.
         val away = item.legacy.keys.filter {
             it != item.main && it.endsWith(FAMD_EXTENSION, true) &&
                 (it in item.fromBackup || item.back[it] == it || item.giving[it] == it || item.state != MigrationItemState.PLANNED && isGone(it))
         }
+        val left = if (!archivedBefore) emptyList() else item.legacy.keys.filter { it != item.main && it !in away && it.endsWith(FAMD_EXTENSION, true) && hashOf(it) == item.legacy[it] }
+        if (left.isNotEmpty()) return if (!exists(item.main) || isStillThatNote(migrationId, item)) item
+        else withoutStrangers(migrationId, item.copy(back = item.back + left.associateWith { it }), archivedBefore = false, record)
         if (away.isEmpty() || !exists(item.main) || isStillThatNote(migrationId, item)) return item
         // One that lies at its old place with the planned bytes is its own source.
         backup(migrationId, item, away.filter { hashOf(it) == item.legacy[it] })
@@ -1908,9 +1924,11 @@ class FanoteMigration(
         var item = start
         // Resumed just before the removal: since then the archive may have been renamed and another one put there.
         var resumed = start.state == MigrationItemState.VERIFIED
+        // Its archive was there before this turn: the document at its name can be another one by now.
+        var archivedBefore = resumed || start.state == MigrationItemState.WRITTEN
         fun step(next: MigrationItem) { item = next; update(next) }
-        fun startOver(next: MigrationItem) { resumed = false; step(withFreeTarget(next, others)); save() }
-        fun strangersOut() = withoutStrangers(migrationId, item) { step(it); save() }.let { if (it != item) { step(it); save() } }
+        fun startOver(next: MigrationItem) { resumed = false; archivedBefore = false; step(withFreeTarget(next, others)); save() }
+        fun strangersOut() = withoutStrangers(migrationId, item, archivedBefore) { step(it); save() }.let { if (it != item) { step(it); save() } }
         repeat(MIGRATION_REWRITES) {
             // Before anything else: what is in the backup only by now is noted, so that it can come back.
             noteOwn(migrationId, item, others).let { if (it != item) { step(it); save() } }
@@ -1935,6 +1953,7 @@ class FanoteMigration(
                     // Another device may have written it: what goes here is in the backup here too.
                     backup(migrationId, item, item.moved.filter { hashOf(it) == item.legacy[it] })
                     if (adopted.state == MigrationItemState.VERIFIED) resumed = true
+                    archivedBefore = true
                     step(adopted)
                 } else {
                     if (now == null) {

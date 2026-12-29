@@ -1308,10 +1308,13 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      text or is named by its ink line. Side pages with other content still give another name, and then an `X.famd` a
      cut-off removal left there, byte for byte the one written under the new name, goes, but only when no other PDF has
      the old name and no text claims it.
-     What still differs from rule 4 and from the desktop: the copy at the old place moves only when a document of the
-     same kind has the name again; a new text where the PDF was, or the other way round, takes it. A run
-     cut off after a note's archive was written, with another document of the name there before the next run, still
-     takes the handwriting that lay beside the old one. And storage that shows the folder of the earlier lists as empty
+     "Another document has the name" also means one of the other kind: a new text where the PDF was that does not claim
+     the handwriting, or a PDF alone where the text was. The copy at the old place moves to a name of its own then too. A
+     run cut off after a note's archive was written, with another document of the name there before the next run, does the
+     same with the `X.famd` that still lies beside it: it was the earlier note's.
+     What still differs from rule 4 and from the desktop: after "convert back" with changed side pages the note has another
+     name, and an `X.famd` the sync then brings under the old one goes to the text there. And storage that shows the folder of
+     the earlier lists as empty
      is believed. Android has no importer: a run that was cut off goes on from its list, and what comes after a finished
      run is planned anew by the next one from the files as they are.
 

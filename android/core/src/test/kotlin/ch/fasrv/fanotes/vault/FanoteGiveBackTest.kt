@@ -717,7 +717,7 @@ class FanoteGiveBackTest {
     @Test
     fun convertBackUnderAnotherNameLeavesHandwritingATextClaims() {
         val payload = emptyFamdPayload(now)
-        payload.fields["ink"] = parseJson("""{"id":"ink-x","version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now","strokes":[${strokes(listOf("p1"))}]}""")
+        payload.fields["ink"] = parseJson("""{"id":"ink-x","version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now","pdfLayout":{"column":760,"top":20,"gap":14,"border":1},"strokes":[${strokes(listOf("p1"))}]}""")
         val v = V("X.md" to typed.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to serializeFamd("", payload).encodeToByteArray(), side to sidePages("d1"))
         val dying = object : VaultIo by v.io {
             override fun delete(path: String) {
