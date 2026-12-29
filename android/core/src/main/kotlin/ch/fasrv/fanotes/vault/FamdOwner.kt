@@ -172,6 +172,12 @@ private fun textOfNote(io: VaultIo, path: String): String = readable(path) {
     else io.readHead(path, 32 * 1024 * 1024)?.bytes?.decodeToString()?.let { if ("fanotes-famd" in it) stripFamdPayload(it) else it }
 }
 
+/** The drawings the text note at [note] names by its ink lines; throws when it cannot be read. */
+internal fun inkIdsNamed(io: VaultIo, note: String): List<String> = inkLines(textOfNote(io, note))
+
+/** The ids of the drawing in the `.famd` at [famd]; throws when it cannot be read. */
+internal fun famdInkIds(io: VaultIo, famd: String): List<String> = famdFacts(io, famd).ids
+
 /** A `.fanote` that holds a text note; a PDF or page archive is none. One nobody can open counts: it may be. */
 private fun isTypedArchive(io: VaultIo, path: String): Boolean =
     runCatching { openVaultFanote(io, path)?.use { it.kind == null || it.kind == FanoteKind.MARKDOWN } }.getOrNull() ?: true

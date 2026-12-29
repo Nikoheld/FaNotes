@@ -15,9 +15,26 @@ data class ShareFiles(
     val shared: Boolean = false,
     /** There is a `.famd` of the name, and it is not in [files]. */
     val famdStays: Boolean = false,
+    /** With [inkLeftOut]: the text names a drawing of its own that is not here. The hint is [SHARE_OWN_INK_AWAY] then. */
+    val ownInkAway: Boolean = false,
 ) {
     /** The handwriting to read: the `.famd` in [files]. Where none is here, its own place: the reader finds out whether some is still to come. */
     fun sidecar(main: String): String? = files[ENTRY_NOTE_FAMD] ?: if (famdStays) null else companionPath(main.trim('/'), FAMD_EXTENSION)
+}
+
+/** The link shows the note's own handwriting and would lose it: it stays as it is. */
+const val SHARE_KEEPS_OWN_INK = "Die Handschrift dieser Notiz ist auf diesem Gerät nicht da. Der Link zeigt sie weiter und bleibt, wie er ist."
+/** The note names handwriting of its own, and only that of the PDF is here: the link goes out without any. */
+const val SHARE_OWN_INK_AWAY = "Die Handschrift dieser Notiz ist auf diesem Gerät nicht da und fehlt im Link. Unter ihrem Namen liegt die Handschrift des PDFs."
+
+/**
+ * The ink id a link remembers with an upload of [taken] for the note at [main] (its `sentInk` for [shareFilesOf] next time): the
+ * one the text names, when the `.famd` that went along has it, else the first of the file. Null: no handwriting with an id went along.
+ */
+fun inkIdSent(io: VaultIo, main: String, taken: ShareFiles): String? {
+    val sent = famdInkIds(io, taken.files[ENTRY_NOTE_FAMD] ?: return null)
+    val named = if (ENTRY_NOTE_MD in taken.files && !isFanotePath(main)) inkIdsNamed(io, main) else emptyList()
+    return named.firstOrNull { it in sent } ?: sent.firstOrNull()
 }
 
 /**
@@ -26,8 +43,19 @@ data class ShareFiles(
  * computer and web app (`shareOwner.ts`): while it is unclear, a PDF shows it too, so its link does (11.6 has "alone" there, for when
  * the PDF does not show it any more). Throws while a file of the name cannot be read or the `.famd` is damaged: nothing is sent then.
  * [awaited] as for [famdOwner]. A PDF that is an archive already counts too ([inkLeftToConvertedPdf]).
+ *
+ * [sentInk]: the ink id the link remembers of its last upload with handwriting ([inkIdSent]). When the text names it and the
+ * `.famd` here is the PDF's, the link shows the note's own handwriting: nothing is sent (11.6, "A link that shows the note's own").
  */
-fun shareFilesOf(io: VaultIo, main: String, awaited: Collection<String> = emptyList()): ShareFiles {
+fun shareFilesOf(io: VaultIo, main: String, awaited: Collection<String> = emptyList(), sentInk: String? = null): ShareFiles {
+    val taken = filesOfLink(io, main, awaited)
+    if (!taken.inkLeftOut) return taken
+    val named = inkIdsNamed(io, main)
+    if (sentInk != null && sentInk in named) throw java.io.IOException(SHARE_KEEPS_OWN_INK)
+    return if (named.isEmpty()) taken else taken.copy(ownInkAway = true)
+}
+
+private fun filesOfLink(io: VaultIo, main: String, awaited: Collection<String>): ShareFiles {
     if (main.endsWith(FAMD_EXTENSION, ignoreCase = true)) return ShareFiles(mapOf(ENTRY_NOTE_FAMD to main))
     // An archive has its own handwriting: a loose `.famd` of its name never goes along, not even in doubt.
     if (isFanotePath(main)) return ShareFiles(mapOf(ENTRY_NOTE_MD to main), famdStays = true)

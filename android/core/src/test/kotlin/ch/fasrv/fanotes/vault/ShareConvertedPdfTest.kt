@@ -135,7 +135,6 @@ class ShareConvertedPdfTest {
     fun whereTheFileIsNotInQuestionNoArchiveIsOpened() {
         val line = "<!-- fanotes-ink:abc-1 -->\n"
         val sheet = "<!-- fanotes-worksheet:0f9a1c2e-1111-4222-8333-944455556666 -->\n"
-        val whole = drawn()
         val cases = linkedMapOf(
             "it mirrors the note" to listOf("X.md" to sheet.toByteArray(), "X.famd" to drawn(sheet)),
             "the note names its drawing" to listOf("X.md" to "${line}Getippt\n".toByteArray(), "X.famd" to drawn(inkId = "abc-1")),
@@ -144,9 +143,7 @@ class ShareConvertedPdfTest {
             "typed text of the note" to listOf(note, "X.famd" to drawn("Getippt\n")),
             "other typed text" to listOf(note, "X.famd" to drawn("Anderes\n")),
             "nothing drawn" to listOf(note, "X.famd" to drawn(holds = "")),
-            "cut in the payload" to listOf(note, "X.famd" to whole.copyOf(whole.size - 40)),
             "empty" to listOf(note, "X.famd" to ByteArray(0)),
-            "only zeros" to listOf(note, "X.famd" to ByteArray(512)),
         )
         for ((what, files) in cases) {
             val io = Counted(folder(*files.toTypedArray(), "X (PDF).fanote" to pdfArchive, "X.fanote" to broken.getValue("cut off")))
@@ -155,6 +152,19 @@ class ShareConvertedPdfTest {
             assertFalse(taken.inkLeftOut || taken.famdStays, what)
             assertTrue(stillTaken(io, "X.md", taken), what)
             assertEquals(emptyList(), io.opened, what)
+        }
+    }
+
+    /** A damaged file is sent by nobody (11.6), with a converted PDF or without: the link keeps the last good state. */
+    @Test
+    fun aDamagedFileIsNotSent() {
+        val whole = drawn()
+        for ((what, bytes) in mapOf("cut in the payload" to whole.copyOf(whole.size - 40), "only zeros" to ByteArray(512))) {
+            for (beside in listOf(emptyList(), listOf("X (PDF).fanote" to pdfArchive))) {
+                val io = folder(note, "X.famd" to bytes, *beside.toTypedArray())
+                val error = assertFailsWith<java.io.IOException>(what) { shareFilesOf(io, "X.md") }
+                assertEquals(FAMD_DAMAGED_SHARE_MESSAGE, error.message, what)
+            }
         }
     }
 

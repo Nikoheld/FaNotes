@@ -1595,6 +1595,17 @@ shared. Deleting the PDF alone stays possible.
 A damaged `X.famd` is not shared, neither with the note nor is the PDF sent without it: a link or a friend keeps the last
 good state.
 
+**A link that shows the note's own.** The answer is the PDF, and the note has an ink line: its own handwriting is not on this
+device. Each upload with handwriting remembers in the link's record the ink id it sent.
+
+- The remembered id is in an ink line of the note: the link shows the note's own handwriting. Nothing is sent, the last good
+  state stays, and the user is told.
+- Else (an older record without an id, another id, a new link): the link may show the PDF's handwriting, or none. The note goes
+  out without handwriting, with a sentence of its own (table below).
+
+A note without an ink line goes out without handwriting, as in the table above. Cases: `links` in `famd-owner-cases.json`. The
+core of the Android apps has the rule (`shareFilesOf`, `inkIdSent`); the records of the apps do not remember the id yet.
+
 **Writing while unclear.** The pupil goes on writing in the own note. Text and page statistics go into the `.md` alone
 (statistics stay on the device): `X.famd` keeps its bytes, so a save does not change the answer. Before the first change
 of `X.famd` by the user (a stroke, the eraser, a box, a mark), before the note is renamed, moved, deleted or trashed, and
@@ -1619,6 +1630,8 @@ and the conversion list an unclear name with the last sentence below.
 | In the note, the answer is the PDF | Es gibt auch ein PDF mit dem Namen „X“, und die Handschrift unter diesem Namen gehört zu ihm. Darum lässt sich in dieser Notiz nicht von Hand schreiben. | A PDF is also called “X”, and the handwriting saved under this name belongs to it. So you cannot write by hand in this note. |
 | Button | Dem PDF einen eigenen Namen geben | Give the PDF its own name |
 | Sharing, `X.famd` is damaged | Die Handschrift dieser Notiz ist beschädigt. Darum wird nichts geteilt. | The handwriting of this note is damaged, so nothing is shared. |
+| Sharing, the link shows the note's own handwriting | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da. Der Link zeigt sie weiter und bleibt, wie er ist. | The handwriting of this note is not on this device. The link still shows it and stays as it is. |
+| Sharing, else, the note has an ink line and the answer is the PDF | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da und fehlt im Link. Unter ihrem Namen liegt die Handschrift des PDFs. | The handwriting of this note is not on this device and is missing in the link. The handwriting under its name is the PDF's. |
 | List of the importer | „X“: Notiz und PDF heissen gleich, und es ist nicht sicher, wem die Handschrift gehört. Nichts wurde geändert. Das PDF hat vielleicht Handschrift, die nicht angezeigt wird. | “X”: a note and a PDF have this name, and it is not certain which of the two the handwriting belongs to. Nothing was changed. The PDF may have handwriting that is not shown. |
 
 **Older versions** still take `X.famd` along when they delete or rename the PDF, also when it is the note's. What the user
