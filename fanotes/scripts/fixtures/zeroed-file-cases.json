@@ -1,0 +1,28 @@
+{
+  "about": "What the sync makes of a file with zero bytes where its content was (a power cut leaves that). The bytes are the parts one after the other; \"zeros\" is a number of zero bytes. Read by scripts/check-sync-zeroed-file.mjs (desktop, web, folder sync) and ZeroedFileTest.kt (Android): both must say \"unreadable\" for the same files. \"whole\": nothing but zeros, so there is nothing to keep.",
+  "cases": [
+    { "name": "a text of zeros", "path": "Notiz.md", "parts": [{ "zeros": 900 }], "unreadable": true, "whole": true },
+    { "name": "handwriting of zeros", "path": "Skizze.famd", "parts": [{ "zeros": 9000 }], "unreadable": true, "whole": true },
+    { "name": "side pages of zeros", "path": ".fanotes/pdf-side/Bio/Blatt.pdf.famd", "parts": [{ "zeros": 700 }], "unreadable": true, "whole": true },
+    { "name": "a story of zeros", "path": "Roman.story/story.json", "parts": [{ "zeros": 300 }], "unreadable": true, "whole": true },
+    { "name": "a scene of zeros", "path": "Roman.story/scenes/abc123.json", "parts": [{ "zeros": 4096 }], "unreadable": true, "whole": true },
+    { "name": "a PDF of zeros", "path": "Blatt.pdf", "parts": [{ "zeros": 5000 }], "unreadable": true, "whole": true },
+    { "name": "a picture of zeros", "path": "Bild.png", "parts": [{ "zeros": 64 }], "unreadable": true, "whole": true },
+    { "name": "an archive of zeros", "path": "Notiz.fanote", "parts": [{ "zeros": 2048 }], "unreadable": true, "whole": true },
+    { "name": "a data file of zeros", "path": ".fanotes/assets/ink-1.json", "parts": [{ "zeros": 120 }], "unreadable": true, "whole": true },
+    { "name": "a single zero byte", "path": "Notiz.md", "parts": [{ "zeros": 1 }], "unreadable": true, "whole": true },
+    { "name": "a text whose rest is zeros", "path": "Notiz.md", "parts": [{ "text": "# Titel\n\nDer Anfang ist noch da.\n" }, { "zeros": 4000 }], "unreadable": true, "whole": false },
+    { "name": "the shortest rest that counts", "path": "Notiz.markdown", "parts": [{ "text": "Text" }, { "zeros": 16 }], "unreadable": true, "whole": false },
+    { "name": "handwriting whose rest is zeros", "path": "Skizze.famd", "parts": [{ "text": "# Skizze\n\nText davor\n" }, { "zeros": 512 }], "unreadable": true, "whole": false },
+    { "name": "a scene whose rest is zeros", "path": "Roman.story/scenes/abc123.json", "parts": [{ "text": "{\"format\":1,\"paragraphs\":[" }, { "zeros": 512 }], "unreadable": true, "whole": false },
+    { "name": "upper case extension", "path": "NOTIZ.MD", "parts": [{ "text": "Text" }, { "zeros": 100 }], "unreadable": true, "whole": false },
+    { "name": "one zero byte inside a text", "path": "Notiz.md", "parts": [{ "text": "Vor" }, { "zeros": 1 }, { "text": "nach\n" }], "unreadable": false },
+    { "name": "one zero byte at the end of a text", "path": "Notiz.md", "parts": [{ "text": "Ein Text aus einem alten Programm" }, { "zeros": 1 }], "unreadable": false },
+    { "name": "fifteen zero bytes at the end of a text", "path": "Notiz.md", "parts": [{ "text": "Text" }, { "zeros": 15 }], "unreadable": false },
+    { "name": "many zero bytes inside a text", "path": "Notiz.md", "parts": [{ "text": "Vor" }, { "zeros": 600 }, { "text": "nach\n" }], "unreadable": false },
+    { "name": "a PDF filled up with zeros after its end", "path": "Blatt.pdf", "parts": [{ "text": "%PDF-1.4\n%%EOF\n" }, { "zeros": 2000 }], "unreadable": false },
+    { "name": "a picture that ends with zeros", "path": "Bild.bmp", "parts": [{ "text": "BM6" }, { "zeros": 3000 }], "unreadable": false },
+    { "name": "the digit zero is text", "path": "Notiz.md", "parts": [{ "text": "0000000000000000000000000000000000000000" }], "unreadable": false },
+    { "name": "an empty text", "path": "Notiz.md", "parts": [], "unreadable": false }
+  ]
+}

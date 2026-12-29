@@ -5,6 +5,7 @@ import ch.fasrv.fanotes.desk.HomeworkDocument
 import ch.fasrv.fanotes.desk.HomeworkTask
 import ch.fasrv.fanotes.desk.parseHomeworkMarkdown
 import ch.fasrv.fanotes.desk.serializeHomeworkMarkdown
+import ch.fasrv.fanotes.famd.isOnlyZeros
 import ch.fasrv.fanotes.famd.MAX_SYNC_DOCUMENT_BYTES
 import ch.fasrv.fanotes.famd.emptyFamdPayload
 import ch.fasrv.fanotes.famd.serializeFamd
@@ -2658,10 +2659,10 @@ class SyncEngineTest {
         try {
             engine.registerAndSettle("ada@example.com", "correct horse")
             val before = scans.get()
-            inner.put("A.docx", ByteArray(100), 2_000)
+            inner.put("A.docx", ByteArray(100) { 1 }, 2_000)
             engine.notifyFilesAdded(listOf("A.docx"))
             val jobs = (1..4).map { launch(kotlinx.coroutines.Dispatchers.Default) { engine.syncNow("local-change") } }
-            inner.put("B.docx", ByteArray(100), 2_000)
+            inner.put("B.docx", ByteArray(100) { 1 }, 2_000)
             engine.notifyFilesAdded(listOf("B.docx"))
             jobs.forEach { it.join() }
             withTimeout(10_000) { while (!(engine.fileSyncStatus("A.docx") is FileSyncStatus.Done && engine.fileSyncStatus("B.docx") is FileSyncStatus.Done)) delay(5) }
@@ -4358,7 +4359,7 @@ class SyncEngineTest {
     @Test
     fun oneRefusedFileDoesNotKeepTheOthersFromArriving() = chunkedPair {
         val photos = (1..12).map { "Fotos/Bild $it.jpg" }
-        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { index.toByte() }, 1_000)
+        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { (index + 1).toByte() }, 1_000)
         val refused = "Fotos/Bild 1.jpg"
         val voll = "Fotos/Bild 2.jpg"
         val gross = "Fotos/Bild 3.jpg"
@@ -4394,7 +4395,7 @@ class SyncEngineTest {
     @Test
     fun aFullServerDiskIsToldApartFromAFullAccountAndRetriedWithoutAnEdit() = chunkedPair {
         val photos = (1..6).map { "Fotos/Bild $it.jpg" }
-        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { index.toByte() }, 1_000)
+        for ((index, path) in photos.withIndex()) hostA.put(path, ByteArray(600 + index) { (index + 1).toByte() }, 1_000)
         val serverFull = "Fotos/Bild 1.jpg"
         val olderServer = "Fotos/Bild 2.jpg"
         val accountFull = "Fotos/Bild 3.jpg"
@@ -4670,6 +4671,174 @@ class SyncEngineTest {
         } finally {
             engineA.close()
             engineB.close()
+        }
+    }
+
+    // ---- A power cut left zeros in place of the content (ZeroedFile.kt) ------------------------------------------
+
+    private val zeroable = listOf("Bio/Notiz.md", "Bio/Skizze.famd", ".fanotes/pdf-side/Bio/Blatt.pdf.famd", "Roman.story/scenes/abc123.json", "Roman.story/bible/notes/note01.md", "Bio/Blatt.pdf")
+        .associateWith { "Inhalt von $it, der bleiben muss. ".repeat(20).encodeToByteArray() }
+
+    /** What an older version of the app did: the bytes go up as they are, over the version both devices have. */
+    private suspend fun sendAsItIs(engine: SyncEngine, api: SyncApi, path: String, bytes: ByteArray, revision: Long) {
+        fun secret(name: String) = SyncEngine::class.java.getDeclaredField(name).apply { isAccessible = true }.get(engine)
+        val keys = secret("keys") as SyncKeys
+        val id = fileIdFor(keys, path)
+        val blob = encryptBytes(keys, id, bytes)
+        api.upload(secret("session") as SyncSession, id, revision, encryptMeta(keys, id, SyncFileMeta(path, 9_000, bytes.size.toLong(), sha256Hex(bytes))), sha256Hex(blob), blob, clear = true)
+    }
+
+    @Test
+    fun aFileOfZerosIsNeverSentAndTheGoodVersionComesBack() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "A")
+        val b = engine(SyncApi(server), hostB, "B")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            for ((path, bytes) in zeroable) hostA.put(path, bytes, 1_000)
+            a.syncNow()
+            b.syncNow()
+            for ((path, bytes) in zeroable) assertContentEquals(bytes, hostB.read(path), path)
+            // Nothing but zeros: the good version comes back, no copy of nothing.
+            for ((path, bytes) in zeroable) hostA.put(path, ByteArray(bytes.size), 2_000)
+            repeat(2) { a.syncNow(); b.syncNow() }
+            for ((path, bytes) in zeroable) {
+                assertContentEquals(bytes, hostB.read(path), "$path on the other device")
+                assertContentEquals(bytes, hostA.read(path), "$path is back here")
+            }
+            assertEquals(zeroable.keys, hostA.files.keys.toSet())
+            // The beginning is still there: it stays as a copy, and the copy goes nowhere.
+            val half = zeroable.filterKeys { !it.endsWith(".pdf") }
+            for ((path, bytes) in half) hostA.put(path, bytes.copyOf(bytes.size / 2).copyOf(bytes.size), 3_000)
+            repeat(2) { a.syncNow(); b.syncNow() }
+            for ((path, bytes) in half) {
+                assertContentEquals(bytes, hostB.read(path), "$path on the other device")
+                assertContentEquals(bytes, hostA.read(path), "$path is back here")
+            }
+            val copies = hostA.files.keys - zeroable.keys
+            assertEquals(half.size, copies.size, copies.toString())
+            assertEquals(zeroable.keys, hostB.files.keys.toSet())
+            // The server never had these: they stay as they are and are reported.
+            for ((path, bytes) in zeroable) hostA.put("Neu/$path".replace("Neu/.fanotes/pdf-side", ".fanotes/pdf-side/Neu"), ByteArray(bytes.size), 4_000)
+            val fresh = hostA.files.keys - zeroable.keys - copies
+            repeat(2) { a.syncNow(); b.syncNow() }
+            for (path in fresh) {
+                assertTrue(isOnlyZeros(hostA.read(path)), path)
+                assertFalse(hostB.files.containsKey(path), path)
+                assertEquals(FileSyncProblem.UNREADABLE, (a.fileSyncStatus(path) as FileSyncStatus.Failed).problem, path)
+            }
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    @Test
+    fun zerosOnTheServerNeverReplaceAGoodFile() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "A")
+        val b = engine(SyncApi(server), hostB, "B")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            for ((path, bytes) in zeroable) hostA.put(path, bytes, 1_000)
+            a.syncNow()
+            for ((path, bytes) in zeroable) sendAsItIs(a, SyncApi(server), path, ByteArray(bytes.size), (a.fileSyncStatus(path) as FileSyncStatus.Done).revision)
+            repeat(2) { a.syncNow() }
+            for ((path, bytes) in zeroable) assertContentEquals(bytes, hostA.read(path), path)
+            assertEquals(zeroable.keys, hostA.files.keys.toSet())
+            // A new device writes no file of zeros either.
+            b.loginAndSettle("ada@example.com", "correct horse")
+            b.syncNow()
+            assertEquals(emptySet<String>(), hostB.files.keys.toSet())
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /** Put together with the server's version, a damaged list would be damaged again, and be put back again without end. */
+    private fun aDamagedListComesBackFromTheServer(path: String, block: String, damage: (whole: ByteArray, afterBlock: Int) -> ByteArray) {
+        val whole = (block + "\nEigener Text unter der Liste. ".repeat(12) + "\n").encodeToByteArray()
+        val damaged = damage(whole, block.encodeToByteArray().size)
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "A")
+        val b = engine(SyncApi(server), hostB, "B")
+        try {
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(30)) {
+                runBlocking {
+                    a.registerAndSettle("ada@example.com", "correct horse")
+                    b.loginAndSettle("ada@example.com", "correct horse")
+                    hostA.put(path, whole, 1_000)
+                    a.syncNow()
+                    b.syncNow()
+                    assertContentEquals(whole, hostB.read(path))
+                    hostA.put(path, damaged, 2_000)
+                    repeat(2) { a.syncNow(); b.syncNow() }
+                }
+            }
+            assertContentEquals(whole, hostA.files.getValue(path).first, "$path is back here")
+            assertContentEquals(whole, hostB.files.getValue(path).first, "$path on the other device")
+            val copy = hostA.files.filterKeys { it != path }
+            assertEquals(1, copy.size, copy.keys.toString())
+            assertContentEquals(damaged, copy.values.single().first)
+            assertEquals(setOf(path), hostB.files.keys.toSet())
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    private val damagedListBlocks = mapOf(
+        HOMEWORK_NOTE_PATH to serializeHomeworkMarkdown(HomeworkDocument(List(5) { HomeworkTask("t$it", "Aufgabe $it", createdAt = "2026-10-01T00:00:00Z", updatedAt = "2026-10-01T00:00:00Z") })),
+        ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH to ch.fasrv.fanotes.desk.serializeCalendarMarkdown(
+            ch.fasrv.fanotes.desk.emptyCalendar().copy(events = List(5) { ch.fasrv.fanotes.desk.CalendarEvent("e$it", "school", "Probe $it", "2026-10-2$it", "2026-10-2$it") }),
+        ),
+    )
+
+    @Test
+    fun aListWhoseTextAfterTheBlockIsZerosComesBackOnce() {
+        for ((path, block) in damagedListBlocks) aDamagedListComesBackFromTheServer(path, block) { whole, end -> whole.copyOf(end + 40).copyOf(whole.size) }
+    }
+
+    @Test
+    fun aListWithADamagedPayloadAfterTheBlockComesBackOnce() {
+        val cut = "\n<!-- fanotes-famd:v2 chars=900 crc=00c0ffee -->\n{\"schema\":\"fanotes-famd-v2\",\"ink".encodeToByteArray()
+        for ((path, block) in damagedListBlocks) aDamagedListComesBackFromTheServer(path, block) { whole, _ -> whole + cut }
+    }
+
+    /** A large file goes up from its stream and comes back in the background. */
+    @Test
+    fun aLargeFileOfZerosIsNotSentAndComesBackInTheBackground() = runBlocking {
+        val server = MemorySyncServer()
+        server.limitsJson = """{"maxFileBytes":10000000,"maxSingleRequestBytes":10000000,"chunkedUpload":{"minBytes":2000,"chunkBytes":100000,"maxChunkBytes":400000}}"""
+        val directory = java.nio.file.Files.createTempDirectory("fanotes-zeroed-").toFile()
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val engine = largeEngine(server, phone, "Phone", directory)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            val pdf = syntheticPdf(300_000, 1)
+            phone.put("Docs/Big.pdf", pdf, 1_000)
+            engine.syncNow()
+            assertTrue(engine.fileSyncStatus("Docs/Big.pdf") is FileSyncStatus.Done)
+            phone.put("Docs/Big.pdf", ByteArray(pdf.size), 2_000)
+            phone.put("Docs/New.pdf", ByteArray(pdf.size), 2_000)
+            engine.syncNow()
+            engine.awaitBackground()
+            engine.syncNow()
+            assertContentEquals(pdf, phone.read("Docs/Big.pdf"))
+            assertTrue(isOnlyZeros(phone.read("Docs/New.pdf")))
+            assertEquals(FileSyncProblem.UNREADABLE, (engine.fileSyncStatus("Docs/New.pdf") as FileSyncStatus.Failed).problem)
+            assertEquals(setOf("Docs/Big.pdf", "Docs/New.pdf"), phone.files.keys.toSet())
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
         }
     }
 

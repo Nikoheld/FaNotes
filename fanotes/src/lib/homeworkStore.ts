@@ -1,4 +1,5 @@
 import { keepTextAroundBlock, locateEmbeddedJsonComment, stringifyForComment, unknownFields } from './embeddedJsonComment'
+import { isZeroedText } from './zeroedFile'
 
 export type HomeworkKind = 'homework' | 'appointment'
 export type HomeworkPriority = 'normal' | 'high'
@@ -149,8 +150,9 @@ export type HomeworkMarkdownLoad =
   | { ok: true, document: HomeworkDocument }
   | { ok: false }
 
-/** No marker is a fresh list. A broken marker stays on disk instead of becoming an empty list. */
+/** No marker is a fresh list. A broken marker, or what a power cut leaves (zeros), stays on disk instead of becoming an empty list. */
 export const loadHomeworkMarkdown = (markdown: string): HomeworkMarkdownLoad => {
+  if (typeof markdown === 'string' && isZeroedText(markdown)) return { ok: false }
   if (typeof markdown !== 'string' || !markdown.includes(MARKER_START)) return { ok: true, document: emptyDocument() }
   const block = locateEmbeddedJsonComment(markdown, MARKER_START)
   if (!block) return { ok: false }

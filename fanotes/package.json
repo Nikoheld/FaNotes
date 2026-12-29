@@ -718,6 +718,7 @@
     "check:conflict-view-fanote": "node scripts/check-conflict-view-fanote.mjs",
     "check:sync-fuzz": "node scripts/check-sync-fuzz.mjs",
     "check:sync-data-safety": "node scripts/check-sync-data-safety.mjs",
+    "check:sync-zeroed-file": "node scripts/check-sync-zeroed-file.mjs",
     "check:sync-meta": "node scripts/meta-merge-vectors.mjs --check && node scripts/check-sync-meta.mjs",
     "check:toolbar-profiles": "node scripts/check-toolbar-profiles.mjs",
     "check:toolbar-profiles-flow": "node scripts/check-toolbar-profiles-flow.mjs",
