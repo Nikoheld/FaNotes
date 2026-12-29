@@ -1975,6 +1975,122 @@ class TabletPanelsTest {
         assertFalse(file("Fach").exists())
     }
 
+    /** Holds the first rename, move or trashing from here on until [go]: after its files have gone, or [before] that; it can [fail] then. */
+    private inner class SlowMove(before: Boolean = false, fail: Boolean = false) {
+        private val held = java.util.concurrent.CountDownLatch(1)
+        private val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        @Volatile var reached = false
+            private set
+        init {
+            graph.store = ch.fasrv.fanotes.vault.NoteStore(graph.vault, changes = object : ch.fasrv.fanotes.vault.NoteChanges {
+                override fun moving(from: String, to: String?, move: () -> Unit) {
+                    if (!first.getAndSet(false)) return move()
+                    if (!before) move()
+                    reached = true
+                    assertTrue("let go", held.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                    if (fail) throw java.io.IOException("the disk refuses")
+                    if (before) move()
+                }
+            })
+        }
+        fun go() = held.countDown()
+    }
+
+    /** The way back is asked for while the rename still runs: the files have moved, the app does not know it yet. */
+    private fun takenBackDuringTheRename(folder: String, name: String, meanwhile: () -> Unit = {}) {
+        val slow = SlowMove()
+        model.rename(folder, name)
+        settle("the folder renamed on the disk") { file(name).exists() && !file(folder).exists() }
+        meanwhile()
+        tap("Rückgängig")
+        rest(300)
+        slow.go()
+        saysAfterwards("Wieder am alten Ort.")
+    }
+
+    @Test
+    fun aMoveTakenBackWhileItsOldFolderIsBeingRenamedGoesToTheNewName() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        takenBackDuringTheRename("Fach", "Kurs")
+        assertEquals("Kurs/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+        settle("the open note back too") { model.open.value?.path == "Kurs/Brief.md" }
+    }
+
+    @Test
+    fun aMoveTakenBackWhileTheFolderItIsInIsBeingRenamedFindsTheNote() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Fach/Rest.md", "# Rest\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        // The list is read again in between, as after every sync: the note is in neither place it knows.
+        takenBackDuringTheRename("Garten", "Hof") {
+            model.refreshTree()
+            settle("the list has seen it") { model.flatNotes().any { it.path == "Hof/Brief.md" } }
+        }
+        assertEquals("Fach/Brief.md", everyFile("Brief"))
+    }
+
+    @Test
+    fun aMoveTakenBackWhileARenameFailsGoesToTheOldFolder() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        val slow = SlowMove(before = true, fail = true)
+        model.rename("Fach", "Kurs")
+        settle("the rename runs") { slow.reached }
+        tap("Rückgängig")
+        rest(300)
+        slow.go()
+        saysAfterwards("Wieder am alten Ort.")
+        assertEquals("Fach/Brief.md", everyFile("Brief"))
+        assertFalse(file("Kurs").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackWhileItsOldFolderGoesToTheTrashDoesNotGoThereToo() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        val slow = SlowMove(before = true)
+        model.delete("Fach")
+        settle("the trashing runs") { slow.reached }
+        tap("Rückgängig")
+        rest(300)
+        slow.go()
+        saysAfterwards("„Brief“ bleibt in „Garten“, den alten Ordner „Fach“ gibt es nicht mehr.")
+        assertEquals("Garten/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackWhileItsOldFolderIsBeingMovedFollowsIt() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        put("Ziel/Punkt.md", "# Punkt\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        val slow = SlowMove()
+        model.moveEntry("Fach", "Ziel")
+        settle("the folder moved on the disk") { slow.reached && file("Ziel/Fach").exists() }
+        tap("Rückgängig")
+        rest(300)
+        slow.go()
+        settle("the note in its folder") { file("Ziel/Fach/Brief.md").exists() }
+        assertEquals("Ziel/Fach/Brief.md", everyFile("Brief"))
+    }
+
     @Test
     fun aMoveTakenBackAfterARenameTakesThatNoteAndNoOther() {
         put("Garten/Obst.md", "# Obst\n")
