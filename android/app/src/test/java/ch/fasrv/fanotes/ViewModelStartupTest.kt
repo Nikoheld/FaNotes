@@ -1555,6 +1555,78 @@ class ViewModelStartupTest {
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
+    /** The first of two writes of a picture's record takes longer than the second: the record ends with the place on show all the same. */
+    @Test
+    fun aQuickUndoAndRedoLeaveThePictureRecordWithThePlaceOnShow() {
+        sectionNote("A", "sheet1")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        model.backdrop.value = listOf(BackdropSlice(0f, 100f, 200f, null, worksheetId = "sheet1", placement = ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, 0.8, 0.3), storedAspect = 0.5))
+        model.insertSection(0.05)
+        fun shown() = model.backdrop.value.single().placement!!.y
+        val inserted = shown()
+        settle("the first record") { kotlin.math.abs(storedY("sheet1") - inserted) < 1e-6 }
+        val inner = graph.vault
+        val writes = java.util.concurrent.atomic.AtomicInteger(); val ended = java.util.concurrent.atomic.AtomicInteger(); val second = CountDownLatch(1)
+        graph.vault = object : VaultIo by inner {
+            override fun write(path: String, bytes: ByteArray) {
+                if (path != ".fanotes/worksheets/sheet1.json") return inner.write(path, bytes)
+                val turn = writes.incrementAndGet()
+                if (turn == 1) second.await(1, TimeUnit.SECONDS)
+                inner.write(path, bytes)
+                if (turn == 2) second.countDown()
+                ended.incrementAndGet()
+            }
+        }
+        model.undo(); assertEquals(0.8, shown(), 1e-6); model.redo(); assertEquals(inserted, shown(), 1e-9)
+        settle("both writes") { ended.get() == 2 }
+        assertEquals(inserted, storedY("sheet1"), 1e-9)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun aBoxDraggedToItsNarrowestOrWidestAfterASectionStepKeepsThatWidth() {
+        sectionNote("A", "sheet1")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        fun width() = model.noteTextFields.value.single { it.id == "low" }.width
+        for (wanted in listOf(0.5, 0.05, 1.0)) for (kind in listOf("fold", "insert")) {
+            if (kind == "fold") model.toggleInkSection("one") else model.insertSection(0.05)
+            model.widenNoteTextField("low", wanted); val meant = width()
+            assertEquals(wanted.coerceIn(0.12, 0.92), meant, 1e-9)
+            repeat(2) { model.undo(); assertEquals("$kind, $wanted, undo", meant, width(), 1e-6); model.redo(); assertEquals("$kind, $wanted, redo", meant, width(), 1e-6) }
+            model.undo(); model.widenNoteTextField("low", 0.3)
+        }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun whatIsChangedInAnOpenedSectionKeepsThatBehindTheFoldToo() {
+        sectionNote("A", "sheet1")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        val ink = model.session
+        fun slice(place: ch.fasrv.fanotes.desk.SheetImagePlacement) = listOf(BackdropSlice(0f, 100f, 200f, null, worksheetId = "sheet1", placement = place, storedAspect = 0.5))
+        model.backdrop.value = slice(ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, 0.8, 0.3))
+        model.toggleInkSection("one"); model.toggleInkSection("one")
+        model.moveNoteTextField("in", NoteLinkPoint(1, 0.1, 800 / ink.document.sourceHeight), ink.document.sourceHeight / ink.document.sourceWidth)
+        model.widenNoteTextField("in", 0.6)
+        // The place alone, as another device brings it: a drag here is a step of its own and would be undone first.
+        settle("the record of the unfold") { kotlin.math.abs(storedY("sheet1") - 0.8) < 1e-6 }
+        write(".fanotes/worksheets/sheet1.json", """{"kind":"image","sourceRelativePath":"missing.png","title":"Sheet","aspect":0.5,"placement":{"x":0.2,"y":1.0,"width":0.4}}""")
+        model.backdrop.value = slice(ch.fasrv.fanotes.desk.SheetImagePlacement(0.2, 1.0, 0.4))
+        fun state() = Triple(model.noteTextFields.value.map { it.x to it.width } to tops(model.noteTextFields.value, ink), model.backdrop.value.single().placement!!.let { Triple(Math.round(1e4 * it.x), Math.round(it.y * 900), Math.round(1e4 * it.width)) }, folded(ink))
+        val meant = state()
+        assertEquals(800L, meant.first.second.getValue("in")); assertEquals(Triple(2000L, 900L, 4000L), meant.second)
+        repeat(2) {
+            model.undo(); assertEquals(setOf("in", "sheet1"), folded(ink)); model.undo(); assertEquals("undo", meant, state())
+            model.redo(); assertEquals(setOf("in", "sheet1"), folded(ink)); model.redo(); assertEquals("redo", meant, state())
+        }
+        advance(500); Thread.sleep(200); idle()
+        assertEquals("the record", 1.0, storedY("sheet1"), 1e-6)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
     /** The second pane shows no boxes and no pictures; what another place moved in its note meanwhile must stay all the same. */
     @Test
     fun whatMovedInTheSplitNoteAfterASectionStepStaysMoved() {
