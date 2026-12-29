@@ -756,7 +756,8 @@ const run = async (format, size) => {
           ok(say('strokes were drawn meanwhile'), owed >= 3, `${owed} before the chosen note showed; ${kinds}`)
           /**
            * Which of the strokes made are in the file: by their length, and by their place among each other. All of them can be
-           * shifted and scaled alike, as the sheet does not show now as it did under the pen.
+           * shifted and scaled alike, as the sheet does not show now as it did under the pen. A stroke on an inserted page, which the
+           * undo takes away under it, stands at the very end of the sheet: that one is told by its length.
            */
           const found = async () => {
             const [ink, box] = [await inkFile(note), await sheet()]
@@ -766,13 +767,14 @@ const run = async (format, size) => {
               return [xs[0], points[0].y * ink.sourceHeight * scale, Math.max(...xs) - Math.min(...xs)]
             })
             const made = kinds.map((_kind, k) => [...place(k), 40 + 8 * (k % 8)])
-            let best = there.map(() => -1)
+            let [best, size] = [there.map(() => -1), 1]
             for (const [left, top, len] of there) for (const [x0, y0, len0] of made) {
               const r = len / len0
               const which = there.map(([sx, sy, long]) => made.findIndex(([mx, my, want]) => Math.hypot((sx - left) / r - mx + x0, (sy - top) / r - my + y0) < 5 && Math.abs(long / r - want) < 3))
-              if (which.filter((k) => k >= 0).length > best.filter((k) => k >= 0).length) best = which
+              if (which.filter((k) => k >= 0).length > best.filter((k) => k >= 0).length) [best, size] = [which, r]
             }
-            return best.sort((a, b) => a - b)
+            const atEnd = there.map(([, y, long], i) => (best[i] < 0 && y > box.height - 2 ? made.findIndex(([, , want], k) => !best.includes(k) && Math.abs(long / size - want) < 3) : best[i]))
+            return atEnd.sort((a, b) => a - b)
           }
           await until(async () => (await found().catch(() => [])).length >= owed, 'the strokes', 30_000).catch(() => {})
           const which = await found()
