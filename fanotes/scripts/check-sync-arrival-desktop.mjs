@@ -181,7 +181,8 @@ try {
         const profile = await window.fanotes.readToolbarProfiles()
         await window.fanotes.writeToolbarProfiles({ ...profile, folders: { '.fnw-Fach？': { profile: 'x' } } })
       })
-      assert.deepEqual(Object.keys((await page.evaluate(() => window.fanotes.readToolbarProfiles())).folders), ['Fach?'])
+      // The window works with the names on this disk, the shared file with the original ones.
+      assert.deepEqual(Object.keys((await page.evaluate(() => window.fanotes.readToolbarProfiles())).folders), ['.fnw-Fach？'])
       await action('Oben anheften')
       await until(async () => { await phone.sync(); return file in shared('tree-pins.json') }, 'pinned everywhere', 35000, 750)
       assert.deepEqual(shared('tree-pins.json'), { [other]: true, [file]: true })
