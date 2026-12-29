@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DrawingLibraryDocument } from '../types'
 import type { DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
-import { uniteSidePages } from '../../electron/sidePagesMerge.mjs'
+import { isUnreadableSidePages, judgeSidePages, uniteSidePages } from '../../electron/sidePagesMerge.mjs'
+import { parseFamd } from '../lib/famd'
 import { noteMoveTurn, notePathNow, writeNoteInk } from '../lib/noteMoves'
 import { inkSaveNote } from '../lib/overlayInteract'
 import { inkJsonForRewrite } from '../lib/packedInk'
@@ -71,6 +72,8 @@ type Source = {
   /** The text of the companion `store` stands for, null for none. */
   known: string | null
   fileExists: boolean
+  /** The companion is there and nobody can read it: `store` is without it, and what is drawn beside the PDF waits. */
+  unreadable: 'damaged' | 'newer' | null
 }
 
 type Context = {
@@ -87,6 +90,8 @@ type Context = {
   /** The text the side strokes of this board were read from or last written as; what else the file has is not on it. */
   known: string | null
   fileExists: boolean
+  /** The strokes of this board that wait because the companion cannot be read. */
+  held: WaitingSide | null
 }
 
 const parseDrawing = (document: DrawingLibraryDocument | null): Record<string, unknown> | null => {
@@ -120,9 +125,11 @@ export function usePdfSidePages(options: {
   reloadNoteInk: (path: string) => void
   saveDrawing: (payload: DrawingSavePayload, notePath?: string | null) => Promise<DrawingSaveResult>
   onError: (message: string) => void
+  /** The companion of the open PDF cannot be read. */
+  onUnreadable: (state: 'damaged' | 'newer') => void
   /** Keeps ink whose board is gone and saves it again until it works (lib/keptInk.ts): the page of the PDF, and the strokes beside it. */
   keepPage: (payload: DrawingSavePayload, reason: 'failed' | 'unread') => void
-  keepSide: (payload: DrawingSavePayload, save: () => Promise<unknown>) => void
+  keepSide: (payload: DrawingSavePayload, save: () => Promise<unknown>, stuck?: boolean) => void
 }) {
   const { activePath, activeNote, isPdfActive, sessionKey } = options
   const available = pdfSidePagesAvailable()
@@ -160,12 +167,14 @@ export function usePdfSidePages(options: {
       optionsRef.current.readPdfInk(path),
       window.fanotes.readPdfSidePages!(path),
     ])
-    let store = parsePdfSidePages(text)
+    const state = judgeSidePages(text, parseFamd)
+    const unreadable = state === 'damaged' || state === 'newer' ? state : null
+    let store = unreadable ? null : parsePdfSidePages(text)
     for (const side of waiting) {
       const ours = parsePdfSidePages(side.source)
       if (ours) store = { ...ours, ink: uniteSidePages(parsePdfSidePages(side.known)?.ink, store?.ink, ours.ink).entries }
     }
-    return { path, pdfDocument, pdfDrawing: parseDrawing(pdfDocument), store, known: waiting.length && store ? serializePdfSidePages(store) : text, fileExists: text !== null || waiting.length > 0 }
+    return { path, pdfDocument, pdfDrawing: parseDrawing(pdfDocument), store, known: waiting.length && store ? serializePdfSidePages(store) : unreadable ? null : text, fileExists: state === 'ok' || waiting.length > 0, unreadable }
   }, [])
 
   /**
@@ -207,6 +216,15 @@ export function usePdfSidePages(options: {
     return true
   }, [flushOpenBoard, readSource])
 
+  // Said once each time the note is opened, not with every read of the file.
+  const toldRef = useRef(false)
+  useEffect(() => { toldRef.current = false }, [activeNote, shown])
+  useEffect(() => {
+    if (!shown || !source?.unreadable || toldRef.current) return
+    toldRef.current = true
+    optionsRef.current.onUnreadable(source.unreadable)
+  }, [shown, source])
+
   useEffect(() => {
     const { activePath } = optionsRef.current
     if (!shown || !activePath) {
@@ -232,6 +250,34 @@ export function usePdfSidePages(options: {
     return side.running
   }, [])
 
+  /**
+   * The companion is there and cannot be read, so nothing is written over it. The strokes wait: they join the file when it can be
+   * read again (the sync brings it back whole), or the recovery puts them into a copy. The board goes on, and has one entry.
+   */
+  const holdSide = useCallback((context: Context, text: string, payload: DrawingSavePayload, note: string, turn: number) => {
+    const { held } = context
+    if (held && !held.done && !held.running) {
+      // Everything it had is erased again: nothing waits any more.
+      if (held.known === null && !parsePdfSidePages(text)?.ink.length) {
+        held.done = true
+        waitingRef.current = waitingRef.current.filter((side) => side !== held)
+        Object.assign(context, { held: null, known: null, fileExists: false })
+        return
+      }
+      held.source = text
+    } else {
+      // This board began with strokes that wait as well: what it erased of them goes. Otherwise `known` is null: whatever the
+      // file has when it is back, all of it stays.
+      const began = held !== null || waitingRef.current.some(waitsFor(notePathNow(note, turn) ?? note))
+      const side: WaitingSide = { note, turn, source: text, known: began ? context.known : null, done: false, running: null }
+      context.held = side
+      waitingRef.current = [...waitingRef.current, side]
+      optionsRef.current.keepSide({ ...payload, notePath: note, noteTurn: turn }, () => saveWaiting(side), true)
+    }
+    context.known = text
+    context.fileExists = true
+  }, [saveWaiting])
+
   /** The page of a board as its two files have it, in the layout it was drawn in. */
   const splitBoard = useCallback((context: Context, payload: DrawingSavePayload, path: string) => {
     const live = layoutRef.current
@@ -249,20 +295,24 @@ export function usePdfSidePages(options: {
     const split = splitBoard(context, payload, notePathNow(note, turn) ?? note)
     let sideError: unknown = null
     if (split.sideFingerprint !== context.lastSideFingerprint) {
+      const text = serializePdfSidePages(split.store)
       try {
         // No file until a side page has ink; once written, an emptied page set is written too.
         if (split.store.ink.length || context.fileExists) {
           // This board can have started with them: written later they would bring back what it has erased.
           for (const side of waitingRef.current.filter(waitsFor(notePathNow(note, turn) ?? note))) await saveWaiting(side)
-          const text = serializePdfSidePages(split.store)
           await writeNoteInk(note, turn, (path) => window.fanotes.writePdfSidePages!(path, text, context.known))
           context.known = text
           context.fileExists = true
         }
         context.lastSideFingerprint = split.sideFingerprint
       } catch (error) {
+        if (isUnreadableSidePages(error)) {
+          holdSide(context, text, payload, note, turn)
+          context.lastSideFingerprint = split.sideFingerprint
+        }
         // The ink on the PDF is written (or at least handed over) all the same; the save as a whole has failed.
-        sideError = error ?? new Error('Die leeren PDF-Seiten konnten nicht gespeichert werden.')
+        else sideError = error ?? new Error('Die leeren PDF-Seiten konnten nicht gespeichert werden.')
       }
     }
     if (split.pdfFingerprint === context.lastPdfFingerprint) {
@@ -274,7 +324,7 @@ export function usePdfSidePages(options: {
     context.lastPdfFingerprint = split.pdfFingerprint
     if (sideError) throw sideError
     return result
-  }, [saveWaiting, splitBoard])
+  }, [holdSide, saveWaiting, splitBoard])
 
   /**
    * The board is gone and its save failed. Each part waits on its own, with what this board started from: whatever another board
@@ -326,6 +376,7 @@ export function usePdfSidePages(options: {
       inkVersion: source.pdfDocument ? source.pdfDocument.inkVersion : '',
       known: source.known,
       fileExists: source.fileExists,
+      held: null,
     }
     contextRef.current = context
     sideBoardKey += 1
