@@ -104,6 +104,7 @@ on:
       - 'fanotes/scripts/check-lasso-tap-electron.mjs'
       - 'fanotes/scripts/check-lasso-two-devices-electron.mjs'
       - 'fanotes/scripts/check-tool-width-keys-electron.mjs'
+      - 'fanotes/scripts/check-open-note-keys-electron.mjs'
       - 'fanotes/scripts/check-pen-keys-at-once-electron.mjs'
       - 'fanotes/scripts/check-pen-one-bar-electron.mjs'
       - 'fanotes/scripts/check-pen-escape-electron.mjs'

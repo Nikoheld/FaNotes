@@ -166,6 +166,7 @@ import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.
 import { takeReplacedNote, type ReplacedNoteProgress, type TakenNote } from './lib/replacedNote'
 import { forgetHistoryState } from './lib/editorHistoryCache'
 import { chosenNoteMoved, forgetTyping, holdTypingForNewNote, newNoteIs, newNoteWaits, noNewNote, noSwitchTo, takeNewNoteTyping, noteChosen, noteNotOpened, onTypingLost, openedWithoutEditor } from './lib/editorHandoff'
+import { openNoteChosen } from './lib/penKeysFromList'
 import { isMissingFileError, useExternalTabChanges, useTabHolds, type TabHold } from './lib/useExternalTabChanges'
 import { externalNoteTooltip, isExternalNotePath, loadExternalNoteInfo } from './lib/externalNote'
 import { useExternalFilePolling } from './lib/useExternalFilePolling'
@@ -208,6 +209,7 @@ import {
 import { pageStatsActivity } from './lib/accountStats'
 import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
 import { runCloseSavers, unsavedInkPages, unsavedStoryFiles } from './lib/closeSavers'
+import { KeptInk } from './lib/keptInk'
 import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
 import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
@@ -868,6 +870,8 @@ type NoteCompanionFields = {
 }
 
 /** One in-flight companion read per note, shared by open, ink, and the field effect. */
+/** The page of a note whose board has closed without getting it into the file (`KeptInk`). */
+let keptInkPage: (path: string) => DrawingSavePayload | null = () => null
 const noteCompanionLoads = new Map<string, Promise<NoteCompanionFields | null>>()
 
 /** Used only when the desktop build has no combined companion read. */
@@ -928,6 +932,8 @@ const readNoteInk = async (path: string, content: string, { fresh = false, sure 
   // A file outside the vault has no ink, whatever its text says.
   if (isExternalNotePath(path)) return null
   const markerId = noteInkId(content)
+  const kept = fresh ? null : keptInkPage(path)
+  if (kept) return { id: kept.id ?? markerId ?? '', title: kept.title, updatedAt: '', imageRelativePath: '', dataRelativePath: '', drawingJson: kept.drawingJson, ...(kept.inkBase === undefined ? {} : { inkVersion: kept.inkBase }) }
   const pending = fresh ? undefined : noteCompanionLoads.get(path)
   if (pending) {
     try {
@@ -1947,7 +1953,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const bringInkRef = useRef<(path: string, options?: { savedJson?: string; remake?: boolean }) => void>(() => undefined)
   /** Side pages shown beside a PDF: that board is made from the file and the side pages, a page handed to it changes nothing. */
   const pdfSideShownRef = useRef(false)
-  const pdfSideRef = useRef<{ follow: (follow: <P extends string | null>(path: P) => P) => void } | null>(null)
+  const pdfSideRef = useRef<Pick<ReturnType<typeof usePdfSidePages>, 'follow' | 'unsaved'> | null>(null)
   useEffect(() => watchSheetHands(), [])
   /** Something on the board is not in the file yet, or is just being made. A board made again now would lose it. */
   const carriedInkRef = useRef<{ path: string; ink: CarriedInk<InkStroke> } | null>(null)
@@ -3625,7 +3631,10 @@ export default function App({ startupBootstrap }: AppProps) {
     else {
       noSwitchTo(path)
       // Its editor is there: it has the keyboard at once, not only after this opening went through.
-      if (path === activePathRef.current) editorRef.current?.focus()
+      if (path === activePathRef.current) {
+        editorRef.current?.focus()
+        openNoteChosen()
+      }
     }
     const opening = openNoteNow(path)
     choices.opening.add(opening)
@@ -4414,6 +4423,29 @@ export default function App({ startupBootstrap }: AppProps) {
   }))
   const toastRef = useRef(toast)
   toastRef.current = toast
+  /** Pages of boards that have closed and could not write them. */
+  const [keptTurn, setKeptTurn] = useState(0)
+  const keptChangedRef = useRef<(path: string) => void>(() => undefined)
+  const [keptInk] = useState(() => new KeptInk<DrawingSavePayload>({
+    pathOf: (page) => boardNoteNow(page) || '',
+    onKept: (path, reason) => {
+      keptChangedRef.current(path)
+      const name = stripExtension(fileName(path))
+      toastRef.current(reason === 'failed'
+        ? uiFormat('Die Handschrift in „{p1}“ ist noch nicht gespeichert – neuer Versuch folgt.', 'The handwriting in “{p1}” is not saved yet – trying again.', { p1: name })
+        : uiFormat('Was du auf „{p1}“ gezeichnet hast, kann nicht auf diese Seite gespeichert werden. FaNotes behält es und sichert es beim Beenden.', 'What you drew on “{p1}” cannot be saved onto this page. FaNotes keeps it and stores it when you quit.', { p1: name }), 'error')
+    },
+    onSaved: (path) => {
+      keptChangedRef.current(path)
+      toastRef.current(uiFormat('Die Handschrift in „{p1}“ ist jetzt gespeichert.', 'The handwriting in “{p1}” is saved now.', { p1: stripExtension(fileName(path)) }), 'success')
+    },
+  }))
+  /** Why nothing may be left behind or restarted, when saving again cannot help: these strokes are for the recovery, which quitting starts. */
+  const keptInkStuck = useCallback(() => (keptInk.stuck === null ? null : uiFormat('Was du auf „{p1}“ gezeichnet hast, kann nicht auf diese Seite gespeichert werden. Beende FaNotes und öffne es wieder: Dann kannst du es wiederherstellen.', 'What you drew on “{p1}” cannot be saved onto this page. Quit FaNotes and open it again: then you can restore it.', { p1: stripExtension(fileName(keptInk.stuck)) })), [keptInk])
+  useEffect(() => {
+    keptInkPage = (path) => keptInk.pageFor(path)
+    return () => { keptInkPage = () => null }
+  }, [keptInk])
   const splitInkFlushRef = useRef<SplitInkFlush | null>(null)
   /** Saves the ink of the second pane, which is not the open note's (`flushDrawing`). False: it is not saved, and stays on its board. */
   const flushSplitInk = useCallback(async () => {
@@ -4540,11 +4572,11 @@ export default function App({ startupBootstrap }: AppProps) {
   const resetAppData = useCallback(async () => {
     if (settingsTimer.current) window.clearTimeout(settingsTimer.current)
     settingsTimer.current = null
-    const layersSaved = await flushDocumentLayers() && await flushSplitInk()
+    const layersSaved = await flushDocumentLayers() && await flushSplitInk() && await keptInk.flush()
     const notesSaved = layersSaved && await flushPendingWrites()
-    if (!notesSaved) throw new Error('Offene Änderungen konnten nicht gespeichert werden. Der Reset wurde abgebrochen.')
+    if (!notesSaved) throw new Error(keptInkStuck() ?? 'Offene Änderungen konnten nicht gespeichert werden. Der Reset wurde abgebrochen.')
     await window.fanotes.resetAppData()
-  }, [flushDocumentLayers, flushPendingWrites, flushSplitInk])
+  }, [flushDocumentLayers, flushPendingWrites, flushSplitInk, keptInk])
 
   /**
    * Typed text arrives bound to the note it was typed into. Each editor passes
@@ -9036,12 +9068,12 @@ export default function App({ startupBootstrap }: AppProps) {
     if (vaultSwitchInProgressRef.current) return
     vaultSwitchInProgressRef.current = true
     try {
-      const documentLayersSaved = await flushDocumentLayers() && await flushSplitInk()
+      const documentLayersSaved = await flushDocumentLayers() && await flushSplitInk() && await keptInk.flush()
       const [notesSaved, settingsSaved] = documentLayersSaved
         ? await Promise.all([flushPendingWrites(), flushSettings()])
         : [false, false]
       if (!notesSaved || !settingsSaved || !documentLayersSaved) {
-        toast('Vault-Wechsel abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
+        toast(keptInkStuck() ?? 'Vault-Wechsel abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
         return
       }
       // Activity not written yet belongs to the vault being left.
@@ -9145,12 +9177,12 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const installUpdate = useCallback(async () => {
     try {
-      const documentLayersSaved = await flushDocumentLayers() && await flushSplitInk()
+      const documentLayersSaved = await flushDocumentLayers() && await flushSplitInk() && await keptInk.flush()
       const [notesSaved, settingsSaved] = documentLayersSaved
         ? await Promise.all([flushPendingWrites(), flushSettings()])
         : [false, false]
       if (!notesSaved || !settingsSaved || !documentLayersSaved) {
-        toast('Update abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
+        toast(keptInkStuck() ?? 'Update abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
         return
       }
       // Main closes the window through the normal save path, then the helper swaps the file and starts the new version.
@@ -9279,8 +9311,11 @@ export default function App({ startupBootstrap }: AppProps) {
     return () => window.clearTimeout(timer)
   }, [])
 
-  /** Ink that is not on disk and not on the board of the open note: that of the second pane. */
-  const otherUnsavedInk = useCallback(() => new Map(unsavedInkPages().map(({ path, page }) => [path, unsentInk(page, path)] as const)), [])
+  /** Ink that is not on disk and not on the board of the open note: the second pane's, and pages whose board has closed. */
+  const otherUnsavedInk = useCallback(() => new Map([
+    ...keptInk.unsaved().flatMap(({ path, page }) => (page ? [[path, unsentInk(page, path)] as const] : [])),
+    ...unsavedInkPages().map(({ path, page }) => [path, unsentInk(page, path)] as const),
+  ]), [keptInk])
 
   /** Text that is not on disk: waiting writes and paused tabs. The note in front goes along as the text to its unsaved ink. */
   const unsavedNotes = useCallback((parked: ReadonlySet<string> = new Set()): CloseFailure => {
@@ -9304,11 +9339,13 @@ export default function App({ startupBootstrap }: AppProps) {
     holdBlockedInk()
     const ink = new Map(heldInkRef.current)
     // The app closes while a save of the open page hangs or fails: what was drawn since is only on the board.
-    const page = closeInProgressRef.current && drawingDirtyRef.current ? drawingBoardRef.current?.unsavedInk(true) : null
+    const board = closeInProgressRef.current && drawingDirtyRef.current ? drawingBoardRef.current?.unsavedInk(true) ?? null : null
+    // That of a PDF with its side pages is a page of neither of its two files.
+    const { page, sidePages } = pdfSideRef.current?.unsaved(board) ?? { page: board, sidePages: [] }
     const pageOf = boardNoteNow(page)
     if (page && pageOf) ink.set(pageOf, unsentInk(page, pageOf))
     for (const [path, unsent] of otherUnsavedInk()) ink.set(path, unsent)
-    return { activePath: activePathRef.current, notes, ink: [...ink.values()], stories: unsavedStoryFiles() }
+    return { activePath: activePathRef.current, notes, ink: [...ink.values()], sidePages, stories: unsavedStoryFiles() }
   }, [asideCopies, holdBlockedInk, otherUnsavedInk, tabHoldsRef])
 
   // A paused tab (its file is gone or changed outside) is not written, so the main process never sees its text. It gets a
@@ -9362,6 +9399,7 @@ export default function App({ startupBootstrap }: AppProps) {
     await layers
     if (!inkFirst) notesSaved = await flushText()
     const { failed } = await savers
+    if (keptInk.size && !await keptInk.flush()) failed.push(...keptInk.unsaved().map(({ path }) => ({ path, message: '' })))
     // Settings are written at every close; a failure only matters when one of them changed.
     const settingsLost = !await settings && settingsPersistedRevisionRef.current < settingsRevisionRef.current
     const parked = new Set<string>()
@@ -9378,7 +9416,7 @@ export default function App({ startupBootstrap }: AppProps) {
       failed: [...failed, ...(layersFailed && active ? [{ path: active, message: gone }] : [])],
       settings: settingsLost,
     }
-  }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, insertStepDone, otherUnsavedInk, tabHoldsRef, unsavedNotes])
+  }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, insertStepDone, keptInk, otherUnsavedInk, tabHoldsRef, unsavedNotes])
 
   /** A line GlyphenWerk still reads is waited for after saving. The window stays usable meanwhile, so it then saves again. */
   const flushAndKeepTaughtLine = useCallback(async ({ sessionEnding }: CloseRequest) => {
@@ -9440,9 +9478,10 @@ export default function App({ startupBootstrap }: AppProps) {
       splitEditorRef.current?.settleHeldTyping()
       // A text box is unsaved while it waits for its debounce and while a write is still running.
       const boxesUnsaved = rescueBoxes()
-      const unsaved = pendingWrites.current.size > 0 || asideCopies.unwritten().length > 0 || drawingDirtyRef.current || worksheetDirtyIdsRef.current.size > 0 || boxesUnsaved || Boolean(splitInkFlushRef.current?.unsaved())
+      const unsaved = pendingWrites.current.size > 0 || asideCopies.unwritten().length > 0 || drawingDirtyRef.current || worksheetDirtyIdsRef.current.size > 0 || boxesUnsaved || Boolean(splitInkFlushRef.current?.unsaved()) || keptInk.size > 0
       if (!unsaved) return
       void flushSplitInk()
+      void keptInk.flush()
       void flushDocumentLayers().then(() => flushPendingWrites()).catch(() => undefined)
       event.preventDefault()
       event.returnValue = ''
@@ -9929,7 +9968,10 @@ export default function App({ startupBootstrap }: AppProps) {
       if (grown) grown.check = true
       throw error
     })
-    if (notePath) heldInkRef.current.delete(notePath)
+    if (notePath) {
+      heldInkRef.current.delete(notePath)
+      keptInk.saved(notePath, payload)
+    }
     if (notePath && grown) {
       // Where the save cannot place them itself (the web app), the links are looked at after it.
       void window.fanotes.readNoteLinks?.(notePath).then((stored) => { keepGrownLinksRef.current(notePath, stored) }, () => undefined)
@@ -9999,7 +10041,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // The file had strokes of another device, and has them beside ours now: the open board takes them in too.
     if (asset.arrivedInk && notePath) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
     return result
-  }, [changeNoteText, editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
+  }, [changeNoteText, editableShareOwns, keptInk, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
   /** Every ink save of the app. A board names its note; the note that is open counts only for one that does not. */
   const saveDrawingAssetUntracked = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null) => {
     const note = notePathOverride ?? inkSaveNote(payload.notePath, activePath)
@@ -10007,6 +10049,10 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [activePath, saveDrawingToNote])
   const saveDrawingAsset = useCallback((payload: DrawingSavePayload, notePathOverride?: string | null) => trackActivity('save', saveDrawingAssetUntracked(payload, notePathOverride)), [saveDrawingAssetUntracked])
 
+  /** A page whose board could not write it and is gone. `boardKey`: a save of it is none of the board that is open by then. */
+  const keepUnsavedInk = useCallback((payload: DrawingSavePayload, reason: 'failed' | 'unread') => {
+    keptInk.add({ ...payload, boardKey: payload.boardKey ?? -1 }, reason, saveDrawingAsset)
+  }, [keptInk, saveDrawingAsset])
   // "Leere Seiten daneben" on PDF notes (desktop): while on, the ink board covers the side pages too.
   const reloadNoteInk = useCallback((path: string) => {
     if (pageStillRead(path)) {
@@ -10027,9 +10073,12 @@ export default function App({ startupBootstrap }: AppProps) {
     title: activeTab?.title ?? '',
     readPdfInk: (path) => readNoteInk(path, latestNoteContent(path) ?? ''),
     flushBoard: async () => { await drawingBoardRef.current?.flush() },
+    boardInUse,
     reloadNoteInk,
     saveDrawing: saveDrawingAsset,
     onError: (message) => toast(message, 'error'),
+    keepPage: keepUnsavedInk,
+    keepSide: (payload, save) => keptInk.add(payload, 'failed', save, false),
   })
   pdfSideShownRef.current = pdfSide.shown
   pdfSideRef.current = pdfSide
@@ -10307,6 +10356,12 @@ export default function App({ startupBootstrap }: AppProps) {
     while (reads.size > 3) reads.delete(reads.keys().next().value as string)
     return document
   }, [])
+  // The preview of the second pane, and the open board if it is that note's, take the page in.
+  keptChangedRef.current = (path) => {
+    splitInkReadsRef.current.delete(path)
+    setKeptTurn((turn) => turn + 1)
+    if (activePathRef.current === path) bringInkRef.current(path)
+  }
   const prepareSplitInk = useCallback(async (path: string) => {
     const tab = tabsRef.current.find((candidate) => candidate.path === path)
     if (!tab || tab.kind === 'pdf' || isPdfNotePath(path)) return
@@ -12864,7 +12919,8 @@ export default function App({ startupBootstrap }: AppProps) {
                         inputActive={drawingOpen}
                         paneActive={focusedPane === 'main' || !loadSplitInk}
                         onClose={closeDrawing}
-                        onSaveDrawing={pdfSide.board ? pdfSide.onSaveDrawing : saveDrawingAsset}
+                        onSaveDrawing={pdfSide.board?.onSaveDrawing ?? saveDrawingAsset}
+                        onUnsavedInk={pdfSide.board?.onUnsavedInk ?? keepUnsavedInk}
                         onInsertMarkdown={insertIntoNote}
                         pagePaperStyle={activePaper}
                         sectionsEnabled={!isPdfActive}
@@ -13047,11 +13103,11 @@ export default function App({ startupBootstrap }: AppProps) {
                     )}
                     {drawingOpen && focusedPane === 'split' && loadSplitInk ? (
                       <SafeBoundary name="Handschrift (zweite Spalte)" fallbackTitle="Die zweite Stiftebene ist abgestürzt">
-                        <SplitInkEditor path={splitTab.path} noteName={noteName(splitTab.path)} title={splitTab.title} load={loadSplitInk} settings={settings} paper={normalizePaperStyle(notePaperByPath[splitTab.path] ?? settings.paperStyle)} onSaveDrawing={saveDrawingAsset} flushRef={splitInkFlushRef} />
+                        <SplitInkEditor path={splitTab.path} noteName={noteName(splitTab.path)} title={splitTab.title} load={loadSplitInk} settings={settings} paper={normalizePaperStyle(notePaperByPath[splitTab.path] ?? settings.paperStyle)} onSaveDrawing={saveDrawingAsset} onUnsavedInk={keepUnsavedInk} flushRef={splitInkFlushRef} />
                       </SafeBoundary>
                     ) : loadSplitInk && (
                       <SafeBoundary name="Handschrift (zweite Spalte)" fallbackTitle="Die Handschrift-Vorschau ist abgestürzt">
-                        <InkPreviewLayer load={loadSplitInk} key={noteName(splitTab.path)} initial={splitInkInitial} smoothing={settings.smoothing} reloadKey={drawingSession.key} />
+                        <InkPreviewLayer load={loadSplitInk} key={noteName(splitTab.path)} initial={splitInkInitial} smoothing={settings.smoothing} reloadKey={`${drawingSession.key}:${keptTurn}`} />
                       </SafeBoundary>
                     )}
                   </article>
