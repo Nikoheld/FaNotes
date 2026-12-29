@@ -1,4 +1,20 @@
 import { keepGesture, type CarriedInk, type KeptGesture } from './carriedInk'
+import { inkAfterPause, inkPointerSessionFromSample, pausedInkPointer, shouldHardEndInkPointerSession, touchInkPointerSession } from './inkPointerSession'
+import { DRAWING_CHROME_SELECTOR, drawingChromeFromHit } from './overlayInteract'
+
+type Area = { left: number; top: number; right: number; bottom: number }
+/** The sheet as it stood in one frame: scrolled on, the next frame has another one. */
+export type SeenSheet<Item> = {
+  /** The part of the window where it is written on. */
+  area: Area
+  /** The stroke as this board would have made it; null for one without a usable point. */
+  stroke: (gesture: KeptGesture) => Item | null
+}
+/**
+ * What the board would do with a press. `ink`: begin a plain stroke. `pan`: move the sheet. `none`: something that changes the
+ * strokes of its page, or nothing at all: the page that comes is not touched by it either. `pass`: it is none of the board's.
+ */
+export type LeavingPress = 'ink' | 'pan' | 'none' | 'pass'
 
 /**
  * Another note takes the place of the open one. Until its first picture is painted the old note is on the screen, also while its
@@ -6,12 +22,10 @@ import { keepGesture, type CarriedInk, type KeptGesture } from './carriedInk'
  * and handed over with its place on the old page.
  */
 export type LeavingSheet<Item, Page> = {
-  /** The part of the window where this sheet is written on. */
-  area: { left: number; top: number; right: number; bottom: number }
-  /** This press would have begun a plain stroke on it. */
-  takes: (event: PointerEvent) => boolean
-  /** The stroke as this board would have made it; null for one without a usable point. */
-  stroke: (gesture: KeptGesture) => Item | null
+  /** Null once the board has no sheet any more. */
+  look: () => SeenSheet<Item> | null
+  takes: (event: PointerEvent) => LeavingPress
+  pan: (dx: number, dy: number) => void
   /** Its page without any strokes, for a note that has none yet. */
   page: () => Page
   /**
@@ -23,9 +37,9 @@ export type LeavingSheet<Item, Page> = {
 }
 /**
  * `save` never fails: a page that cannot be written is handed on by the board, as after its last save. `handOn`: does that now,
- * while a save hangs. `gone`: the board is no longer there.
+ * while a save hangs. `drop`: nothing is written, the file is another note by now. `gone`: the board is no longer there.
  */
-export type LateSave = { save: () => Promise<void>; handOn: () => void; gone: () => boolean }
+export type LateSave = { save: () => Promise<void>; handOn: () => void; drop: () => void; gone: () => boolean }
 export type Leaving = {
   /** The old note was on the screen when this press was made, and the press is on it. */
   owns: (event: PointerEvent) => boolean
@@ -41,55 +55,146 @@ export type Leaving = {
   finish: () => void
 }
 
-const CONTROLS = 'button, a, input, select, textarea, [role="button"]'
+/** What can lie over a note. In pen mode the controls in its text lie under the sheet: `coversOf` sees that. */
+const OVER_NOTES = `${DRAWING_CHROME_SELECTOR}, [role="alertdialog"], [role="menu"], [role="listbox"], [class*="backdrop"], .toast`
+/** The places in `area` where something else lies on top of the note. */
+const coversOf = (area: Area): Area[] => [...document.querySelectorAll(OVER_NOTES)].flatMap((element) => {
+  const { left, top, right, bottom } = element.getBoundingClientRect()
+  const part = { left: Math.max(left, area.left), top: Math.max(top, area.top), right: Math.min(right, area.right), bottom: Math.min(bottom, area.bottom) }
+  if (part.right <= part.left || part.bottom <= part.top) return []
+  const hit = document.elementFromPoint((part.left + part.right) / 2, (part.top + part.bottom) / 2)
+  return hit && element.contains(hit) ? [part] : []
+})
+const inside = ({ clientX, clientY }: PointerEvent, area: Area) => clientX >= area.left && clientX <= area.right && clientY >= area.top && clientY <= area.bottom
 /** A press can be handed out long after it was made, while the window was busy with the change. */
 const LATE_PRESS_MS = 3000
+/** How often it is asked whether a pen that says nothing is still there, as on a board. */
+const SILENCE_MS = 280
 
-export const watchLeavingSheet = <Item, Page>({ sheet, area, onStroke, onRefused }: {
+export const watchLeavingSheet = <Item, Page>({ sheet, view, onStroke, onRefused }: {
   /** Null: the old note took no strokes. They are kept from the new one all the same: nobody saw that page yet. */
   sheet: LeavingSheet<Item, Page> | null
-  /** Asked at a press: laying out a long note for it at every change would hold that up. */
-  area: () => LeavingSheet<Item, Page>['area'] | null
+  /** Where the old note was, for one without a sheet. */
+  view: () => Area | null
   onStroke: (stroke: Item | null) => void
-  /** A press on an old note that has no board which could take it. */
-  onRefused: (event: PointerEvent) => void
+  /** A press on an old note that has no board which could take it. False: it is none that writes. */
+  onRefused: (event: PointerEvent) => boolean
 }): Leaving => {
   let paintedAt: number | null = null
   let changed = false
   let over = false
-  const open = new Map<KeptGesture, () => void>()
-  const owns = (event: PointerEvent) => {
-    if (paintedAt !== null && event.timeStamp >= paintedAt) return false
-    const place = area()
-    return place !== null && event.clientX >= place.left && event.clientX <= place.right && event.clientY >= place.top && event.clientY <= place.bottom
+  /** The last frames that showed the old note, and what lay over it. After the change its elements are gone or show the new one. */
+  const frames: Array<{ at: number; area: Area; covers: Area[]; seen: SeenSheet<Item> | null }> = []
+  const look = () => {
+    const seen = sheet?.look()
+    if (!seen) return
+    frames.push({ at: performance.now(), area: seen.area, covers: coversOf(seen.area), seen })
+    if (frames.length > 3) frames.shift()
   }
-  const press = (event: PointerEvent) => {
-    if (!(event.target instanceof Element) || !owns(event)) return
-    // What lies over the notes is no note. A control in the page is one of the old note only as long as that is in the document.
-    if (event.target.closest('[role="dialog"], [role="menu"], .toast') || (!changed && event.target.closest(CONTROLS))) return
-    event.stopImmediatePropagation()
-    if (event.cancelable && event.pointerType !== 'touch') event.preventDefault()
-    if (!sheet) onRefused(event)
-    if (!sheet || open.size || !sheet.takes(event)) return
+  const until = performance.now() + LATE_PRESS_MS
+  const follow = () => { if (!changed && performance.now() < until) { look(); requestAnimationFrame(follow) } }
+  if (sheet) follow()
+  const frameOf = (event: PointerEvent) => {
+    if (sheet) return frames.reduce((last, frame) => (frame.at <= event.timeStamp ? frame : last), frames[0])
+    // Without a sheet the place is asked only now: laying out a long note for it at every change would hold that up.
+    const area = view()
+    return area ? { at: 0, area, covers: coversOf(area), seen: null } : undefined
+  }
+  /** What the press met on the screen: the old note, something over it, or neither. */
+  const metBy = (event: PointerEvent): 'note' | 'cover' | null => {
+    const frame = paintedAt !== null && event.timeStamp >= paintedAt ? undefined : frameOf(event)
+    if (!frame || !inside(event, frame.area)) return null
+    return frame.covers.some((cover) => inside(event, cover)) ? 'cover' : 'note'
+  }
+
+  /** The stroke under the pen: only one at a time, as on a board. */
+  let open: { gesture: KeptGesture; end: () => void } | null = null
+  /** Stops listening for the pointer that writes, pans or rests. */
+  let letGo: () => void = () => undefined
+  const write = (first: PointerEvent[], seen: SeenSheet<Item>) => {
+    const down = first[0]
+    let session = inkPointerSessionFromSample(down, performance.now())
+    let last = down
+    // A lift that never comes must not hold the note, nor bring what is drawn next onto it: the same rules as on a board.
+    const gesture = keepGesture(down, () => end(), (move) => {
+      const now = performance.now()
+      if (shouldHardEndInkPointerSession(session, now, move)) return true
+      session = touchInkPointerSession(session, move, now)
+      last = move
+      return false
+    })
+    const silence = window.setInterval(() => {
+      if (!shouldHardEndInkPointerSession(session, performance.now())) return
+      end()
+      // The tip can also have rested on the sheet: what it writes on without a new press goes on from there.
+      const paused = pausedInkPointer(session)
+      const goesOn = (event: PointerEvent) => {
+        const says = inkAfterPause(paused, event)
+        if (says === 'other') return
+        letGo()
+        if (event.type === 'pointermove' && (says === 'resume' || says === 'fresh')) write([last, event], seen)
+      }
+      const types = ['pointermove', 'pointerup', 'pointercancel'] as const
+      for (const type of types) window.addEventListener(type, goesOn, true)
+      letGo = () => { for (const type of types) window.removeEventListener(type, goesOn, true); letGo = () => undefined }
+    }, SILENCE_MS)
     const end = () => {
-      if (!open.delete(gesture)) return
+      if (open?.gesture !== gesture) return
+      open = null
+      window.clearInterval(silence)
       gesture.stop()
-      onStroke(sheet.stroke(gesture))
+      onStroke(seen.stroke(gesture))
     }
-    const gesture = keepGesture(event, end)
-    open.set(gesture, end)
+    for (const event of first.slice(1)) gesture.events.push({ event, coalesced: [...(event.getCoalescedEvents?.() ?? [])] })
+    open = { gesture, end }
+  }
+  const pan = ({ pointerId, clientX, clientY }: PointerEvent) => {
+    let [x, y] = [clientX, clientY]
+    const move = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return
+      if (!event.buttons || event.type !== 'pointermove') { letGo(); return }
+      sheet?.pan(event.clientX - x, event.clientY - y)
+      ;[x, y] = [event.clientX, event.clientY]
+    }
+    const types = ['pointermove', 'pointerup', 'pointercancel'] as const
+    for (const type of types) window.addEventListener(type, move, true)
+    letGo = () => { for (const type of types) window.removeEventListener(type, move, true); letGo = () => undefined }
+  }
+  const settle = () => { letGo(); open?.end() }
+  const press = (event: PointerEvent) => {
+    // The hand beside a pen that writes.
+    const palm = event.pointerType === 'touch' && open?.gesture.events[0].event.pointerType === 'pen'
+    // Any other press says that the stroke before it is over, wherever it is made.
+    if (!palm) settle()
+    const met = over ? null : metBy(event)
+    // What lay over the note gets its press. Should it be gone by now, the page that came is not written on instead.
+    if (!palm && (!met || (met === 'cover' && !(event.target instanceof Element && event.target.closest('.unified-paper') && !drawingChromeFromHit(event.target))))) return
+    const does = palm || met === 'cover' ? 'none' : sheet ? sheet.takes(event) : onRefused(event) ? 'none' : 'pass'
+    if (does === 'pass') return
+    event.stopImmediatePropagation()
+    if (event.cancelable) event.preventDefault()
+    const seen = does === 'ink' ? frameOf(event)?.seen : null
+    if (seen) write([event], seen)
+    if (does === 'pan') pan(event)
+  }
+  const stop = () => {
+    if (open) { window.setTimeout(stop, SILENCE_MS); return }
+    letGo()
+    window.removeEventListener('pointerdown', press, true)
+    window.removeEventListener('blur', settle)
   }
   window.addEventListener('pointerdown', press, true)
+  window.addEventListener('blur', settle)
   const painted = () => {
     if (paintedAt !== null) return
     paintedAt = performance.now()
-    window.setTimeout(() => { over = true; window.removeEventListener('pointerdown', press, true) }, LATE_PRESS_MS)
+    window.setTimeout(() => { over = true; stop() }, LATE_PRESS_MS)
   }
   return {
-    owns,
-    penDown: () => open.size > 0,
+    owns: (event) => metBy(event) === 'note',
+    penDown: () => open !== null,
     seen: () => paintedAt !== null,
-    over: () => over && !open.size,
+    over: () => over && !open,
     changed: () => {
       if (changed) return
       changed = true
@@ -100,7 +205,7 @@ export const watchLeavingSheet = <Item, Page>({ sheet, area, onStroke, onRefused
       const unseen = () => { if (paintedAt === null) { if (document.hidden) painted(); else window.setTimeout(unseen, 1000) } }
       window.setTimeout(unseen, 1000)
     },
-    finish: () => { for (const end of [...open.values()]) end() },
+    finish: settle,
   }
 }
 

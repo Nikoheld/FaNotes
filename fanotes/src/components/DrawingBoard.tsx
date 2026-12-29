@@ -8353,31 +8353,54 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   leaveRef.current = () => {
     const paper = resolvePaperElement()
     if (!inline || !inputActive || !paper || inkLoadFailedRef.current) return null
-    const surface = readOriginSurface(paper)
-    const view = paper.closest('.unified-note-view')?.getBoundingClientRect()
+    const scroller = paper.closest('.unified-note-view')
     const isPdf = paper.classList.contains('is-pdf-note')
     // The pages of a PDF are as wide as the window lets them: only the stored size of its sheet stays what it is.
     const stored = isPdf && inkReadyRef.current && !inkHydratingRef.current && !inkLoadPendingRef.current
-    const [frame, source, rotation, plain] = [stored ? storedFrame() : inkFrame(), storedFrame(), viewRotationRef.current, plainPenRef.current()]
-    const box = { left: surface.left, top: surface.top, right: surface.left + surface.width, bottom: surface.top + surface.height }
+    const [rotation, plain] = [viewRotationRef.current, plainPenRef.current()]
+    let source = storedFrame()
+    const look = () => {
+      if (!paper.isConnected) return null
+      const surface = readOriginSurface(paper)
+      const view = scroller?.getBoundingClientRect()
+      const box = { left: surface.left, top: surface.top, right: surface.left + surface.width, bottom: surface.top + surface.height }
+      const frame = stored ? storedFrame() : inkFrame()
+      source = storedFrame()
+      return {
+        area: view ? { left: Math.max(box.left, view.left), top: Math.max(box.top, view.top), right: Math.min(box.right, view.right), bottom: Math.min(box.bottom, view.bottom) } : box,
+        stroke: (gesture: KeptGesture) => strokeOf(gesture, surface, frame),
+      }
+    }
+    const strokeOf = (gesture: KeptGesture, surface: ReturnType<typeof readOriginSurface>, frame: InkFrame) => {
+      const points = gesture.events.flatMap(({ event, coalesced }) => (event.type === 'pointercancel' ? [] : coalesced.length ? coalesced : [event])).flatMap((sample) => {
+        const point = mapClientToSheet(sample, surface, rotation)
+        const hit = isPdf ? pdfOverlayPointFromClient(sample.clientX, sample.clientY, surface) : null
+        return point ? [hit ? { ...point, x: hit.x, y: hit.y } : point] : []
+      })
+      // The lift has no pressure of its own.
+      const last = gesture.events.at(-1)?.event.type
+      if (points.length > 1 && last === 'pointerup') points[points.length - 1].pressure = points[points.length - 2].pressure
+      return points.length ? { stroke: { ...newStrokeRef.current(gesture.pointerId), points }, frame, ...(stored ? { stored } : {}), ...(inkMode === 'writing' && last !== 'pointercancel' ? { mayErase: true } : {}) } : null
+    }
     return {
-      area: view ? { left: Math.max(box.left, view.left), top: Math.max(box.top, view.top), right: Math.min(box.right, view.right), bottom: Math.min(box.bottom, view.bottom) } : box,
+      look,
+      // In the order of `handlePointerDown`.
       takes: (event) => {
-        if (!plain || event.pointerType === 'touch' || (event.pointerType === 'mouse' && event.button !== 0) || shouldRejectNonPenInk(effectivePointerType(event), settings.penOnly)) return false
-        if (event.pointerType === 'pen' && penEraserHeldFor(penEraserHoldRef.current, event.pointerId)) return false
+        const now = performance.now()
+        if (event.pointerType === 'touch' && (isPenNearPalmWindow(lastPenNearRef.current, now) || isPalmBesidePause(pausedInkRef.current?.pointer, event, now))) return 'none'
+        if (stickyPanRef.current && event.button === 0 && event.pointerType !== 'touch') return 'pan'
         const button = tabletButtonIdentityFromPointer(event, event.pointerType === 'pen')
-        return !button || tabletButtonActionFromPointer(effectiveButtonsRef.current, event, true) === 'ink'
+        const action = event.pointerType === 'pen' && penEraserHeldFor(penEraserHoldRef.current, event.pointerId) ? 'eraser' : tabletButtonActionFromPointer(effectiveButtonsRef.current, event, true)
+        if (!button && event.button !== 0 && event.pointerType !== 'pen') return 'pass'
+        if (button && action === 'os') return 'pass'
+        if (action === 'eraser' || (button && action !== 'ink')) return 'none'
+        if (!button && shouldRejectNonPenInk(effectivePointerType(event), settings.penOnly)) return 'pass'
+        if (!plain || shouldIgnoreUnmappedPointerAfterPen(event.pointerType, lastPenContactRef.current, now, Boolean(button))) return 'none'
+        // For the hand beside it: the board that comes does not know of this pen.
+        if (event.pointerType === 'pen') lastPenContactRef.current = lastPenNearRef.current = now
+        return 'ink'
       },
-      stroke: (gesture) => {
-        const points = gesture.events.flatMap(({ event, coalesced }) => (event.type === 'pointercancel' ? [] : coalesced.length ? coalesced : [event])).flatMap((sample) => {
-          const point = mapClientToSheet(sample, surface, rotation)
-          const hit = isPdf ? pdfOverlayPointFromClient(sample.clientX, sample.clientY, surface) : null
-          return point ? [hit ? { ...point, x: hit.x, y: hit.y } : point] : []
-        })
-        // The lift has no pressure of its own.
-        if (points.length > 1 && gesture.events.at(-1)?.event.type === 'pointerup') points[points.length - 1].pressure = points[points.length - 2].pressure
-        return points.length ? { stroke: { ...newStrokeRef.current(gesture.pointerId), points }, frame, ...(stored ? { stored } : {}) } : null
-      },
+      pan: (dx, dy) => { scroller?.scrollBy(-dx, -dy) },
       page: () => {
         const refs = [strokesRef, undoRef, redoRef] as const
         const [strokes, undo, redo] = refs.map((ref) => ref.current)
@@ -8395,6 +8418,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             onUnsavedInkRef.current?.(drawingPayloadRef.current(), 'failed')
             dirtyRef.current = false
           },
+          drop: () => { if (!mountedRef.current) dirtyRef.current = false },
           gone: () => !mountedRef.current,
         }
         if (mountedRef.current && paper.isConnected) {
@@ -8404,8 +8428,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // No sheet to measure any more. The ink of a PDF whose pages were not measured yet is still where the file has it.
         if ((viewGrownRef.current && !marksFollow) || (isPdf && pdfSavedInkRef.current)) return null
         const now = storedFrame()
+        const { frame } = item
         const sheet = { w: frame.w * now.w / source.w, h: frame.h * now.h / source.h, ox: now.ox * frame.w / source.w, oy: now.oy * frame.h / source.h }
-        const { strokes, steps } = withCarriedInk(strokesRef.current, [item], sheet, true, now)
+        const { strokes, steps } = withCarriedInk(strokesRef.current, [item], sheet, true, now, scribbledOver)
         for (const step of steps) pushInkUndoStep(undoRef.current, step)
         redoRef.current = []
         strokesRef.current = strokes
@@ -10596,6 +10621,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     fitPageToInk()
   }, [bumpInkRevision, clearRecognitionScope, fitPageToInk, revealInsertedInk, scheduleRedraw, setDirty, setPageExtent, updateHistoryState])
 
+  /** The page without the handwriting that this stroke scribbles out; null for a stroke that is none of that. */
+  const scribbledOver = (page: InkStroke[], stroke: InkStroke) => {
+    const writing = page.filter((one) => isHandwritingStroke(one) && !strokeIsLayerProtected(one))
+    const erased = detectScribbleErase(stroke, writing, { width: sourceWidthRef.current, height: sourceHeightRef.current }, settings.scribbleEraseSensitivity)
+    if (!erased) return null
+    const gone = new Set(erased.indexes.map((index) => writing[index]))
+    return page.filter((one) => !gone.has(one))
+  }
+
   /** What was drawn on the board before this one, after its page was written: it joins the page that was loaded, and is saved. */
   joinCarriedInkRef.current = (own) => {
     // Taken from the app, they are only here: not by a board whose page is not read yet, or could not be.
@@ -10603,7 +10637,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const carried = own ?? takeCarriedInkRef.current?.()
     if (!carried) return
     settleLoadedPdfInkRef.current()
-    const { strokes, steps } = withCarriedInk(strokesRef.current, carried, inkFrame(), Boolean(resolvePaperElement()?.classList.contains('is-pdf-note')), storedFrame())
+    const { strokes, steps } = withCarriedInk(strokesRef.current, carried, inkFrame(), Boolean(resolvePaperElement()?.classList.contains('is-pdf-note')), storedFrame(), scribbledOver)
     for (const step of steps) pushInkUndoStep(undoRef.current, step)
     endInkRedo()
     strokesRef.current = strokes

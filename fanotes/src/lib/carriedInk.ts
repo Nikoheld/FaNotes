@@ -6,8 +6,9 @@
 /** The sheet as it is laid out (px) and the px of it that lie left of and above the text (the origin pad). */
 export type InkFrame = { w: number; h: number; ox: number; oy: number }
 type Stroke = { points: Array<{ x: number; y: number }> }
-/** `stored`: the frame is that of the stored page, not of the sheet as it was laid out: the stroke can come back long after, on a sheet of another width. */
-export type CarriedInk<S extends Stroke = Stroke> = Array<{ stroke: S; frame: InkFrame; stored?: boolean }>
+/** `stored`: the frame is that of the stored page, not of the sheet as it was laid out: the stroke can come back long after, on a sheet of another width.
+ * `mayErase`: written over handwriting it can be a scribble that erases it. */
+export type CarriedInk<S extends Stroke = Stroke> = Array<{ stroke: S; frame: InkFrame; stored?: boolean; mayErase?: boolean }>
 
 /** When the last pen stroke began (`event.timeStamp`), on whichever board. An undo pressed before it must not take it back. */
 export const lastPenStroke = { at: 0 }
@@ -22,15 +23,16 @@ export const insertStep = { running: false, unmeasured: false, lasso: false, dra
 /** A pen or mouse stroke that no board can take yet, as it came: the board that takes it later replays it. */
 export type KeptGesture = { pointerId: number; events: Array<{ event: PointerEvent; coalesced: PointerEvent[] }>; stop: () => void; ended: boolean }
 
-/** Keeps the stroke that begins with `down`, until it is lifted or `stop` is called. */
-export const keepGesture = (down: PointerEvent, ended?: () => void): KeptGesture => {
+/** Keeps the stroke that begins with `down`, until it is lifted or `stop` is called. `lifted`: a move that shows that the lift was missed. */
+export const keepGesture = (down: PointerEvent, ended?: () => void, lifted?: (move: PointerEvent) => boolean): KeptGesture => {
   // A browser empties an event's coalesced samples once it was dispatched.
   const snapshot = (event: PointerEvent) => ({ event, coalesced: [...(event.getCoalescedEvents?.() ?? [])] })
   const types = ['pointermove', 'pointerup', 'pointercancel'] as const
   const keep = (event: PointerEvent) => {
     if (gesture.ended || event.pointerId !== down.pointerId) return
-    gesture.events.push(snapshot(event))
-    if (event.type === 'pointermove') return
+    const missed = event.type === 'pointermove' && lifted?.(event)
+    if (!missed) gesture.events.push(snapshot(event))
+    if (event.type === 'pointermove' && !missed) return
     gesture.ended = true
     ended?.()
   }
@@ -74,13 +76,14 @@ const place = <S extends Stroke>({ stroke, frame: from }: CarriedInk<S>[number],
   return { ...stroke, points }
 }
 
-/** `page` with the carried strokes, and the page before each of them (its undo step). */
-export const withCarriedInk = <S extends Stroke>(page: readonly S[], carried: CarriedInk<S>, frame: InkFrame, fixed = false, stored = frame): { strokes: S[]; steps: S[][] } => {
+/** `page` with the carried strokes, and the page before each of them (its undo step). `erase`: the page without what this scribble erases. */
+export const withCarriedInk = <S extends Stroke>(page: readonly S[], carried: CarriedInk<S>, frame: InkFrame, fixed = false, stored = frame, erase?: (page: S[], scribble: S) => S[] | null): { strokes: S[]; steps: S[][] } => {
   let strokes = [...page]
   const steps: S[][] = []
   for (const item of carried) {
     steps.push(strokes)
-    strokes = [...strokes, place(item, item.stored ? stored : frame, fixed)]
+    const stroke = place(item, item.stored ? stored : frame, fixed)
+    strokes = (item.mayErase && erase?.(strokes, stroke)) || [...strokes, stroke]
   }
   return { strokes, steps }
 }

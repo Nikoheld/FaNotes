@@ -19,6 +19,13 @@
 //   fail, fail-pdf, heals   the disk refuses: it is said, closing asks, the next start has it; or it is saved once the disk is back
 //   reset      the app data is reset while the disk refuses: that stops, and the stroke is still there
 //   quit, quit-pdf, quit-pen   the app is closed at once, also with the pen still down: the stroke is written first
+//   list-pen, list-mouse, double   a narrow window, the list of notes over the sheet: a press on the list is one on the list
+//   trash-open, trash-missing, removed   the open note goes into the trash, its files are gone already, another device deleted it: the stroke is kept as a copy, not put on the next note
+//   finger, finger-pans   a finger, where it draws and where only the pen does
+//   no-lift, no-word, rests   the lift never comes (a hover, silence); or the pen only rested and writes on
+//   replaced, replaced-closed   another note takes the name of the one that was left (its tab closed), before the stroke is saved
+//   scribble, look   a scribble erases; colour, width and brush; the eraser touches neither note
+//   quit-waits the app is closed while a stroke waits for its page
 // CASE=md,half runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -37,6 +44,8 @@ const { emptyFamdPayload, parseFamd, serializeFamd } = createRequire(import.meta
 const { ok, failed, count } = createReporter()
 process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim()
 process.env.FANOTES_TEST_INK_WRITES = '1'
+// Packed soon, so that another note can take the name of one.
+if (/replaced/u.test(process.env.CASE ?? '')) process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_500, previewIdleMs: 60_000, previewRetryMs: 60_000, closeCleanAfterMs: 600_000 })
 
 const AT = '2026-12-01T08:00:00.000Z'
 /** The window is held until the press has reached it, at most so long. */
@@ -48,9 +57,9 @@ const line = (id, y) => ({ id, color: '#111827', baseWidth: 3.5, pressureEnabled
 const ink = (stem) => ({ ...emptyFamdPayload(AT), ink: { schemaVersion: 1, title: stem, paperStyle: 'lines', sourceWidth: 900, sourceHeight: 1273, createdAt: `2026-12-01T08:00:00.${stem.length}00Z`, updatedAt: AT, strokes: [line(`alt-${stem}`, 0.05)] } })
 
 const wanted = (process.env.CASE ?? '').split(',').filter(Boolean)
-const run = async (label, body, { archive = false } = {}) => {
+const run = async (label, body, { archive = false, settings = {} } = {}) => {
   if (wanted.length && !wanted.includes(label)) return
-  const profile = createProfile(`press-${label}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: archive })
+  const profile = createProfile(`press-${label}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: archive, ...settings })
   const inVault = (name) => path.join(profile.vault, name)
   for (const stem of ['Heft', 'Feder', 'Dritte']) {
     const body = `# ${stem}\n\n${stem} beginnt so.\n\n<!-- fanotes-ink:${stem.toLowerCase()}-1 -->\n`
@@ -125,17 +134,17 @@ const run = async (label, body, { archive = false } = {}) => {
   const drag = async (from, to, at) => { for (let step = from + 1; step <= to; step += 1) await pen('mouseMoved', { x: at.x + step * 5, y: at.y }) }
   const draw = async (row, area = '.paper-view') => { const at = await place(row, area); await pen('mousePressed', at); await drag(0, 20, at); await pen('mouseReleased', { x: at.x + 100, y: at.y }) }
   /** `change` runs in the window; while that is held, the pen comes down. `lift`: it goes up again at once. */
-  const during = async (change, argument, { when, row = 2, area = '.paper-view', lift = true, at = null } = {}) => {
+  const during = async (change, argument, { when, row = 2, area = '.paper-view', lift = true, at = null, press = null } = {}) => {
     at ??= await place(row, area)
     let pressed = null
-    const came = new Promise((resolve) => { held = () => { pressed ??= Promise.all([pen('mousePressed', at), ...Array.from({ length: 8 }, (_, step) => pen('mouseMoved', { x: at.x + (step + 1) * 5, y: at.y }))]); resolve() } })
+    const came = new Promise((resolve) => { held = () => { pressed ??= press ? press() : Promise.all([pen('mousePressed', at), ...Array.from({ length: 8 }, (_, step) => pen('mouseMoved', { x: at.x + (step + 1) * 5, y: at.y }))]); resolve() } })
     // A note with handwriting can come as its picture first, and is seen then (`picture`). Any other time it must not: no picture is left.
     await page.evaluate((order) => { window.__press = { when: order }; if (order !== 'picture') window.dispatchEvent(new Event('resize')) }, when)
     await page.evaluate(change, argument)
     await Promise.race([came, sleep(20_000).then(() => { throw new Error('the change never came') })])
     await pressed
     const end = async () => { await drag(8, 20, at); await pen('mouseReleased', { x: at.x + 100, y: at.y }) }
-    if (lift) await end()
+    if (lift && !press) await end()
     const seen = await until(() => page.evaluate(() => window.__press?.until && window.__press.at && window.__press), 'the press arrived', 10_000, 20)
     await page.evaluate(() => { window.__press = null })
     // Without this the check would say nothing: the press must have been made while the window was held.
@@ -169,7 +178,8 @@ const run = async (label, body, { archive = false } = {}) => {
     if (place) await inPlace(name, stem)
   }
   const close = () => { app.ending = true; return page.evaluate(() => { void window.fanotes.requestClose() }).catch(() => undefined) }
-  const asksAndBringsBack = async (stem, number) => {
+  /** `copy`: its note is gone, so the next start makes a copy with `number` strokes. */
+  const asksAndBringsBack = async (stem, number, { copy = false } = {}) => {
     await close()
     const asked = await Promise.race([page.locator(DIALOG).first().waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false), gone(30_000).then(() => false)])
     ok(`${label}: closing the app asks`, asked)
@@ -185,6 +195,11 @@ const run = async (label, body, { archive = false } = {}) => {
     const offered = await page.locator(RECOVERY).first().waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false)
     ok(`${label}: the next start offers the stroke`, offered)
     if (offered) await page.locator(RECOVERY).first().getByRole('button', { name: 'Wiederherstellen', exact: true }).click()
+    if (copy) {
+      const copies = () => fs.readdirSync(profile.vault).filter((name) => name.startsWith(`${stem} (`) && /\.(?:famd|fanote)$/u.test(name))
+      ok(`${label}: after that a copy has it`, offered && await until(async () => copies().length === 1 && (await strokes(copies()[0].replace(/\.\w+$/u, ''))).length === number, 'the copy', 12_000).then(() => true, () => false), fs.readdirSync(profile.vault).join())
+      return
+    }
     ok(`${label}: after that it is in the note, once`, offered && await comes(stem, number), `${(await strokes(stem)).length} of ${number}`)
     ok(`${label}: in its place, not in a copy`, versions(stem) === 1)
   }
@@ -200,7 +215,7 @@ const run = async (label, body, { archive = false } = {}) => {
   }
   try {
     await start()
-    await body({ label, page: () => page, open, mode, ready, place: (row) => place(row, '.paper-view'), draw, during, choose, says, said, comes, back, begin, strokes, inPlace, asksAndBringsBack, disk, inVault, inFlight, versions, working, archive, close, gone, profile, start: async () => { await stop(app, browser); await start() } })
+    await body({ label, page: () => page, cdp: () => cdp, pen, open, mode, ready, place: (row) => place(row, '.paper-view'), draw, during, choose, says, said, comes, back, begin, strokes, inPlace, asksAndBringsBack, disk, inVault, inFlight, versions, working, archive, close, gone, profile, start: async () => { await stop(app, browser); await start() } })
     if (app.child.exitCode === null) {
       await quit(app, page)
       ok(`${label}: with everything saved the app closes without a question`, app.child.exitCode !== null)
@@ -536,5 +551,194 @@ const quitsWith = (stem, lift = true) => async (at) => {
 await run('quit', quitsWith('Heft'))
 await run('quit-pdf', quitsWith('Blatt'))
 await run('quit-pen', quitsWith('Heft', false))
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const pages = async (at) => Object.fromEntries(await Promise.all(['Heft', 'Feder', 'Dritte', 'Text'].map(async (stem) => [stem, (await at.strokes(stem)).length])))
+/** Pressed, moved to the right and lifted, all sent at once. */
+const quick = (at, { x, y }) => Promise.all([at.pen('mousePressed', { x, y }), ...Array.from({ length: 8 }, (_, step) => at.pen('mouseMoved', { x: x + (step + 1) * 8, y })), at.pen('mouseReleased', { x: x + 64, y })])
+const tap = (at, { x, y }, pointerType) => Promise.all(['mousePressed', 'mouseReleased'].map((type) => at.cdp().send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1, pointerType, force: type === 'mousePressed' ? 0.4 : 0 })))
+const hover = async (at) => {
+  const box = await at.page().locator('.paper-view').first().boundingBox()
+  for (let step = 0; step < 10; step += 1) { await at.cdp().send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(box.x + 300 + step * 10), y: Math.round(box.y + 500), button: 'none', buttons: 0, pointerType: 'pen', force: 0 }); await sleep(20) }
+}
+/** A narrow window: the list of notes lies over the sheet. */
+const narrow = async (at) => {
+  await at.cdp().send('Emulation.setDeviceMetricsOverride', { width: 700, height: 900, deviceScaleFactor: 1, mobile: false })
+  await sleep(600)
+  await at.ready()
+}
+const showList = async (at) => { if (await at.page().locator('.sidebar.is-hidden').count()) { await at.page().locator('button[aria-label*="eitenleiste"]').first().click(); await sleep(500) } }
+const rowOf = async (at, stem) => { const row = await at.page().locator('.file-tree__entry-button').filter({ hasText: stem }).first().boundingBox(); return { x: Math.round(row.x + 90), y: Math.round(row.y + row.height / 2) } }
+for (const pointerType of ['pen', 'mouse']) await run(`list-${pointerType}`, async (at) => {
+  await at.begin()
+  await narrow(at)
+  await showList(at)
+  const [before, spot] = [await pages(at), await rowOf(at, 'Dritte')]
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => tap(at, spot, pointerType) })
+  await at.page().locator('.note-tab.active').filter({ hasText: 'Dritte' }).first().waitFor({ timeout: 5000 }).catch(() => undefined)
+  ok(`${at.label}: the note that was pressed in the list opens`, (await at.page().locator('.note-tab.active').first().innerText()).includes('Dritte'))
+  await sleep(2500)
+  ok(`${at.label}: no note has ink of it`, same(before, await pages(at)), JSON.stringify([before, await pages(at)]))
+})
+await run('double', async (at) => {
+  await at.begin()
+  await narrow(at)
+  const inked = []
+  for (let round = 0; round < 14; round += 1) {
+    const stem = round % 2 ? 'Heft' : 'Feder', pause = 30 + (round >> 1) * 40
+    await showList(at)
+    const [before, spot] = [await pages(at), await rowOf(at, stem)]
+    await tap(at, spot, 'mouse'); await sleep(pause); await tap(at, spot, 'mouse')
+    await sleep(1800)
+    if (!same(before, await pages(at))) inked.push(pause)
+  }
+  ok('double: double clicks in the list draw nothing', !inked.length, `ink after pauses of ${inked} ms`)
+})
+const inTrash = () => { setTimeout(() => {
+  [...document.querySelectorAll('.file-tree__context-menu button')].find((one) => one.textContent.includes('In Papierkorb')).click()
+  const sure = setInterval(() => { const button = [...document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button')].find((one) => /Papierkorb|Löschen|Verschieben/u.test(one.textContent)); if (button) { clearInterval(sure); button.click() } }, 30)
+  setTimeout(() => clearInterval(sure), 4000)
+}, 0) }
+/** The open note goes: into the trash, or the trash finds that its files are gone already, or another device deleted it. */
+for (const how of ['trash-open', 'trash-missing', 'removed']) await run(how, async (at) => {
+  await at.begin()
+  const [before, spot] = [await pages(at), await at.place(2)]
+  if (how !== 'removed') await at.page().locator('.file-tree__row', { hasText: 'Heft' }).first().click({ button: 'right' })
+  if (how !== 'removed') await at.page().locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).first().waitFor()
+  if (how !== 'trash-open') for (const end of ['md', 'famd']) fs.rmSync(at.inVault(`Heft.${end}`))
+  await at.during(how === 'removed' ? () => { window.__beautifyTest = true; setTimeout(() => { void window.__injectRemoteChange({ written: [], removed: ['Heft.md', 'Heft.famd'] }) }, 0) } : inTrash, null, { when: 'late', press: () => quick(at, spot) })
+  ok(`${how}: it is said that the stroke is kept`, await at.says(/„Heft“.*FaNotes behält es/u, 6000), JSON.stringify(await at.said()))
+  const { Heft: _gone, ...others } = await pages(at)
+  ok(`${how}: no other note has it`, others.Feder === before.Feder && others.Text === before.Text && others.Dritte === before.Dritte, JSON.stringify([before, others]))
+  await at.asksAndBringsBack('Heft', 1, { copy: true })
+})
+/** Where "pen only" is off a finger draws, also here. */
+await run('finger', async (at) => {
+  const number = await at.begin()
+  const touch = (type, x, y) => at.cdp().send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 5, force: 0.5 }] })
+  const stroke = ({ x, y }) => Promise.all([touch('touchStart', x, y), ...Array.from({ length: 8 }, (_, step) => touch('touchMove', x + (step + 1) * 8, y)), touch('touchEnd')])
+  await sleep(1500)
+  await stroke(await at.place(2))
+  ok('finger: (it draws on the open note)', await at.comes('Heft', number + 1), `${(await at.strokes('Heft')).length} of ${number + 1}`)
+  const spot = await at.place(4)
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => stroke(spot) })
+  ok('finger: its stroke is on the note that was seen', await at.comes('Heft', number + 2, IN_TIME), `${(await at.strokes('Heft')).length} of ${number + 2}`)
+  ok('finger: and not on the next one', (await at.strokes('Feder')).length === 1)
+}, { settings: { penOnly: false } })
+await run('finger-pans', async (at) => {
+  const number = await at.begin()
+  const touch = (type, x, y) => at.cdp().send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 5, force: 0.5 }] })
+  await sleep(1500)
+  const spot = await at.place(4)
+  await at.page().evaluate(() => { window.__heard = 0; document.addEventListener('pointerdown', (event) => { if (event.pointerType === 'touch') window.__heard += 1 }, true) })
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => Promise.all([touch('touchStart', spot.x, spot.y), ...Array.from({ length: 8 }, (_, step) => touch('touchMove', spot.x, spot.y - (step + 1) * 8)), touch('touchEnd')]) })
+  await sleep(2000)
+  ok('finger-pans: where only the pen writes, the press goes on to the page', await at.page().evaluate(() => window.__heard) === 1)
+  ok('finger-pans: and no note has ink of it', (await at.strokes('Heft')).length === number && (await at.strokes('Feder')).length === 1)
+}, { settings: { penOnly: true } })
+/** The lift never comes. */
+await run('no-lift', async (at) => {
+  const number = await at.begin()
+  await at.during(at.choose, 'Feder', { when: 'late', lift: false })
+  await hover(at)
+  ok('no-lift: the stroke is in its file within 3 s', await at.comes('Heft', number + 1, IN_TIME), `${(await at.strokes('Heft')).length} of ${number + 1}`)
+  await at.ready()
+  await at.draw(6)
+  ok('no-lift: the next stroke is on the next note', await at.comes('Feder', 2, IN_TIME))
+  const [before, last] = (await at.strokes('Heft')).slice(-2)
+  ok('no-lift: and nothing of it, or of the hover, on the old one', (await at.strokes('Heft')).length === number + 1 && last.points.every((point) => Math.abs(point.y - last.points[0].y) < 0.01) && before.points.length > 0)
+  await at.open('Heft'); await at.ready()
+  const began = Date.now()
+  await at.page().evaluate(at.choose, 'Text')
+  ok('no-lift: the note can be left again', await at.page().locator('.note-tab.active').filter({ hasText: 'Text' }).first().waitFor({ timeout: 5000 }).then(() => true, () => false), `${Date.now() - began} ms, ${JSON.stringify(await at.said())}`)
+})
+/** Not a word from the pen after its press: neither a move nor a lift. Then it goes on writing, or presses anew. */
+for (const goesOn of [true, false]) await run(goesOn ? 'rests' : 'no-word', async (at) => {
+  const number = await at.begin()
+  const end = await at.during(at.choose, 'Feder', { when: 'late', lift: false })
+  ok(`${at.label}: a silent pen holds nothing up: what it wrote is saved`, await at.comes('Heft', number + 1, 5000), `${(await at.strokes('Heft')).length} of ${number + 1}`)
+  if (goesOn) await end()
+  else { await at.ready(); await at.draw(6) }
+  const [heft, feder] = [number + (goesOn ? 2 : 1), goesOn ? 1 : 2]
+  await at.comes('Heft', heft, IN_TIME); await at.comes('Feder', feder, IN_TIME)
+  await sleep(1000)
+  ok(`${at.label}: ${goesOn ? 'what it writes on without a new press is there too' : 'a new press is a stroke of its own, on the note that is seen by then'}`, (await at.strokes('Heft')).length === heft && (await at.strokes('Feder')).length === feder, JSON.stringify(await pages(at)))
+})
+/** Another note takes the name of the one that was left while the pen writes on, so the stroke is not saved yet. */
+for (const how of ['replaced', 'replaced-closed']) await run(how, async (at) => {
+  const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')
+  await at.begin()
+  await until(async () => { try { return parseFamd(await (await store.readFanoteFile(at.inVault('Heft.fanote'))).archive.readText('note.famd')).payload.ink.strokes.length === 2 } catch { return false } }, 'the file is packed', 15_000)
+  const NEW = '2026-12-05T08:00:00.000Z', text = '# Heft\n\nEine ganz andere Notiz.\n'
+  const other = { ...ink('Heft'), ink: { ...ink('Heft').ink, createdAt: NEW, updatedAt: NEW, strokes: [line('andere', 0.8)] } }
+  const { bytes } = await store.core.writeFanote({ kind: 'famd', title: 'Heft', created: NEW, modified: NEW, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' }, entries: { 'note.famd': new TextEncoder().encode(serializeFamd(text, other)), 'preview.pdf': store.placeholderPreviewPdf() }, preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+  const arriving = path.join(at.profile.temporary, 'arriving')
+  fs.writeFileSync(arriving, bytes)
+  // With its tab closed nobody in the window is told of the other note.
+  if (how === 'replaced') await at.during(at.choose, 'Feder', { when: 'late' })
+  else await at.during(() => { setTimeout(() => document.querySelector('.note-tab.active .note-tab-close, .note-tab.active button[aria-label*="schließen"]').click(), 0) }, null, { when: 'late' })
+  fs.renameSync(arriving, at.inVault('Heft.fanote'))
+  const spot = await at.place(6)
+  await at.pen('mousePressed', spot)
+  for (let step = 0; step < 60; step += 1) { await at.pen('mouseMoved', { x: spot.x + step, y: spot.y }); await sleep(35) }
+  await at.pen('mouseReleased', { x: spot.x + 60, y: spot.y })
+  const inFiles = async () => {
+    const found = {}
+    for (const name of fs.readdirSync(at.profile.vault).filter((one) => one.startsWith('Heft') && one.endsWith('.fanote'))) found[name] = parseFamd(await (await store.readFanoteFile(at.inVault(name))).archive.readText('note.famd')).payload.ink.strokes.map((one) => Math.round(one.points[0].y * 1000))
+    return found
+  }
+  if (how === 'replaced') ok('replaced: the copy of the old note has the stroke', await until(async () => Object.entries(await inFiles()).some(([name, places]) => name !== 'Heft.fanote' && places.length === 3), 'the copy', 20_000, 300).then(() => true, () => false), JSON.stringify([await inFiles(), await at.said()]))
+  else ok('replaced-closed: it is said that the stroke is kept', await at.says(/„Heft“.*FaNotes behält es/u, 6000), JSON.stringify(await at.said()))
+  await sleep(1500)
+  ok(`${how}: the note that has its name now has nothing of it`, same((await inFiles())['Heft.fanote'], [800]), JSON.stringify(await inFiles()))
+  if (how !== 'replaced') await at.asksAndBringsBack('Heft', 1, { copy: true })
+}, { archive: true })
+await run('scribble', async (at) => {
+  const number = await at.begin()
+  const zigzag = ({ x, y }) => {
+    const turns = [[-4, -4], [100, 16], [3, 13], [103, -7], [1, 0], [101, 19], [5, 10], [98, -5]]
+    const spots = turns.slice(1).flatMap(([right, down], leg) => Array.from({ length: 8 }, (_, step) => ({ x: Math.round(x + turns[leg][0] + (right - turns[leg][0]) * (step + 1) / 8), y: Math.round(y + turns[leg][1] + (down - turns[leg][1]) * (step + 1) / 8 - 6) })))
+    return Promise.all([at.pen('mousePressed', spots[0]), ...spots.slice(1).map((spot) => at.pen('mouseMoved', spot)), at.pen('mouseReleased', spots.at(-1))])
+  }
+  await at.draw(3); await at.comes('Heft', number + 1)
+  await zigzag(await at.place(3))
+  ok('scribble: (over a stroke of the open note it erases that)', await at.comes('Heft', number))
+  await at.draw(5); await at.comes('Heft', number + 1)
+  const spot = await at.place(5)
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => zigzag(spot) })
+  ok('scribble: over a stroke of the note that is left as well', await at.comes('Heft', number, IN_TIME), `${(await at.strokes('Heft')).length} of ${number}`)
+  await at.open('Heft'); await at.ready()
+  await at.page().evaluate(() => document.activeElement?.blur())
+  await at.page().keyboard.press('Control+z')
+  ok('scribble: and undo brings it back', await at.comes('Heft', number + 1), `${(await at.strokes('Heft')).length} of ${number + 1}`)
+})
+/** What the pen is set to counts, and the eraser touches neither note. */
+await run('look', async (at) => {
+  const number = await at.begin()
+  await at.page().locator('.lw-draw-toolbar button[data-ink-tool="draw"]').first().click(); await sleep(500)
+  await at.draw(2); await at.comes('Heft', number + 1)
+  const spot = await at.place(4)
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => quick(at, spot) })
+  await at.comes('Heft', number + 2, IN_TIME)
+  const [drawn, made] = (await at.strokes('Heft')).slice(-2).map(({ points: _points, id: _id, textureSeed: _seed, ...own }) => own)
+  ok('look: colour, width and brush are those of the stroke before it', drawn.purpose === 'art' && same(drawn, made), JSON.stringify([drawn, made]))
+  await at.open('Heft'); await at.ready()
+  await at.page().locator('.lw-draw-toolbar button[aria-label^="Radier"], .lw-draw-toolbar button[title^="Radier"]').first().click(); await sleep(400)
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => quick(at, spot) })
+  await sleep(2500)
+  ok('look: the eraser takes nothing off either note', (await at.strokes('Heft')).length === number + 2 && (await at.strokes('Feder')).length === 1, JSON.stringify(await pages(at)))
+})
+/** Closed while a stroke waits for a page that was not read. */
+await run('quit-waits', async (at) => {
+  const number = await at.begin()
+  await at.open('Feder'); await at.ready()
+  at.disk({ read: 9000, companion: 9000, of: 'Heft' })
+  await at.page().evaluate(at.choose, 'Heft')
+  await at.page().locator('.note-tab.active').filter({ hasText: 'Heft' }).first().waitFor()
+  await sleep(1500)
+  await at.during(at.choose, 'Text', { when: 'late' })
+  at.disk(null)
+  await sleep(600)
+  await at.asksAndBringsBack('Heft', number + 1)
+})
 console.log(failed() ? `FAIL press while a note changes: ${failed()} of ${count()}` : `press while a note changes: ${count()} checks passed`)
 process.exit(failed() ? 1 : 0)

@@ -908,6 +908,10 @@ const noteLockHoldsKeys = (mutating: boolean, hold: TabHold | undefined) => muta
 type WaitingInk = { path: string; turn: number; page: DrawingSavePayload; ink: CarriedInk<InkStroke>; kept: { path: string }; end: () => void }
 
 /** The path of a board's note now: the board knows the one it started with. */
+const madeAt = (json: string) => /"createdAt":"([^"]*)"/u.exec(json)?.[1]
+/** `stored` is not the page this one was read from: another note has its name, or another device made the page anew. */
+const isOtherPage = (page: DrawingSavePayload, stored: DrawingLibraryDocument) => madeAt(stored.drawingJson) !== madeAt(page.drawingJson)
+  && (stored.id && page.id ? stored.id !== page.id : Boolean(page.inkBase))
 const boardNoteNow = (payload?: DrawingSavePayload | null) => payload?.notePath && (notePathNow(payload.notePath, payload.noteTurn ?? noteMoveTurn()) ?? payload.notePath)
 /** A page of ink that could not be sent, as a save would send it. */
 const unsentInk = ({ inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...ink }: DrawingSavePayload, note: string) => ({ ...ink, noteRelativePath: note })
@@ -3266,9 +3270,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const waiting = [...waitingInkRef.current].find((entry) => notePathNow(entry.path, entry.turn) === path)
     if (!waiting) return null
     waiting.end()
-    const madeAt = (json: string | undefined) => /"createdAt":"([^"]*)"/u.exec(json ?? '')?.[1]
     // Another page than the one they were made on: another note may have this name now, or another device made the page anew.
-    if (document?.id && waiting.page.id && document.id !== waiting.page.id && madeAt(document.drawingJson) !== madeAt(waiting.page.drawingJson)) {
+    if (document && isOtherPage(waiting.page, document)) {
       keepApart(waiting.page, waiting.ink)
       return null
     }
@@ -3280,18 +3283,47 @@ export default function App({ startupBootstrap }: AppProps) {
   const saveLateInk = useCallback(async (path?: string) => {
     await Promise.all([...lateInkRef.current].filter((late) => path === undefined || notePathNow(late.path, late.turn) === path).map((late) => late.run()))
   }, [])
+  /** A stroke on this note, which was left, is under the pen or not in its file yet. */
+  const lateInkFor = useCallback((path: string) => leavingRef.current.some((left) => left.watch.penDown() && notePathNow(left.path, left.turn) === path)
+    || [...lateInkRef.current].some((late) => notePathNow(late.path, late.turn) === path), [])
   /** Before the note is read again. A disk that hangs does not hold it up for ever: the page is brought to its board then (`addLateInk`). */
   const lateInkSaved = useCallback(async (path: string) => {
-    if (![...lateInkRef.current].some((late) => notePathNow(late.path, late.turn) === path)) return false
+    if (!lateInkFor(path)) return false
     await Promise.race([saveLateInk(path), new Promise((resolve) => { window.setTimeout(resolve, LATE_INK_WAIT_MS) })])
     return true
-  }, [saveLateInk])
-  const addLateInk = useCallback((path: string, turn: number, { save, handOn, gone }: LateSave, watch: () => Leaving) => {
+  }, [lateInkFor, saveLateInk])
+  /** `path` is another note by now than the one with this page, or is being replaced and nobody can say yet. */
+  const otherNoteNow = useCallback(async (path: string, page: DrawingSavePayload) => {
+    // Locked while a conflict of it is resolved or another note takes its name: what it is afterwards counts.
+    const until = performance.now() + LATE_INK_WAIT_MS
+    while (tabHoldsRef.current[path]?.kind === 'resolving') {
+      if (performance.now() > until) return true
+      await new Promise((resolve) => { window.setTimeout(resolve, 50) })
+    }
+    // A note that had no page yet gets its first one, also beside that of another device.
+    if (!page.inkBase) return false
+    try {
+      const stored = await readNoteInk(path, tabsRef.current.find((tab) => tab.path === path)?.content ?? '', { fresh: true, sure: true, unsaved: true })
+      return !stored || isOtherPage(page, stored)
+    } catch {
+      // A read that fails says nothing: the save reads the file itself, and what it cannot write waits.
+      return false
+    }
+  }, [tabHoldsRef])
+  const addLateInk = useCallback((path: string, turn: number, { save, handOn, drop, gone }: LateSave, watch: () => Leaving, page: DrawingSavePayload, stroke: CarriedInk<InkStroke>[number]) => {
     let running: Promise<void> | null = null
     const run = () => {
       running ??= (async () => {
-        if (notePathNow(path, turn) === null) sayInkLost(path)
-        else await save()
+        const before = notePathNow(path, turn)
+        const other = before !== null && gone() && await otherNoteNow(before, page)
+        if (notePathNow(path, turn) === null) {
+          sayInkLost(path)
+        } else if (other) {
+          drop()
+          keepApart(page, [stroke])
+        } else {
+          await save()
+        }
       })().catch((error: unknown) => console.error('FaNotes: a stroke on the note that was left could not be saved:', error)).finally(() => {
         lateInkRef.current.delete(late)
         const now = notePathNow(path, turn)
@@ -3312,16 +3344,16 @@ export default function App({ startupBootstrap }: AppProps) {
       else void run()
     }
     window.setTimeout(look, 250)
-  }, [sayInkLost])
+  }, [keepApart, otherNoteNow, sayInkLost])
   /** Where the boxes and links of the page stand that such a board writes. */
   const lateMarksRef = useRef(new Map<number, GrownMarks>())
   const lateArrivedRef = useRef<(path: string) => void>(() => undefined)
   /** Notes that were left and may still be the ones on the screen. */
-  const leavingRef = useRef<Array<{ path: string; to: string | null; sheet: LeavingSheet<CarriedInk<InkStroke>[number], DrawingSavePayload> | null; watch: Leaving }>>([])
+  const leavingRef = useRef<Array<{ path: string; turn: number; to: string | null; sheet: LeavingSheet<CarriedInk<InkStroke>[number], DrawingSavePayload> | null; watch: Leaving }>>([])
   /**
    * Called before another note (`to`) takes the place of `path`: until that one is painted a stroke belongs to the note that is
-   * seen, whichever board is there. `split`: in the second pane. `gone`: `path` is another note's name now. Such a note is
-   * locked before, so the pen writes nowhere on it; should a stroke come all the same, it waits for a copy and never goes there.
+   * seen, whichever board is there. `split`: in the second pane. `gone`: `path` is another note's name now, or its
+   * files were deleted. A stroke on it goes to the recovery of unsaved work, which makes a copy, and never into that file.
    */
   const leaveSheet = useCallback((path: string | null, to: string | null, { split = false, gone = false }: { split?: boolean; gone?: boolean } = {}) => {
     leavingRef.current = leavingRef.current.filter((entry) => !entry.watch.over())
@@ -3347,7 +3379,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const moves = marks.links.length + marks.fields.length > 0
     const watch: Leaving = watchLeavingSheet({
       sheet,
-      area: () => sheet?.area ?? view?.getBoundingClientRect() ?? null,
+      view: () => view?.getBoundingClientRect() ?? null,
       onStroke: (stroke) => {
         if (!stroke || !sheet) return
         if (gone) {
@@ -3357,15 +3389,24 @@ export default function App({ startupBootstrap }: AppProps) {
         // The web app cannot write them together: there the stroke waits for its note.
         const late = sheet.join(stroke, marksFollow && !(moves && isWeb))
         if (late && moves) lateMarksRef.current.set(boardKey, marks)
-        if (late) addLateInk(path, turn, late, () => watch)
+        if (late) addLateInk(path, turn, late, () => watch, sheet.page(), stroke)
         else addWaitingInk(path, turn, sheet.page(), stroke)
       },
-      onRefused: (event) => { if (pen && (event.pointerType === 'pen' || (event.pointerType === 'mouse' && event.button === 0))) sayInkLost(path) },
+      onRefused: (event) => {
+        if (event.pointerType !== 'pen' && (event.button !== 0 || settingsRef.current.penOnly)) return false
+        if (pen) sayInkLost(path)
+        return true
+      },
     })
-    leavingRef.current.push({ path, to, sheet, watch })
+    leavingRef.current.push({ path, turn, to, sheet, watch })
     return watch
   }, [addLateInk, addWaitingInk, keepApart, sayInkLost])
   useLayoutEffect(() => { for (const { watch } of leavingRef.current) watch.changed() }, [activePath, splitPath])
+  /** The files of these notes are gone, and their tabs go: a stroke on the one still seen is kept as a copy, not put on the next. */
+  const leaveGoneNotes = useCallback((gone: (path: string) => boolean, next: string | null) => {
+    if (activePathRef.current && gone(activePathRef.current)) leaveSheet(activePathRef.current, next, { gone: true })
+    if (splitPathRef.current && gone(splitPathRef.current)) leaveSheet(splitPathRef.current, null, { split: true, gone: true })
+  }, [leaveSheet])
 
   const revealOpenedNote = useCallback((path: string, content: string, splitSwap: string | null) => {
     const previousPath = activePathRef.current
@@ -5092,9 +5133,10 @@ export default function App({ startupBootstrap }: AppProps) {
       const tab = tabsRef.current.find((entry) => entry.path === notePath)
       if (pendingWrites.current.has(notePath) || saveTimers.current.has(notePath) || (tab && tab.content !== tab.savedContent)) reason = 'unsaved'
       if (candidate.endsWith('.famd') && activePathRef.current === notePath && drawingDirtyRef.current) reason = 'unsaved'
+      if (lateInkFor(notePath)) reason = 'unsaved'
     }
     return reason
-  }, [syncPathNotes, tabHoldsRef])
+  }, [lateInkFor, syncPathNotes, tabHoldsRef])
 
   /** Notes whose drawing board was closed for a running conflict resolution, to open again when it is over. */
   const conflictBoardsRef = useRef(new Set<string>())
@@ -5120,6 +5162,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (splitPathRef.current && notes.has(splitPathRef.current)) splitEditorRef.current?.flushChanges()
     // The board's ink first: saving it may change the note's text (an ink marker) and start another autosave.
     if (active && notes.has(active)) await flushDocumentLayers()
+    for (const notePath of notes) if (!tabHoldsRef.current[notePath]) await saveLateInk(notePath)
     for (const notePath of notes) {
       if (tabHoldsRef.current[notePath]) continue
       const tab = tabsRef.current.find((entry) => entry.path === notePath)
@@ -5153,7 +5196,7 @@ export default function App({ startupBootstrap }: AppProps) {
       })
     }
     return { failed }
-  }, [flushDocumentLayers, saveContent, setTabHold, syncPathNotes, tabHoldsRef])
+  }, [flushDocumentLayers, saveContent, saveLateInk, setTabHold, syncPathNotes, tabHoldsRef])
 
   /** The resolution is over (resolved, changed or failed): the tabs are writable again and a closed board reopens. */
   const releaseConflictFiles = useCallback((paths: string[]) => {
@@ -5332,7 +5375,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const openNotesOf = (path: string) => (/\.fanote$/iu.test(path)
       ? syncPathNotes(path).map((entry) => entry.notePath).filter((notePath) => tabsRef.current.some((tab) => tab.path === notePath))
       : [path])
-    for (const path of new Set(removed.flatMap(openNotesOf))) {
+    const closing = new Set(removed.flatMap(openNotesOf))
+    leaveGoneNotes((path) => closing.has(path), visibleTabs(tabsRef.current).find((tab) => !closing.has(tab.path))?.path ?? null)
+    for (const path of closing) {
       if (!tabsRef.current.some((tab) => tab.path === path)) continue
       setTabs((current) => current.filter((tab) => tab.path !== path))
       setSplitPath((current) => current === path ? null : current)
@@ -5365,7 +5410,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // Text typed meanwhile is not lost and does not hide the other device's edit: the tab merges both now.
       if (!await reloadCleanTab(path, archiveTouched.has(path) || written.includes(famdPath) || (isPdfNotePath(path) && written.includes(path)))) void checkTabPathRef.current?.(path)
     }
-  }, [inkArrivals, reloadCleanTab, refreshTree, syncPathNotes])
+  }, [inkArrivals, leaveGoneNotes, reloadCleanTab, refreshTree, syncPathNotes])
 
   /** A conflict resolution replaced an open note's files: its tab, statistics and drawing board take them from disk. */
   const reloadAfterConflict = useCallback(async ({ keep, pairs, written }: { keep: ConflictKeep; pairs: Array<{ path: string; copyPath: string }>; written: string[] }) => {
@@ -7657,7 +7702,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const oldNoteSaved = useCallback(async (path: string): Promise<boolean> => {
     const keptFor = () => [...keptStrokesRef.current].filter((kept) => kept.path === path)
     const strokesWait = () => keptFor().some((kept) => kept.waits())
-    const writing = () => strokesWait() || (activePathRef.current === path && Boolean(drawingBoardRef.current?.penDown() || drawingBoardRef.current?.penRests()))
+    const writing = () => strokesWait() || leavingRef.current.some((left) => left.path === path && left.watch.penDown()) || (activePathRef.current === path && Boolean(drawingBoardRef.current?.penDown() || drawingBoardRef.current?.penRests()))
     const until = performance.now() + LEAVING_PEN_LIMIT_MS
     let writingAt = writing() ? performance.now() : -Infinity
     while (performance.now() - writingAt < PEN_PAUSE_MS && performance.now() < until) {
@@ -7665,9 +7710,12 @@ export default function App({ startupBootstrap }: AppProps) {
       if (writing()) writingAt = performance.now()
     }
     if (strokesWait() || (activePathRef.current === path && !await flushLayersNow())) return false
+    // A stroke made as it was left goes along as well.
+    await lateInkSaved(path)
+    if (lateInkFor(path)) return false
     for (const kept of keptFor()) kept.end()
     return true
-  }, [flushLayersNow])
+  }, [flushLayersNow, lateInkFor, lateInkSaved])
   const noteReplaced = useCallback(async ({ archivePath, notePath: path }: { archivePath: string; notePath: string }) => {
     const { busy, taking, told, progress } = replacedNotesRef.current
     const api = window.fanotes
@@ -8327,15 +8375,18 @@ export default function App({ startupBootstrap }: AppProps) {
       setTabs((current) => current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`)))
       forgetPageStats(path)
       noteMoveShown(path)
-      forgetWorkspacePaths(path)
-      setActivePath((current) => {
-        if (!current || (current !== path && !current.startsWith(`${path}/`))) return current
+      const inTrash = (one: string) => one === path || one.startsWith(`${path}/`)
+      const nextOf = (current: string | null) => {
+        if (!current || !inTrash(current)) return current
         // Fall through to the neighbouring tab instead of an empty workspace.
         const shown = visibleTabs(tabsRef.current)
-        const remaining = shown.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`))
+        const remaining = shown.filter((tab) => !inTrash(tab.path))
         const previousIndex = shown.findIndex((tab) => tab.path === current)
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
-      })
+      }
+      leaveGoneNotes(inTrash, nextOf(activePathRef.current))
+      forgetWorkspacePaths(path)
+      setActivePath(nextOf)
       // The file is in the trash for good now. A scan from before may have listed the row again, and a tree that cannot
       // be read right now must neither keep it nor lose the undo.
       treeSyncRef.current!.patch(pruneTreePath(treeRef.current, path))
@@ -8367,6 +8418,7 @@ export default function App({ startupBootstrap }: AppProps) {
           syncEngine.markGone(syncPath, [])
           // As after a trash that worked: a new note of this name is not the shared one.
           dropShares?.()
+          leaveGoneNotes((one) => one === path || one.startsWith(`${path}/`), null)
           setTabs((current) => current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`)))
           setActivePath((current) => (current && (current === path || current.startsWith(`${path}/`)) ? null : current))
         })()
@@ -8379,7 +8431,7 @@ export default function App({ startupBootstrap }: AppProps) {
         setMutatingEntryPaths((current) => current.filter((entryPath) => entryPath !== path))
       }
     }
-  }, [flushDocumentLayers, flushPendingEntry, forgetPageStats, forgetWorkspacePaths, refreshTree, remapNotePaperPaths, showTrashUndo, toast])
+  }, [flushDocumentLayers, flushPendingEntry, forgetPageStats, forgetWorkspacePaths, leaveGoneNotes, refreshTree, remapNotePaperPaths, saveLateInk, showTrashUndo, toast])
 
   /** Several entries from a multi-selection: one batch toast with one Undo for all of them. */
   const trashEntries = useCallback(async (paths: string[]) => {
