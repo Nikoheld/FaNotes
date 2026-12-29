@@ -790,7 +790,7 @@ class FanoteMigration(
         if (file.startsWith(PDF_SIDE_DIR)) return true
         // A drawing with typed text is never the PDF's; beside a text it may be the text's, and in doubt it counts.
         return if (item.kind == FanoteKind.PDF.id) hasNoTypedText(file) && textsBeside(file).none { claimsFile(it, file) } && !ofConvertedText(file)
-        else claimsFile(item.main, file) || !hasNoTypedText(file)
+        else claimant(textsBeside(file), file)?.equals(item.main, true) ?: (claimsFile(item.main, file) || !hasNoTypedText(file))
     }
 
     /** Whether the copy the list names for [file] is really there, with the bytes the note was planned with. */
@@ -1012,8 +1012,8 @@ class FanoteMigration(
         readers != null && (readers[file]?.any { it !in own } ?: false)
 
     /**
-     * The .famd belongs to the text whose prose it mirrors, else to the PDF, else to the first text (11.3 collisions; the
-     * desktop has the same rule in `companionOwnerOf`). Null: it was made on a PDF that is not here (copied before it) and
+     * The .famd belongs to the text that claims it ([claimant]), else to the PDF, else to the first text (11.3 collisions;
+     * the desktop has the same rule in `companionOwnerOf`). Null: it was made on a PDF that is not here (copied before it) and
      * is no drawing of the text beside it, so it stays loose until its PDF comes (desktop: `waitsForPdf`).
      *
      * One that a converted note of the other kind holds byte for byte is what is left of that note (a run elsewhere stopped
@@ -1023,11 +1023,11 @@ class FanoteMigration(
         staysLoose(prose, famd) -> null
         prose.isEmpty() -> pdf?.takeUnless { isLeftover(famd, ofPdf = false) } ?: famd.takeUnless { madeOnPdf(famd) && besideConvertedText(famd) }
         pdf == null && prose.size == 1 -> when {
-            mirrors(prose.first(), famd) -> prose.first()
+            claimsFile(prose.first(), famd) -> prose.first()
             isLeftover(famd, ofPdf = true) -> famd
             else -> prose.first().takeUnless { madeOnPdf(famd) }
         }
-        else -> prose.firstOrNull { mirrors(it, famd) }
+        else -> claimant(prose, famd)
             ?: pdf?.takeUnless { isLeftover(famd, ofPdf = false) }
             ?: prose.first().takeUnless { madeOnPdf(famd) }
     }
@@ -1085,9 +1085,13 @@ class FanoteMigration(
     /** The `.famd` text [famd] repeats the note's [prose], or carries its ink line. */
     private fun claims(prose: String, famd: String): Boolean {
         if (famdMirrors(prose, famd)) return true
-        val id = noteInkId(prose) ?: return false
-        return noteInkId(stripFamdPayload(famd)) == id || runCatching { parseFamd(famd, unpackPoints = false).payload?.obj("ink")?.string("id") }.getOrNull() == id
+        val ids = inkLines(prose).ifEmpty { return false }
+        return inkLines(stripFamdPayload(famd)).any { it in ids } || runCatching { parseFamd(famd, unpackPoints = false).payload?.obj("ink")?.string("id") }.getOrNull() in ids
     }
+
+    /** Of the [prose] texts of one name the one the `.famd` belongs to: the one it repeats, else the one that names its drawing. */
+    private fun claimant(prose: List<String>, famd: String): String? =
+        prose.firstOrNull { mirrors(it, famd) } ?: prose.firstOrNull { claimsFile(it, famd) }
 
     private fun claimsFile(prosePath: String, famdPath: String): Boolean {
         return claims(textOf(prosePath) ?: return false, textOf(famdPath) ?: return false)
@@ -1393,12 +1397,15 @@ class FanoteMigration(
         val unchanged = item.legacy.all { (file, planned) -> hash(file) == planned } &&
             !(item.main.endsWith(".pdf", true) && side !in item.legacy && exists(side))
         val same = unchanged && readWith[item.main]?.let { (arrived, files) -> arrived == picturesArrived && files == item.legacy.keys } == true
-        val companion = if (item.main == famd) present(".md", ".markdown", ".pdf").isNotEmpty() else famd !in item.legacy && exists(famd)
+        /** A PDF without an archive yet, planned with ink that a text claims: by an older version, or before the text named it. */
+        fun isTextsInk(it: MigrationItem) = it.kind == FanoteKind.PDF.id && it.state == MigrationItemState.PLANNED && it.contentHash == null &&
+            famd in it.legacy && famd !in it.fromBackup && present(".md", ".markdown").any { text -> claimsFile(text, famd) }
+        val companion = if (item.main == famd) present(".md", ".markdown", ".pdf").isNotEmpty() else famd !in item.legacy && exists(famd) || isTextsInk(item)
         if (same && !companion) return item
         /** Still the `.famd` of [it]: a converted note has none in the vault, and one made after its text went may be the PDF's. */
         fun holds(it: MigrationItem): Boolean = when {
             famd !in it.legacy || it.main == famd || it.state == MigrationItemState.REMOVED -> false
-            newFamd(migrationId, it) != null -> false
+            newFamd(migrationId, it) != null || isTextsInk(it) -> false
             !isGone(it.main) -> true
             // A killed run may have written its archive already: that note says so itself, when it gets its turn.
             it.state == MigrationItemState.PLANNED -> if (it !== item && exists(it.target)) throw NoAnswer(it.target) else false
@@ -1537,9 +1544,10 @@ class FanoteMigration(
     private fun isStillItsFamd(migrationId: String, item: MigrationItem, famd: String): Boolean {
         val texts = textsBeside(famd)
         if (item.main.endsWith(".pdf", true)) return hasNoTypedText(famd) && texts.none { claimsFile(it, famd) } && !ofConvertedText(famd)
-        if (item.main in texts && claimsFile(item.main, famd) || mirroredBefore(migrationId, item, famd)) return true
+        claimant(texts, famd)?.let { return it.equals(item.main, true) }
+        if (mirroredBefore(migrationId, item, famd)) return true
         // Beside a PDF, or where one went, ink that does not repeat the text is not the text's.
-        return !exists(famd.substringBeforeLast('.') + ".pdf") && !ofConvertedPdf(famd) && texts.none { it != item.main && mirrors(it, famd) }
+        return !exists(famd.substringBeforeLast('.') + ".pdf") && !ofConvertedPdf(famd)
     }
 
     /** Whether [famd] repeats the text [item] had when its files were looked at, or carries its ink line. */
@@ -1558,7 +1566,7 @@ class FanoteMigration(
         if (file != item.main && !(pdf && file.startsWith(PDF_SIDE_DIR))) return false
         if (isGone(item.main)) return false
         val famd = newFamd(migrationId, item)?.takeIf(::exists) ?: return false
-        return if (pdf) hasNoTypedText(famd) && textsBeside(famd).none { mirrors(it, famd) } && !ofConvertedText(famd) else mirrors(file, famd)
+        return if (pdf) hasNoTypedText(famd) && textsBeside(famd).none { claimsFile(it, famd) } && !ofConvertedText(famd) else mirrors(file, famd)
     }
 
     /** The note itself goes first, its `.famd` last (desktop order): without the note, a `.famd` found there is a new one. */
@@ -2557,8 +2565,10 @@ class FanoteMigration(
 
     /**
      * Whether the `.famd` at the place of [back] holds everything [back] has, strokes included, and more. For a PDF's own
-     * also: no text of the name claims it. For a text's beside an `X.pdf`: it repeats the note's text. Never side pages: a PDF that keeps its name comes to lie beside a text of the
-     * name again, whose handwriting the next run would have to tell from the PDF's.
+     * also: no text of the name claims it. For a text's: no other text has the better claim (as [claimant] says), and beside
+     * an `X.pdf` the note's text claims it, as it goes back and not as a file of its name in the vault says. Never side
+     * pages: a PDF that keeps its name comes to lie beside a text of the name again, whose handwriting the next run would
+     * have to tell from the PDF's.
      */
     private fun goesOn(item: MigrationItem, back: Back, all: List<Back>): Boolean {
         if (back.shared || !back.path.endsWith(FAMD_EXTENSION, true) || back.path.startsWith(PDF_SIDE_DIR)) return false
@@ -2568,9 +2578,12 @@ class FanoteMigration(
         if (!inkHasMarks(runCatching { parseFamd(older).payload }.getOrNull())) return false
         if (!famdHoldsAll(older, textOf(back.path) ?: return false)) return false
         if (item.main.endsWith(".pdf", true)) return textsBeside(back.path).none { claimsFile(it, back.path) }
-        if (!exists(back.path.substringBeforeLast('.') + ".pdf")) return true
+        val famd = textOf(back.path) ?: return false
         val prose = all.firstOrNull { it.path == item.main }?.open?.invoke()?.use { it.readBytes().decodeToString() } ?: return false
-        return famdMirrors(prose, textOf(back.path) ?: return false)
+        val texts = (textsBeside(back.path).filterNot { it.equals(item.main, true) }.map { it to textOf(it).orEmpty() } + (item.main to prose))
+            .sortedBy { (path, _) -> path.endsWith(".markdown", true) }
+        val claimant = texts.firstOrNull { (_, text) -> famdMirrors(text, famd) } ?: texts.firstOrNull { (_, text) -> claims(text, famd) }
+        return if (claimant == null) !exists(back.path.substringBeforeLast('.') + ".pdf") else claimant.first == item.main
     }
 
     /**
