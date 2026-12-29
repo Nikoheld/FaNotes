@@ -1,4 +1,4 @@
-export function needsWindowsName(name: string): boolean
+export function isUnsafeWindowsName(name: string): boolean
 export function windowsName(name: string, slot?: number): string
 export function originalName(name: string): string
 export function originalPath(path: string): string

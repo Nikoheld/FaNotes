@@ -168,6 +168,32 @@ try {
   assert.deepEqual(names(), [moon, ...others].sort())
   assert.deepEqual(b.getState().failed, [])
 
+  // `~2` is a valid Windows name that synced before: a file that has it keeps it, and there is no second copy.
+  fs.mkdirSync(join(vault, 'Alt'))
+  await put('Alt/Plan~2.md', '# Alt\n')
+  await sync(b, a)
+  assert.equal(source.text('Alt/Plan~2.md'), '# Alt\n')
+  source.put('Alt/Plan~2.md', '# Von Linux\n')
+  await sync(a, b)
+  assert.equal(Buffer.from(await host.read('Alt/Plan~2.md')).toString(), '# Von Linux\n')
+  await put('Alt/Plan~2.md', '# Von Windows\n')
+  await sync(b, a)
+  assert.equal(source.text('Alt/Plan~2.md'), '# Von Windows\n')
+  assert.deepEqual((await host.scan()).map(({ path }) => path).filter((path) => path.startsWith('Alt/')), ['Alt/Plan~2.md'])
+
+  // The empty pages of a PDF stay with it, also beside its case twin, whichever file comes first.
+  source.put('.fanotes/pdf-side/Wald?/Karte.pdf.famd', 'big')
+  source.put('.fanotes/pdf-side/wald?/karte.pdf.famd', 'small')
+  await sync(a, b)
+  source.put('wald?/karte.pdf', 'small pdf')
+  source.put('Wald?/Karte.pdf', 'big pdf')
+  await sync(a, b)
+  const placed = Object.fromEntries(await pathPairs())
+  for (const [name, text] of [['Wald?/Karte.pdf', 'big'], ['wald?/karte.pdf', 'small']]) {
+    assert.equal(Buffer.from(await host.read(placed[name])).toString(), text + ' pdf')
+    assert.equal(Buffer.from(await host.read('.fanotes/pdf-side/' + placed[name] + '.famd')).toString(), text)
+  }
+
   const created = safeEntryName('Fern?.md', '', { windows: true })
   const folder = safeEntryName('Wald:', '', { windows: true })
   await put(created, '# Neu\n')

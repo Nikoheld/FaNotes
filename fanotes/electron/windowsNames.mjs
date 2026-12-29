@@ -10,7 +10,10 @@ pairs.push(['.', '．'], [' ', '␠'], ['~', '～'])
 const substitute = new Map(pairs)
 const original = new Map(pairs.map(([a, b]) => [b, a]))
 
-export const needsWindowsName = (name) => !name || /[<>:"|?*\0-\x1f]|[. ]$|~\d/u.test(name) || devices.test(name.split('.')[0].trim())
+/** Windows cannot store this name. */
+export const isUnsafeWindowsName = (name) => !name || /[<>:"|?*\0-\x1f]|[. ]$/u.test(name) || devices.test(name.split('.')[0].trim())
+/** `~1` can address another entry by its short name, so an arriving name gets a mapped one. A file that already has it on this disk keeps it. */
+const needsWindowsName = (name) => isUnsafeWindowsName(name) || /~\d/u.test(name)
 
 export function windowsName(name, slot = 0) {
   if (!slot && !needsWindowsName(name)) return name
@@ -45,7 +48,7 @@ export function originalName(name) {
 export const isWindowsAlias = (name) => originalName(name) !== name
 export const hiddenEntry = (name) => name.startsWith('.') && !isWindowsAlias(name)
 export const originalPath = (path) => path.includes('.fnw') ? path.split('/').map(originalName).join('/') : path
-export const windowsPath = (path) => path.split('/').map((name) => windowsName(name)).join('/')
+export const windowsPath = (path) => path.split('/').map((name) => isUnsafeWindowsName(name) ? windowsName(name) : name).join('/')
 
 /** Keys are vault paths in either spelling. Shared documents (colours, former names) only ever hold the original one. */
 export class OriginalPathMap extends Map {
@@ -92,7 +95,7 @@ export class WindowsNames {
       local = prefix + name
       logical = parent + originalName(name)
       const key = logical
-      if (!this.#paths.has(key) && !needsWindowsName(name)) this.#paths.set(key, local)
+      if (!this.#paths.has(key) && !isUnsafeWindowsName(name)) this.#paths.set(key, local)
       this.#used.add(foldName(local))
       if (i === parts.length - 1 && family.test(name)) {
         const stem = local.replace(family, '')

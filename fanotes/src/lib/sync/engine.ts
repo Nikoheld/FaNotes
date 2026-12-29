@@ -23,7 +23,7 @@ import { isAnotherNote, madeAtAnotherTime } from '../fanote/noteDate'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
-import { needsWindowsName, originalPath, WindowsNames } from '../../../electron/windowsNames.mjs'
+import { isUnsafeWindowsName, originalPath, WindowsNames } from '../../../electron/windowsNames.mjs'
 import { stateShowsSync, storedStateShowsSync } from '../../../electron/syncHistory.mjs'
 
 /** True when the `.fanote` stores the original `document.pdf` (a PDF note). */
@@ -406,7 +406,7 @@ export type SyncPathOptions = {
   foldCase?: boolean
 }
 
-export const isWindowsUnsafeSyncName = needsWindowsName
+export const isWindowsUnsafeSyncName = isUnsafeWindowsName
 
 /** A note, PDF note or shared metadata file. Everything else is an attachment. */
 export const isNoteSyncPath = (path: string) => (
