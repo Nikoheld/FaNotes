@@ -37,7 +37,7 @@ export const strokeUnit = (boxes: readonly InkBox[]) => {
   return Math.max(2, quantile(heights.filter((value) => value >= tall * 0.4), 0.5))
 }
 
-const enclosing = (boxes: readonly InkBox[], strokes: readonly number[]): LineGroup => {
+export const enclosing = (boxes: readonly InkBox[], strokes: readonly number[]): LineGroup => {
   const group = { strokes: [...strokes].sort((first, second) => first - second), minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, bodyHeight: 0 }
   for (const index of strokes) {
     group.minX = Math.min(group.minX, boxes[index].left)
@@ -511,7 +511,7 @@ const sharedHeight = (first: LineGroup, second: LineGroup) => (
  * Top to bottom, parts of one row left to right. Parts are in one row when they stand side by side and share half of their
  * height; their centres say little, a single descender moves them.
  */
-const byRows = (lines: LineGroup[]) => {
+export const byRows = (lines: LineGroup[]) => {
   const rows: LineGroup[][] = []
   for (const line of [...lines].sort((first, second) => first.minY + first.maxY - second.minY - second.maxY)) {
     const row = rows.at(-1)
@@ -565,7 +565,7 @@ const wordCount = (boxes: readonly InkBox[], line: LineGroup) => {
 }
 
 /** At least three common rows, entries of at most two words, and single words in one column: `der Hund | dog`. */
-const isWordList = (boxes: readonly InkBox[], left: readonly LineGroup[], right: readonly LineGroup[]) => {
+export const isWordList = (boxes: readonly InkBox[], left: readonly LineGroup[], right: readonly LineGroup[]) => {
   const [few, many] = left.length <= right.length ? [left, right] : [right, left]
   const level = few.filter((line) => many.some((other) => sharedHeight(line, other) >= 0.5)).length
   if (level < 3 || level * 3 < few.length * 2) return false
@@ -573,9 +573,10 @@ const isWordList = (boxes: readonly InkBox[], left: readonly LineGroup[], right:
   return most(left, 2) && most(right, 2) && (most(left, 1) || most(right, 1))
 }
 
-export const repairInkLines = (boxes: readonly InkBox[], lines: LineGroup[]): LineGroup[] => {
+/** `drawn`: the strokes of the page that are no writing; the lines of a grid among them tell a table. */
+export const repairInkLines = (boxes: readonly InkBox[], lines: LineGroup[], drawn: readonly InkBox[] = []): LineGroup[] => {
   const lineHeight = typicalLineHeight(boxes, lines)
   const split = lines.flatMap((line) => splitStacked(boxes, line, lineHeight))
-  const rules = boxes.filter((box) => width(box) >= lineHeight * 4 && height(box) <= width(box) * 0.08)
+  const rules = [...boxes, ...drawn].filter((box) => width(box) >= lineHeight * 4 && height(box) <= width(box) * 0.08)
   return inReadingOrder(boxes, settleMarks(boxes, joinPieces(boxes, split)), rules)
 }
