@@ -27,6 +27,14 @@ process.env.FANOTES_SYNC_DIR = dataDirectory
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
+if (process.platform === 'win32') {
+  // The server runs on Linux only. It flushes folders and read-only handles, which Windows refuses with EPERM.
+  const handle = await fs.promises.open(fileURLToPath(import.meta.url))
+  const files = Object.getPrototypeOf(handle)
+  await handle.close()
+  const flush = files.sync
+  files.sync = function sync() { return flush.call(this).catch((error) => { if (error.code !== 'EPERM') throw error }) }
+}
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
 httpServer.on('request', async (request, response) => {
   const url = new URL(request.url, 'http://localhost')
