@@ -312,8 +312,9 @@ class FanoteResumeKeepsInkTest {
             val ofItsOwn = !setup.hasPdf && FanoteKind.FAMD in kinds(id)
             assertTrue(owner in kinds(id) || null in kinds(id) || ofItsOwn || writer == Writer.ERASED_AND_ONE_MORE_BY_SYNC || !written.moreMet, "$message: $id is not with its $owner nor loose but in ${kinds(id)}")
         }
-        // What stays loose beside a converted note is named by the run.
-        if (vault.io.exists("X.famd")) assertTrue(failed.any { it.first == "X.famd" }, "$message: X.famd stays and no run says so: $failed")
+        // What stays loose beside a converted note is named by the run; of an unclear name (11.3) a note is.
+        val unclear = failed.any { it.first in listOf("X.md", "X.pdf") && "not certain whose the handwriting is" in it.second }
+        if (vault.io.exists("X.famd")) assertTrue(failed.any { it.first == "X.famd" } || unclear, "$message: X.famd stays and no run says so: $failed")
         written.sideMore?.let { id ->
             assertTrue(FanoteKind.MARKDOWN !in kinds(id), "$message: side pages in a text note")
             // Without the list nobody knows of them: they stay where they are.
