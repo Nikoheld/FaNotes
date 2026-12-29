@@ -97,12 +97,13 @@ const stateOf = async ({ name, kind }) => {
   const shown = file(`${name}.${kind.startsWith('PDF') ? 'pdf' : 'md'}`)
   const modified = archivesMode ? (await store.readFanoteFile(file(`${name}.fanote`))).archive.manifest.modified : fs.existsSync(shown) ? fs.statSync(shown).mtime.toISOString() : null
   // Which part of an archive is another one. The preview is a picture the app makes of the note by itself: here it takes the place
-  // of the converter's placeholder once, and the sync sends that. Everything else has to be the same.
+  // of the converter's placeholder once, and the sync sends that. Everything else has to be the
+  // same, but for the name of the program that wrote the archive.
   const parts = {}
   if (archivesMode) {
     const { archive } = await store.readFanoteFile(file(`${name}.fanote`))
     for (const entry of archive.names) parts[entry] = hash(Buffer.from(await archive.read(entry)))
-    const { preview: _preview, entries: { 'preview.pdf': _picture, ...entries } = {}, ...manifest } = archive.manifest
+    const { preview: _preview, generator: _writer, entries: { 'preview.pdf': _picture, ...entries } = {}, ...manifest } = archive.manifest
     parts.manifest = JSON.stringify({ ...manifest, entries })
   }
   const { markdown = null, payload = null } = part === null ? {} : famd.parseFamd(part)
