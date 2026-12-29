@@ -179,7 +179,7 @@
   {"name": "Shared corners, layers and animation lengths (no new loose values)", "run": "npm run check:style-tokens", "seconds": 1},
   {"name": "Sharing a note with another person; no needless copy, no extra empty line", "run": "node scripts/check-user-share-e2e.mjs", "seconds": 100},
   {"name": "Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)", "run": "npm run check:qol-shell", "seconds": 1},
-  {"name": "Small daily steps in calendar, tasks and stories (new event on the shown day, search beyond the shown days, a task opened from the week, type and priority changed later, find and replace in a story)", "run": "npm run check:school-qol", "seconds": 12},
+  {"name": "Small daily steps in calendar, tasks and stories (new event on the shown day and in the calendar used last, a due task ticked in the calendar, search beyond the shown days, a task opened from the week, type and priority changed later, find and replace in a story)", "run": "npm run check:school-qol", "seconds": 18},
   {"name": "Snow theme (palette, snow layer guard, appearance rows)", "run": "npm run check:snow-theme", "seconds": 1},
   {"name": "Spelling languages (German, French, vocabulary pairs, Italian) while typing", "run": "npm run check:spelling-languages-desktop || { echo \"::warning::spelling languages check failed once; retrying\"; npm run check:spelling-languages-desktop; }", "seconds": 34},
   {"name": "Spelling quality (Swiss text, autocorrect, Backspace undo) while typing", "run": "npm run check:spelling-quality-desktop || { echo \"::warning::spelling quality check failed once; retrying\"; npm run check:spelling-quality-desktop; }", "seconds": 63},
