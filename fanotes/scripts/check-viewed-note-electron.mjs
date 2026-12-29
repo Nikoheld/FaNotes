@@ -4,7 +4,7 @@
 //   - the text is the same to the last byte (no last line ending, blank lines at the end, CRLF, spaces, a byte order mark), and the
 //     handwriting part differs by the page statistics alone; no paper style, no other time, no file that was not there
 //   - the text file is not written and the note is not uploaded again
-//   - an edit of nothing but the end of the text is one: blank lines taken away stay away, also when the note is left at once
+//   - an edit at the very end of the text is saved, also when the note is left at once, and stays when the note is looked at again
 //   - another program changes the text while the note is open, 3 s or right before it is left: its text stays, no conflict copy
 // FANOTES_VIEW_REPORT=1 prints the table and never fails (for a run against an older build).
 // Needs `vite build`, xvfb-run, openssl and playwright-core (PLAYWRIGHT_CORE).
@@ -24,7 +24,7 @@ try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { c
 
 // The account is converted to .fanote as in a released version.
 if (archivesMode) process.env.FANOTES_FANOTE_MIGRATION = '1'
-process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 500, previewIdleMs: 60_000, previewRetryMs: 60_000, closeCleanAfterMs: 600_000 })
+process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 500, previewIdleMs: 900_000, previewRetryMs: 900_000, closeCleanAfterMs: 600_000 })
 const require = createRequire(import.meta.url)
 const famd = require('../electron/famd.cjs')
 const store = require('../electron/fanote-store.cjs')
@@ -70,9 +70,15 @@ for (const note of NOTES) {
   if (note.kind.startsWith('PDF')) fs.writeFileSync(file(`${note.name}.pdf`), makePdf(['[0 0 595 842]'], note.name))
   if (note.kind === 'PDF + .famd') fs.writeFileSync(file(`${note.name}.famd`), (note.foreign ? foreign : companion)(''))
 }
-const EDITED = ['Ende weg', 'Ende weg knapp', 'Ende weg Tinte', 'Ende dazu']
-for (const name of EDITED) {
-  fs.writeFileSync(file(`${name}.md`), `${body(name)}${name === 'Ende dazu' ? '\n' : '\n\n\n\n'}`)
+/** What somebody does at the end of the text, and the last line after it. The editor does not show blank lines a file ends with. */
+const EDITED = {
+  'Ende Wort': { type: ' mehr', last: 'Letzte Zeile mehr' }, 'Ende Wort knapp': { type: ' mehr', last: 'Letzte Zeile mehr', soon: true }, 'Ende Wort Tinte': { type: ' mehr', last: 'Letzte Zeile mehr' },
+  'Ende kuerzer': { keys: ['Backspace', 'Backspace', 'Backspace'], last: 'Letzte Ze' }, 'Ende Absatz': { keys: ['Enter', 'Enter'], type: 'Neu', last: 'Letzte Zeile\n\nNeu' },
+  // Blank lines typed at the end are never stored: a typed save ends the text with one line ending.
+  'Ende leer': { keys: ['Enter', 'Enter', 'Enter'], last: 'Letzte Zeile' },
+}
+for (const name of Object.keys(EDITED)) {
+  fs.writeFileSync(file(`${name}.md`), `${body(name)}\n\n\n\n`)
   if (name.endsWith('Tinte')) fs.writeFileSync(file(`${name}.famd`), companion(body(name)))
 }
 for (const name of FOREIGN) {
@@ -90,10 +96,19 @@ const stateOf = async ({ name, kind }) => {
   const part = (await readNoteBytes(profile.vault, `${name}.famd`))?.toString('utf8') ?? null
   const shown = file(`${name}.${kind.startsWith('PDF') ? 'pdf' : 'md'}`)
   const modified = archivesMode ? (await store.readFanoteFile(file(`${name}.fanote`))).archive.manifest.modified : fs.existsSync(shown) ? fs.statSync(shown).mtime.toISOString() : null
+  // Which part of an archive is another one. The preview is a picture the app makes of the note by itself: here it takes the place
+  // of the converter's placeholder once, and the sync sends that. Everything else has to be the same.
+  const parts = {}
+  if (archivesMode) {
+    const { archive } = await store.readFanoteFile(file(`${name}.fanote`))
+    for (const entry of archive.names) parts[entry] = hash(Buffer.from(await archive.read(entry)))
+    const { preview: _preview, entries: { 'preview.pdf': _picture, ...entries } = {}, ...manifest } = archive.manifest
+    parts.manifest = JSON.stringify({ ...manifest, entries })
+  }
   const { markdown = null, payload = null } = part === null ? {} : famd.parseFamd(part)
   const { pageStats, ...fields } = payload ?? {}
   const rest = Object.fromEntries(Object.entries(fields).sort(([a], [b]) => a.localeCompare(b)))
-  return { text: hash(text), part: payload && JSON.stringify([markdown, rest]), rest, dwell: pageStats?.dwellMs ?? 0, modified }
+  return { text: hash(text), part: payload && JSON.stringify([markdown, rest]), rest, dwell: pageStats?.dwellMs ?? 0, modified, parts }
 }
 const historyOf = (name) => {
   const folder = file('.fanotes/history')
@@ -190,7 +205,8 @@ try {
     const keys = [...new Set([...Object.keys(was.rest), ...Object.keys(now.rest)])].filter((key) => JSON.stringify(was.rest[key]) !== JSON.stringify(now.rest[key]))
     console.log(`VIEWED ${label}: text ${was.text === now.text ? 'same' : 'CHANGED'}, handwriting part ${was.part === now.part ? 'same' : `CHANGED (${keys.join(', ') || 'text'})`}, date ${was.modified === now.modified ? 'same' : 'NEW'}, versions ${was.history} -> ${now.history}, on the server ${was.sent} -> ${now.sent}, seconds seen ${Math.round(now.dwell / 1000)}`)
     ok(`${label}: only the page statistics are new`, was.text === now.text && was.part === now.part)
-    ok(`${label}: the same date, no upload`, was.modified === now.modified && was.sent === now.sent)
+    const other = [...new Set([...Object.keys(was.parts), ...Object.keys(now.parts)])].filter((key) => was.parts[key] !== now.parts[key])
+    ok(`${label}: the same date, no upload`, was.modified === now.modified && (was.sent === now.sent || other.join() === 'preview.pdf'), other.map((key) => `${key}: ${was.parts[key]} -> ${now.parts[key]}`).join(' | '))
     // The history may take the note as it is, to be there before a later change; never a second time for the same visit.
     ok(`${label}: at most one version in the history, of this very text`, now.history <= was.history + 1)
     // Otherwise the check looks at a save that never came. Statistics alone do not make the app pack a .fanote, and a .md or a
@@ -200,35 +216,22 @@ try {
   const added = fs.readdirSync(profile.vault).filter((name) => !others.has(name))
   ok('looking makes no new file', added.length === 0, added.join(', '))
 
-  // Somebody edits the end of the text and nothing else.
+  // Somebody writes at the end of the text and nowhere else.
   const textNow = async (name) => (await readNoteBytes(profile.vault, `${name}.md`)).toString('utf8')
-  for (const name of EDITED) {
-    const was = await textNow(name)
+  for (const [name, edit] of Object.entries(EDITED)) {
+    const wanted = `${body(name).replace(/Letzte Zeile$/u, '')}${edit.last}\n`
     await view(name, async () => {
       await page.waitForFunction((title) => document.querySelector('.unified-paper .cm-content')?.textContent.includes(title), name, { timeout: 20_000 })
       await page.locator('.unified-paper .cm-line', { hasText: 'Letzte Zeile' }).first().click()
       await page.keyboard.press('Control+End')
-      for (let key = 0; key < (name === 'Ende dazu' ? 3 : 8); key += 1) {
-        const atText = name !== 'Ende dazu' && await page.evaluate(() => document.querySelector('.unified-paper .cm-content')?.lastElementChild?.textContent !== '')
-        if (atText) break
-        await page.keyboard.press(name === 'Ende dazu' ? 'Enter' : 'Backspace')
-      }
-      if (name.includes('knapp')) return
-      await sleep(4500)
+      for (const key of edit.keys ?? []) await page.keyboard.press(key)
+      if (edit.type) await page.keyboard.type(edit.type)
+      if (!edit.soon) await sleep(4500)
     })
-    const wanted = `${body(name)}\n`
-    if (name === 'Ende dazu') {
-      await page.keyboard.press('Escape')
-      await sleep(2500)
-      console.log(`TYPED ${name}: ${JSON.stringify(was.slice(-8))} -> ${JSON.stringify((await textNow(name)).slice(-8))}`)
-      ok(`${name}: blank lines typed at the end lose no text`, (await textNow(name)).startsWith(body(name)))
-      continue
-    }
-    const saved = await until(async () => await textNow(name) === wanted, 'the edit is in the file', 15_000).then(() => true, () => false)
-    ok(`${name}: blank lines taken away at the end are saved`, was !== wanted && saved, JSON.stringify((await textNow(name)).slice(-20)))
+    ok(`${name}: the edit at the end is saved`, await until(async () => await textNow(name) === wanted, 'the edit is in the file', 15_000).then(() => true, () => false), JSON.stringify((await textNow(name)).slice(-24)))
     await view(name)
     await sleep(2500)
-    ok(`${name}: and stay away when the note is looked at again`, await textNow(name) === wanted, JSON.stringify((await textNow(name)).slice(-20)))
+    ok(`${name}: and stays when the note is looked at again`, await textNow(name) === wanted, JSON.stringify((await textNow(name)).slice(-24)))
   }
 
   // Another program (the sync client of a folder, an editor) replaces the text while the note is on the screen.
