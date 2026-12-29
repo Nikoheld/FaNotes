@@ -3309,6 +3309,7 @@ internal fun SplitPane(
                 InkSurfaceView(context).apply {
                     session = model.splitSession
                     splitPane = true
+                    notesSheet = model::splitHasSheet
                     showMarkdown = true
                     onChanged = { model.splitChanged() }
                 }
@@ -4024,6 +4025,7 @@ private fun PageSurface(
             page.ink.onErased = { model.recordErasedStrokes(it) }
             page.ink.onInkNotice = { inkNotice = it }
             page.ink.onDismissInkNotice = { inkNotice = null }
+            page.ink.notesSheet = model::noteHasSheet
             page.ink.onPageGrew = { prevWidth, prevHeight, nextWidth, nextHeight, padX, padY ->
                 model.pageGrew(prevWidth, prevHeight, nextWidth, nextHeight, padX, padY)
             }
