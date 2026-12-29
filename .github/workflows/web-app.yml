@@ -3,7 +3,8 @@ name: Web app end-to-end
 # The browser build (fanotes.fasrv.ch/notes/) in a real Chromium: setup,
 # persistence, worksheet image import, AI provider panel, backup UI, PWA cache
 # and offline restart (check-web-app.cjs), plus the read-only .fanote view and
-# the service worker routing, and one note open in two tabs (check-web-two-tabs.mjs). Never builds a release or deploys.
+# the service worker routing, and one note open in two tabs (check-web-two-tabs.mjs),
+# and notes that are only looked at (check-viewed-note-web.mjs). Never builds a release or deploys.
 on:
   pull_request:
     paths:
@@ -12,6 +13,7 @@ on:
       - 'fanotes/scripts/check-i18n.cjs'
       - 'fanotes/scripts/check-fanote-web.mjs'
       - 'fanotes/scripts/check-web-two-tabs.mjs'
+      - 'fanotes/scripts/check-viewed-note-web.mjs'
       - 'fanotes/scripts/check-pwa-sw.mjs'
       - 'fanotes/scripts/build-web-pwa.mjs'
       - 'fanotes/resources/i18n/**'
@@ -64,6 +66,7 @@ jobs:
           node scripts/check-web-app.cjs
           npm install --prefix "$RUNNER_TEMP/pw" --no-audit --no-fund playwright-core@1.65.0
           PLAYWRIGHT_CORE="$RUNNER_TEMP/pw/node_modules/playwright-core/index.mjs" node scripts/check-web-two-tabs.mjs
+          PLAYWRIGHT_CORE="$RUNNER_TEMP/pw/node_modules/playwright-core/index.mjs" node scripts/check-viewed-note-web.mjs
       - name: Every interface language in Chromium
         run: |
           export FANOTES_CHROMIUM="$(command -v google-chrome || command -v chromium)"

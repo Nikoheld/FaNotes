@@ -24,7 +24,7 @@ data class ShareFiles(
  * one name share `X.famd`: whose it is, 11.3 says ([famdName]). It stays out only where it is certainly another one's, as in the
  * computer and web app (`shareOwner.ts`): while it is unclear, a PDF shows it too, so its link does (11.6 has "alone" there, for when
  * the PDF does not show it any more). Throws while a file of the name cannot be read: nothing is sent then.
- * [awaited] as for [famdOwner].
+ * [awaited] as for [famdOwner]. A PDF that is an archive already counts too ([inkLeftToConvertedPdf]).
  */
 fun shareFilesOf(io: VaultIo, main: String, awaited: Collection<String> = emptyList()): ShareFiles {
     val files = looseContentFiles(io, main)
@@ -33,12 +33,18 @@ fun shareFilesOf(io: VaultIo, main: String, awaited: Collection<String> = emptyL
     if (isFanotePath(main)) return ShareFiles(files - ENTRY_NOTE_FAMD, famdStays = true)
     fun with(famd: String) = if (files[ENTRY_NOTE_FAMD] == famd) files else files + (ENTRY_NOTE_FAMD to famd)
     val without = files - ENTRY_NOTE_FAMD
+    val pdf = main.endsWith(".pdf", ignoreCase = true)
     val name = famdName(io, main, awaited, onlyAsked = true)
-        ?: return companionPath(main, FAMD_EXTENSION).let { ShareFiles(if (io.exists(it)) with(it) else without) }
+    if (name == null) {
+        val famd = companionPath(main, FAMD_EXTENSION)
+        if (!io.exists(famd)) return ShareFiles(without)
+        // The PDF of the name can be an archive by now, and the file still be its handwriting.
+        val inkLeftOut = (if (pdf) null else inkLeftToConvertedPdf(io, main, famd)) ?: return ShareFiles(with(famd))
+        return ShareFiles(without, inkLeftOut = inkLeftOut, famdStays = true)
+    }
     val answer = name.answer
     if (answer.unreadable) throw java.io.IOException("Whose handwriting the name of $main has cannot be read")
     val famd = name.famd ?: return ShareFiles(without, shared = true)
-    val pdf = main.endsWith(".pdf", ignoreCase = true)
     // Certainly another one's. While it is unclear, it goes along with both: the PDF still shows it too.
     val another = when (answer.owner) {
         FamdSide.NOTE -> pdf || !name.goesWithNote(main)
@@ -53,6 +59,10 @@ fun shareFilesOf(io: VaultIo, main: String, awaited: Collection<String> = emptyL
 fun stillTaken(io: VaultIo, main: String, taken: ShareFiles, awaited: Collection<String> = emptyList()): Boolean {
     if (taken.shared) return shareFilesOf(io, main, awaited) == taken
     if (main.endsWith(FAMD_EXTENSION, ignoreCase = true) || isFanotePath(main)) return true
-    val others = if (main.endsWith(".pdf", ignoreCase = true)) listOf(".md", ".markdown", ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) else listOf(".pdf")
-    return others.none { io.exists(companionPath(main, it)) } && (ENTRY_NOTE_FAMD in taken.files || !io.exists(companionPath(main, FAMD_EXTENSION)))
+    val pdf = main.endsWith(".pdf", ignoreCase = true)
+    val others = if (pdf) listOf(".md", ".markdown", ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) else listOf(".pdf")
+    if (others.any { io.exists(companionPath(main, it)) }) return false
+    if (ENTRY_NOTE_FAMD !in taken.files && !taken.famdStays) return !io.exists(companionPath(main, FAMD_EXTENSION))
+    // A text with a `.famd` beside a converted PDF: the archive or the file can have come, gone or changed.
+    return if (!pdf && (taken.famdStays || convertedPdfNameBeside(io, main))) shareFilesOf(io, main, awaited) == taken else true
 }

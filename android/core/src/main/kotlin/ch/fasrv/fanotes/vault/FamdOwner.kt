@@ -235,6 +235,53 @@ internal fun textNoteBeside(io: VaultIo, pdf: String): Boolean {
     }
 }
 
+/** What a conversion adds to the name of the PDF of `X.md`: nothing, ` (PDF)`, ` (PDF 2)` or ` (2)`, as [stemKey] compares. */
+private val CONVERTED_LABEL = Regex("""(?: \((?:pdf(?: [0-9]+)?|[0-9]+)\))?""")
+
+private fun filesBeside(io: VaultIo, note: String): List<String> {
+    val folder = parentOf(note)
+    return io.list(folder).filter { !it.directory }.map { it.path.trim('/') }.filter { parentOf(it).equals(folder, ignoreCase = true) }
+}
+
+/** The `.fanote` among [files] with a name a conversion gives the PDF of [note]'s name, in the order the computer app asks them. */
+private fun convertedNames(files: List<String>, note: String): List<String> {
+    val key = stemKey(note)
+    return files.filter { file ->
+        val stem = stemKey(file)
+        extensionOf(file) == FANOTE_EXTENSION && stem.startsWith(key) && CONVERTED_LABEL.matches(stem.substring(key.length))
+    }.sortedBy { it.substringAfterLast('/') }
+}
+
+/** An archive beside [note] can be the converted PDF of its name. Only the folder is listed; throws when it cannot be. */
+internal fun convertedPdfNameBeside(io: VaultIo, note: String): Boolean = convertedNames(filesBeside(io, note), note).isNotEmpty()
+
+/**
+ * The `.famd` at [famd] beside the loose text note [note], whose PDF may be an archive already, so that no loose PDF raises the
+ * question (11.3, "Handwriting beside a converted PDF", rule 1; `ofConvertedPdf` in the computer app). Null: it goes along as ever.
+ * Else it stays with the PDF: true when it is the PDF's, false when the typed `X.fanote` of the name claims it. Throws while a text
+ * or an archive that would tell cannot be read. No archive is opened unless the file holds marks, has no typed text and no loose
+ * text claims it.
+ */
+internal fun inkLeftToConvertedPdf(io: VaultIo, note: String, famd: String): Boolean? {
+    val path = note.trim('/')
+    val files = filesBeside(io, path)
+    val archives = convertedNames(files, path)
+    if (archives.isEmpty()) return null
+    // A `.famd` that cannot be read or is damaged is as ever: the reader of the note says so.
+    val facts = try { famdFacts(io, famd) } catch (_: Unreadable) { return null }
+    // A line that names a drawing is a mark too: the web app keeps the strokes beside the file.
+    if (!facts.marks && inkLines(facts.text).isEmpty() || typedText(facts.text).isNotEmpty()) return null
+    fun claims(text: String) = plain(text).isNotEmpty() && plain(text) == plain(facts.text) || inkLines(text).any { it in facts.ids }
+    val key = stemKey(path)
+    val loose = files.filter { extensionOf(it) != FANOTE_EXTENSION && extensionOf(it) in TEXT_ENDINGS && stemKey(it) == key }
+    if ((listOf(path) + loose).distinct().any { claims(textOfNote(io, it)) }) return null
+    fun kind(archive: String) = readable(archive) { openVaultFanote(io, archive)?.use { it.kind?.id.orEmpty() } }
+    // The first PDF settles it; one before it that cannot be read may be the PDF.
+    if (archives.none { kind(it) == FanoteKind.PDF.id }) return null
+    // The name's own `X.fanote` can be a note that claims the file: then it is that one's, not the PDF's.
+    return archives.filter { stemKey(it) == key }.none { kind(it) == FanoteKind.MARKDOWN.id && claims(textOfNote(io, it)) }
+}
+
 /**
  * Keeps [famd] byte for byte as `X (Konflikt <hash>).famd` and returns that path; throws when it cannot be kept, and the
  * change it was for is not made then. The name comes from the bytes, so two devices make one file. A file with other
