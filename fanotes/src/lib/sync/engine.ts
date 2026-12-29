@@ -3167,14 +3167,19 @@ export class SyncEngine {
         throw error
       }
     }
-    if (windows) {
-      this.state.windowsMapped = true
-      if (pending.length) {
-        const scanned = await this.host.scan()
+    if (windows) this.state.windowsMapped = true
+    // A name can have changed on this disk only (another spelling for Windows, the other Unicode form anywhere): the record
+    // follows before a version from elsewhere is written, or it would be written beside the file. Elsewhere than on Windows
+    // that takes a newer version of a file that is here, and a vault that cannot be read still gets its changes.
+    const revisions = windows ? null : new Map(Object.values(this.state.files).map((base) => [base.id, base.revision]))
+    if (revisions ? pending.some((entry) => entry.revision > (revisions.get(entry.id) ?? Infinity)) : pending.length) {
+      const scanned = windows ? await this.host.scan() : await this.host.scan().catch(() => null)
+      if (scanned) {
         this.scanCache = new Map(scanned.map((file) => [file.path, file]))
-        await this.followSpellings(scanned)
-        this.reserveWindowsNames(scanned)
+        const respelled = await this.followSpellings(scanned)
+        if (windows) this.reserveWindowsNames(scanned)
         this.twinLosers = this.findUnicodeTwins(scanned)
+        if (respelled.size) this.options?.onExternalRenames?.(respelled)
       }
     }
     if (!pending.length) return 0
@@ -3415,7 +3420,7 @@ export class SyncEngine {
     }
     const windows = this.usesWindowsNames()
     if (windows && (!isSyncablePath(meta.path, SERVER_PATHS) || meta.path.includes('\\'))) return { result: 'skipped', path: null }
-    const path = windows && knownPath && this.serverPath(knownPath).normalize('NFC') === meta.path.normalize('NFC')
+    const path = knownPath && this.serverPath(knownPath).normalize('NFC') === meta.path.normalize('NFC')
       ? knownPath : this.localPath(meta.path)
     if (windows && this.tooLong(path)) {
       this.rememberUnsupported(entry.id, meta.path)
@@ -4048,35 +4053,49 @@ export class SyncEngine {
     return to
   }
 
-  /** The last complete look at the disk before a delete, by server name; `names` is null when it failed. */
-  private diskLook: { at: number; took: number; names: Map<string, string[]> | null } | null = null
+  /** The last look at the disk before a delete: the files by server name, and what is listed but could not be examined (`placeKey`). `names` is null when it failed. */
+  private diskLook: { at: number; took: number; names: Map<string, string[]> | null; closed: readonly string[] } | null = null
 
-  /** The files here with the server name of `path`, looked up now. Null: the look failed or was not complete, so nobody knows. */
+  private placeKey(path: string) {
+    const name = this.serverPath(path)
+    return this.foldsCase() ? this.foldedPath(name) : name.normalize('NFC')
+  }
+
+  /** The files here with the server name of `path`, looked up now. Null: the look failed, or it could not examine this very place, so nobody knows. */
   private async filesOfServerName(path: string): Promise<readonly string[] | null> {
     const last = this.diskLook
+    const place = this.placeKey(path)
+    const covers = (other: string) => place === other || place.startsWith(`${other}/`)
     if (!last || Date.now() - last.at > Math.max(250, last.took * 10)) {
-      let names: Map<string, string[]> | null = null
+      let entries: readonly SyncScanEntry[] | null = null
       const started = Date.now()
-      for (let attempt = 0; attempt < 3 && !names; attempt += 1) {
+      // Something that goes while it is looked at is a rename that is running, and Windows refuses a look at a file that is just going.
+      for (let attempt = 0; attempt < 3 && (!entries || entries.some((entry) => entry.unexamined === 'gone' || (entry.unexamined && covers(this.placeKey(entry.path))))); attempt += 1) {
         if (attempt) await new Promise((resolve) => setTimeout(resolve, 100))
-        names = await this.host!.scan(undefined, true).then((entries) => this.byServerName(entries), () => null)
+        entries = await this.host!.scan(undefined, true).catch(() => null)
       }
-      this.diskLook = { at: Date.now(), took: Date.now() - started, names }
+      this.diskLook = {
+        at: Date.now(),
+        took: Date.now() - started,
+        names: entries && this.byServerName(entries.filter((entry) => !entry.unexamined)),
+        closed: (entries ?? []).filter((entry) => entry.unexamined).map((entry) => this.placeKey(entry.path)),
+      }
     }
-    const { names } = this.diskLook!
+    const { names, closed } = this.diskLook!
+    if (closed.some(covers)) return null
     return names && (names.get(this.serverPath(path).normalize('NFC')) ?? [])
   }
 
   /**
    * The only way a file is deleted on the server. It is the file of all devices, so it stays while anything here still has
    * its name, whatever the spelling on this disk: the record then moves to that file (`kept`). `unknown`: the disk could not
-   * be looked at completely; nothing is deleted, and the mark waits for the next cycle. `discarded`: the file at `path` is
+   * be looked at, or not at this place; nothing is deleted, and the mark waits for the next cycle. `discarded`: the file at `path` is
    * still there and is removed right after this.
    */
   private async deleteOnServer(path: string, base: LocalBase, discarded = false): Promise<number | 'kept' | 'unknown'> {
     const here = await this.filesOfServerName(path)
     if (!here) {
-      this.log('warn', `„${path}“ wird noch nicht auf dem Server gelöscht: Der Vault wurde unvollständig gelesen.`)
+      this.log('warn', `„${path}“ wird noch nicht auf dem Server gelöscht: Der Ordner konnte hier nicht vollständig gelesen werden.`)
       return 'unknown'
     }
     if (!discarded && here.includes(path)) {
@@ -4084,7 +4103,9 @@ export class SyncEngine {
       for (const mark of this.state!.pendingDeletes) if (path === mark || path.startsWith(`${mark}/`)) this.markedSinceScan.add(mark)
       return 'kept'
     }
-    if (here.some((other) => other !== path)) return await this.moveRecord(path, here) ? 'kept' : 'unknown'
+    // A disk that lists every name in the other Unicode form (HFS+): the file to discard is that one, not a second file.
+    const itself = discarded && !here.includes(path) && here.length === 1 && here[0].normalize('NFC') === path.normalize('NFC') && await this.exists(path)
+    if (!itself && here.some((other) => other !== path)) return await this.moveRecord(path, here) ? 'kept' : 'unknown'
     // Two records of one server file, and neither file is here: it goes only if the user took both away.
     const others = Object.entries(this.state!.files).filter(([other, record]) => other !== path && record.id === base.id)
     if (others.some(([other]) => !this.isPendingDelete(other))) {
@@ -4328,7 +4349,10 @@ export class SyncEngine {
         // be told from a new note: the old name comes back instead, a duplicate rather than a loss.
         const sent = (this.state.pendingRenames ?? []).some((item) => item.from === oldPath && item.to === newPath && item.sent)
         if (moved && old && (moved.id === old.id || moved.sha256 === old.sha256 || sent)) {
-          if (await this.deletePath(oldPath, true) === 'deleted') deletes += 1
+          const outcome = await this.deletePath(oldPath, true)
+          // Nobody could look whether the old name is still here: the rename waits, or the next push would put the old name back.
+          if (outcome === 'unknown') continue
+          if (outcome === 'deleted') deletes += 1
         } else if (moved || !this.state.files[oldPath] || !this.failures.has(newPath)) {
           // Not (or no longer) the same content under the new name: the old name comes back, nothing is deleted.
           await this.restoreVanished(oldPath)
@@ -5036,13 +5060,13 @@ export class SyncEngine {
     return more && depth === 0 ? this.uploadPath(stat, depth + 1) : 'resolved' as const
   }
 
-  private async deletePath(path: string, renamed = false): Promise<'deleted' | 'conflict' | 'skipped'> {
+  private async deletePath(path: string, renamed = false): Promise<'deleted' | 'conflict' | 'skipped' | 'unknown'> {
     if (!this.session || !this.state) return 'skipped'
     const base = this.state.files[path]
     if (!base) return 'skipped'
     try {
       const revision = await this.deleteOnServer(path, base)
-      if (typeof revision !== 'number') return 'skipped'
+      if (typeof revision !== 'number') return revision === 'unknown' ? 'unknown' : 'skipped'
       delete this.state.files[path]
       this.dropBase(base.id)
       this.noteFreed(path, revision, renamed)

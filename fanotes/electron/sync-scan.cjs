@@ -22,6 +22,8 @@ const incomplete = () => {
   return error
 }
 
+const unexamined = (out, relative, error) => out.push({ path: relative, size: 0, mtimeMs: 0, unexamined: error?.code === 'ENOENT' ? 'gone' : 'closed' })
+
 /**
  * Walks one logical folder. `directories` are the real folders behind it: the vault folder itself, or, for a
  * linked folder (folder-locations.cjs), the linked locations, which are merged like the tree does. A file that
@@ -39,8 +41,9 @@ async function scanDirectory(root, directories, logical, depth, out, linkedFolde
     try {
       entries = await fsp.readdir(directory, { withFileTypes: true })
     } catch (error) {
-      if (error?.code === 'ENOENT' && (depth > 0 || merged) && !complete) continue
-      throw incomplete()
+      if (complete && depth > 0) unexamined(out, logical, error)
+      else if (complete || error?.code !== 'ENOENT' || !(depth > 0 || merged)) throw incomplete()
+      continue
     }
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue
@@ -68,18 +71,22 @@ async function scanDirectory(root, directories, logical, depth, out, linkedFolde
     let info
     try {
       info = await fsp.lstat(slot.file)
-    } catch {
-      if (complete) throw incomplete()
+    } catch (error) {
+      if (complete) unexamined(out, relative, error)
       continue
     }
-    if (!info.isFile()) continue
+    if (!info.isFile()) {
+      if (complete) unexamined(out, relative, { code: 'ENOENT' })
+      continue
+    }
     out.push({ path: relative, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) })
   }
 }
 
 /**
  * `linkedFolders`: `{ 'Logical/Folder': [reachable real directories] }`. Throws `EINCOMPLETE` rather than leave a folder out;
- * with `complete` also when one file cannot be looked at, or something listed is gone a moment later (a rename is running).
+ * with `complete` everything below the vault folder that is listed but cannot be looked at is an entry of its own instead:
+ * `unexamined` is `gone` where it went a moment later (a rename is running), else `closed` (no permission, a bad drive).
  */
 const scanHere = async (root, linkedFolders, complete = false) => {
   const out = []

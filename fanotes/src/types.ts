@@ -1461,7 +1461,7 @@ export type FaNotesApi = {
  * Records are opaque JSON here; src/lib/addons/runtime.ts owns their shape.
  */
 /** One file as the sync engine sees the vault: path relative to the vault root with forward slashes, size and modification time (0 when unknown). */
-export type SyncScanEntry = { path: string; size: number; mtimeMs: number; /** Status-change time: moves even when an external tool restores the modification time. Optional (web build). */ ctimeMs?: number }
+export type SyncScanEntry = { path: string; size: number; mtimeMs: number; /** Status-change time: moves even when an external tool restores the modification time. Optional (web build). */ ctimeMs?: number; /** Only in a `complete` scan: listed, but it could not be looked at; `gone`: it went a moment later. A folder stands for everything in it. */ unexamined?: 'gone' | 'closed' }
 
 /**
  * What the host (Electron main or the browser vault) gives the sync engine:
