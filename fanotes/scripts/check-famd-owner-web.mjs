@@ -140,7 +140,7 @@ try {
   // The statistics of a note that is only looked at stay in this browser, by the name both share.
   for (const whose of WHOSE) {
     const name = `statistik-${whose}`
-    const stats = { ...emptyFamdPayload(), pageStats: { schemaVersion: 1, dwellMs: 61_000, updatedAt: AT } }
+    const stats = { ...emptyFamdPayload(), pageStats: { version: 1, createdAt: AT, firstOpenedAt: AT, lastOpenedAt: AT, modifiedAt: AT, dwellMs: 61_000, activeDays: ['2026-11-01'] } }
     const looked = await call('writeFile', `${name}.md`, serializeFamd(original[`${name}.md`], stats))
     const time = async (file) => Number((await call('readNotePageStats', file)).value?.dwellMs ?? 0)
     const mine = whose === 'pdf' ? 0 : 61_000
