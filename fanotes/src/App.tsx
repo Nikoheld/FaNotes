@@ -11855,7 +11855,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // The saved text carries the ink marker; keystrokes in the pane must not re-read the page.
     const { path, savedContent } = splitTab
     // `splitInkSeq`: another device changed the page, also when the text is the same.
-    return () => readSplitInk(path, savedContent, splitInkSeq > 0)
+    return (fresh = false) => readSplitInk(path, savedContent, fresh || splitInkSeq > 0)
   }, [readSplitInk, splitInkSeq, splitTab?.path, splitTab?.kind, splitTab?.savedContent])
   const splitInkRead = splitTab ? splitInkReadsRef.current.get(splitTab.path) : undefined
   const splitInkInitial = splitTab && splitInkRead?.content === splitTab.savedContent && Date.now() - splitInkRead.at <= PREPARED_INK_TTL_MS

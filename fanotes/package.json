@@ -654,6 +654,7 @@
     "check:ink-pen-down": "node scripts/check-ink-pen-down-electron.mjs",
     "check:ink-arrives": "node scripts/check-ink-arrives-electron.mjs",
     "check:ink-missed": "node scripts/check-ink-missed-electron.mjs",
+    "check:split-pen-arrives": "node scripts/check-split-pen-arrives-electron.mjs",
     "check:ink-own-note": "node scripts/check-note-moves.mjs && node scripts/check-ink-own-note-electron.mjs",
     "check:ink-undo-cap": "node scripts/check-ink-undo-cap.mjs",
     "check:ink-undo-changed-elsewhere-electron": "node scripts/check-ink-undo-changed-elsewhere-electron.mjs",
