@@ -1,12 +1,13 @@
 // Is a folder still the one that was seen before, or only an empty one where a drive used to be? Used to decide whether
 // an entry that cannot be found is certainly gone (main.cjs, entryCertainlyMissing). When in doubt the answer is no.
 
+const { hiddenEntry } = require('./windowsNames.mjs')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 
 /** Hidden files do not count: FaNotes itself writes `.fanotes` and others leave `.Trash` or `.DS_Store` in an empty mount point. */
 function showsEntries(names) {
-  return names.some((name) => !name.startsWith('.'))
+  return names.some((name) => !hiddenEntry(name))
 }
 
 /**

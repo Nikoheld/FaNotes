@@ -1,3 +1,4 @@
+import { hiddenEntry } from '../../../electron/windowsNames.mjs'
 /**
  * Browser-side extraction for the document index: note text, handwriting
  * transcripts, worksheets, PDF annotations, PDF text layers and local OCR of
@@ -54,7 +55,7 @@ export const listSearchDocuments = (tree: VaultEntry[], storyStamp?: (path: stri
   const files = new Map<string, VaultEntry>()
   const walk = (entries: VaultEntry[] | undefined) => {
     for (const entry of entries ?? []) {
-      if (!entry?.name || entry.name.startsWith('.')) continue
+      if (!entry?.name || hiddenEntry(entry.name)) continue
       if (entry.kind === 'folder') walk(entry.children)
       else files.set(entry.relativePath, entry)
     }

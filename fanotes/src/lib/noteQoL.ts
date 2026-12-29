@@ -1,3 +1,4 @@
+import { originalPath } from '../../electron/windowsNames.mjs'
 /**
  * Everyday note actions that stay free of the DOM and the vault: a unique
  * duplicate name, a wiki link, a date stamp, recent notes, and folder folding.
@@ -8,7 +9,7 @@ const WORKSHEET_MARKER = /<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->/g
 const INK_MARKER = /(?:\r?\n)*<!--\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\s*-->\s*/gu
 
 export const noteTitleFromPath = (relativePath: string) => {
-  const name = relativePath.split('/').filter(Boolean).pop() ?? relativePath
+  const name = originalPath(relativePath).split('/').filter(Boolean).pop() ?? relativePath
   return name.replace(NOTE_EXTENSION, '')
 }
 

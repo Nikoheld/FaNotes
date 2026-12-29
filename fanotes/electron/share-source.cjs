@@ -6,6 +6,7 @@
 // lookup (fanote-mount.cjs resolve) takes `X.fanote` for `X.md` whatever note that is: right for opening a note the
 // tree shows, wrong for an upload nobody looks at.
 
+const { hiddenEntry } = require('./windowsNames.mjs')
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
@@ -115,7 +116,7 @@ const listFolder = async (targets, logical, locate) => {
   const walk = async (directories, prefix) => {
     // Of a name that is in several places of a linked folder the first counts.
     const byName = new Map()
-    for (const directory of directories) for (const entry of await fsp.readdir(directory, { withFileTypes: true })) if (!entry.name.startsWith('.') && !byName.has(entry.name)) byName.set(entry.name, entry)
+    for (const directory of directories) for (const entry of await fsp.readdir(directory, { withFileTypes: true })) if (!hiddenEntry(entry.name) && !byName.has(entry.name)) byName.set(entry.name, entry)
     const entries = [...byName.values()]
     const names = new Set(entries.map((entry) => entry.name.toLowerCase()))
     for (const entry of entries) {

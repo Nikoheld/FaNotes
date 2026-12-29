@@ -4,6 +4,7 @@
 // a sync round scans several times: 78 scans took 17 s of the main process in an hour. The work is done in a worker thread;
 // where that cannot run, here.
 
+const { hiddenEntry } = require('./windowsNames.mjs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads')
@@ -53,7 +54,7 @@ async function scanDirectory(root, directories, logical, depth, out, linkedFolde
   for (const [name, slot] of children) {
     if (out.length >= MAX_ENTRIES) throw incomplete()
     const relative = logical ? `${logical}/${name}` : name
-    if (name.startsWith('.')) {
+    if (hiddenEntry(name)) {
       // Only the shared FaNotes metadata folder at the vault root takes part; every other dotfile is local.
       if (!(depth === 0 && name === INTERNAL_DIRECTORY)) continue
     }

@@ -726,7 +726,7 @@ const api = Object.freeze({
     writeSecrets: (json, slot) => invoke(CHANNELS.syncWriteSecrets, json, slot),
     secretsProtected: true,
   },
-  platform: process.platform,
+  platform: process.env.FANOTES_TEST_WINDOWS_NAMES === '1' && process.env.FANOTES_TEST_DIALOGS ? 'win32' : process.platform,
   /** FANOTES_FANOTE_FORMAT=1 (tests, early testers): the .fanote format is on without the setting. */
   fanoteFormatForced: process.env.FANOTES_FANOTE_FORMAT === '1',
 })

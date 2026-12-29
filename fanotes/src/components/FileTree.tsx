@@ -1,3 +1,4 @@
+import { originalName } from '../../electron/windowsNames.mjs'
 import {
   type CSSProperties,
   type DragEvent,
@@ -248,11 +249,12 @@ function revealTreeRow(row: HTMLElement | null | undefined, smooth = false) {
 
 function displayName(entry: VaultEntry): string {
   // An old file that could not be converted beside the note of the same name: two entries, told apart in words.
-  if (entry.besideOldFile) return entry.name.replace(/\.fanote$/iu, '')
+  const name = originalName(entry.name)
+  if (entry.besideOldFile) return name.replace(/\.fanote$/iu, '')
   if (entry.oldFile) return uiFormat('{p1} (alte Datei)', '{p1} (old file)', { p1: displayName({ ...entry, oldFile: undefined }) })
-  return entry.kind === 'file' && /\.(md|markdown|famd|pdf|story)$/i.test(entry.name)
-    ? entry.name.replace(/\.(md|markdown|famd|pdf|story)$/i, '')
-    : entry.name
+  return entry.kind === 'file' && /\.(md|markdown|famd|pdf|story)$/i.test(name)
+    ? name.replace(/\.(md|markdown|famd|pdf|story)$/i, '')
+    : name
 }
 
 /** A writing-mode project (`Name.story`), shown as one document. */
@@ -736,7 +738,7 @@ export const FileTree = memo(function FileTree({
         parentFolders(entry.relativePath).forEach((path) => next.add(path))
         return next
       })
-      setRenaming({ entry, value: entry.name, newNote: entry.kind === 'file' })
+      setRenaming({ entry, value: originalName(entry.name), newNote: entry.kind === 'file' })
     }, 250)
     return () => window.clearTimeout(timer)
   }, [renameRequest, entries])
@@ -838,7 +840,7 @@ export const FileTree = memo(function FileTree({
 
   const beginRename = (entry: VaultEntry) => {
     setContextMenu(null)
-    setRenaming({ entry, value: entry.name })
+    setRenaming({ entry, value: originalName(entry.name) })
   }
 
   /** The person is at work somewhere else by now (writing in a note): the list does not take the keyboard from there. */
@@ -884,7 +886,7 @@ export const FileTree = memo(function FileTree({
     // A new note goes on with its text. The list would take the letters as a search and a space would open the note it found.
     const intoText = restoreFocus && renaming.newNote === true && onNewNoteNamed !== undefined
     if (intoText) onNewNoteNaming?.()
-    if (nextName === renaming.entry.name) {
+    if (nextName === originalName(renaming.entry.name)) {
       setRenaming(null)
       if (intoText) onNewNoteNamed(renaming.entry.relativePath)
       else if (restoreFocus) focusRowByPath(renaming.entry.relativePath)

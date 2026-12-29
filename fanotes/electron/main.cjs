@@ -100,6 +100,8 @@ const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
 const { replaceRead } = require('./replace-read.cjs')
+const { hiddenEntry, originalName } = require('./windowsNames.mjs')
+const windowsEntry = { windows: process.platform === 'win32' || (process.env.FANOTES_TEST_WINDOWS_NAMES === '1' && Boolean(process.env.FANOTES_TEST_DIALOGS)) }
 const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
 const { refreshLinuxLauncherIcon, refreshWindowsLauncherIcons } = require('./launcher-icons.cjs')
@@ -3514,7 +3516,7 @@ async function createFanoteArchive(root, parentTarget, occupiedRoots, normalized
     const archiveName = free ? `${free}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied, note)
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
-    const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
+    const title = originalName(archiveName).slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
     const now = new Date().toISOString()
     const entries = new Map([...entriesFor(title), [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
     const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
@@ -4653,7 +4655,7 @@ function cleanCachedTreeEntries(candidate, parentPath = '', depth = 0, state = {
     if (state.entries > MAX_TREE_CACHE_ENTRIES || !isPlainObject(entry)) throw new Error('Der Dateibaum-Cache ist zu groß oder ungültig.')
     if (
       typeof entry.name !== 'string' || !entry.name || entry.name.length > 255 ||
-      entry.name.startsWith('.') || entry.name.includes('/') || entry.name.includes('\\') || entry.name.includes('\0')
+      hiddenEntry(entry.name) || entry.name.includes('/') || entry.name.includes('\\') || entry.name.includes('\0')
     ) throw new Error('Der Dateibaum-Cache enthält einen ungültigen Namen.')
     const expectedPath = parentPath ? `${parentPath}/${entry.name}` : entry.name
     if (entry.relativePath !== expectedPath || !['file', 'folder'].includes(entry.kind)) {
@@ -4805,7 +4807,7 @@ async function collectMarkdownFiles(root, directory, output, depth = 0, logicalD
     const scanReal = mapped ? await fsp.realpath(scan).catch(() => null) : containRoot
     if (mapped && !scanReal) continue
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || seen.has(entry.name)) continue
+      if (hiddenEntry(entry.name) || seen.has(entry.name)) continue
       const absolutePath = path.join(scan, entry.name)
       const info = await fsp.lstat(absolutePath).catch(() => null)
       if (!info || info.isSymbolicLink()) continue
@@ -5177,7 +5179,7 @@ const PDF_SIDE_PAGES_KIND = 'fanotes-pdf-side-pages'
 
 function pdfSideSegments(logicalPath) {
   const segments = String(logicalPath || '').split('/').filter(Boolean)
-  if (segments.some((segment) => segment === '.' || segment === '..' || segment.startsWith('.') || segment.includes('\\') || segment.includes('\0'))) {
+  if (segments.some((segment) => segment === '.' || segment === '..' || hiddenEntry(segment) || segment.includes('\\') || segment.includes('\0'))) {
     throw new Error('Ungültiger Pfad für leere PDF-Seiten.')
   }
   return segments
@@ -6967,7 +6969,7 @@ function registerIpcHandlers() {
       expected: 'directory',
       asContent: true,
     })
-    let desiredName = safeEntryName(preferredName, localizeText('Unbenannte Notiz', currentUiLanguage()))
+    let desiredName = safeEntryName(preferredName, localizeText('Unbenannte Notiz', currentUiLanguage()), windowsEntry)
     const requestedExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
     // As for a rename: only a known suffix is an extension; in "1.2 Kinematik" or "Dr. Meier" the dot belongs to the name.
     if (!TREE_EXTENSIONS.has(requestedExtension)) desiredName += '.md'
@@ -6988,7 +6990,7 @@ function registerIpcHandlers() {
       let fileHandle
       let created = false
       try {
-        const title = splitName(candidate).stem
+        const title = splitName(originalName(candidate)).stem
         fileHandle = await fsp.open(
           absolutePath,
           fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0),
@@ -7027,7 +7029,7 @@ function registerIpcHandlers() {
       expected: 'directory',
       asContent: true,
     })
-    const desiredName = safeEntryName(preferredName, localizeText('Neuer Ordner', currentUiLanguage()))
+    const desiredName = safeEntryName(preferredName, localizeText('Neuer Ordner', currentUiLanguage()), windowsEntry)
     const folderRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
     let candidate = await availableName(folderRoots.mapped ? folderRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
@@ -7126,7 +7128,7 @@ function registerIpcHandlers() {
     const walk = async (directory, prefix, depth) => {
       if (depth > 4 || out.length > 20000) return
       for (const entry of await fsp.readdir(directory, { withFileTypes: true })) {
-        if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+        if (entry.isSymbolicLink() || hiddenEntry(entry.name)) continue
         const relative = prefix ? `${prefix}/${entry.name}` : entry.name
         if (entry.isDirectory()) await walk(path.join(directory, entry.name), relative, depth + 1)
         else if (entry.isFile() && /\.(?:json|md)$/iu.test(entry.name)) out.push(relative)
@@ -7288,11 +7290,11 @@ function registerIpcHandlers() {
       if (!info.isFile() && !info.isDirectory()) throw new Error('Dieser Eintrag kann nicht umbenannt werden.')
       const parentTarget = path.dirname(target)
       const currentName = path.basename(target)
-      let desiredName = safeEntryName(nextName, currentName)
+      let desiredName = safeEntryName(nextName, currentName, windowsEntry)
 
       if (archived) {
         // A note in an archive keeps its kind: `Neu.md` or `Neu` renames `X.fanote` to `Neu.fanote`.
-        desiredName = `${fanoteStemFromName(safeEntryName(nextName, path.basename(archived.logical)))}${fanoteLayout.FANOTE_EXTENSION}`
+        desiredName = `${fanoteStemFromName(safeEntryName(nextName, path.basename(archived.logical), windowsEntry))}${fanoteLayout.FANOTE_EXTENSION}`
       } else if (info.isFile()) {
         const oldExtension = path.extname(currentName).toLocaleLowerCase('en-US')
         const newExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
@@ -7490,7 +7492,7 @@ function registerIpcHandlers() {
       const guardCompanions = info.isFile() && isNoteExtension(noteExtension)
       let desiredName = currentName
       if (restoreName !== undefined) {
-        if (safeEntryName(restoreName, '') !== restoreName || (info.isFile() && path.extname(restoreName) !== path.extname(oldRelativePath))) {
+        if (safeEntryName(restoreName, '', windowsEntry) !== restoreName || (info.isFile() && path.extname(restoreName) !== path.extname(oldRelativePath))) {
           throw new Error('Dieser Name ist nicht erlaubt.')
         }
         desiredName = archived ? `${fanoteStemFromName(restoreName)}${fanoteLayout.FANOTE_EXTENSION}` : restoreName

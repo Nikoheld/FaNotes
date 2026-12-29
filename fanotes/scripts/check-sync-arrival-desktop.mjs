@@ -94,6 +94,8 @@ const nodePhone = async () => {
   const status = () => ({ status: engine.getState().status, error: engine.getState().error })
   return {
     name: 'desktop engine in this process',
+    text: (file) => new TextDecoder().decode(files.get(file)?.bytes),
+    names: () => [...files.keys()],
     login: async () => { await engine.login(USER, PASSWORD); await engine.syncNow('manual') },
     add: async (list) => { for (const item of list) files.set(item.path, { bytes: new Uint8Array(fs.readFileSync(item.from)), mtimeMs: Date.now() }); void engine.syncNow('manual') },
     sync: async () => { await engine.syncNow('manual') },
@@ -136,6 +138,57 @@ try {
   const onDisk = (file) => [file, file.normalize('NFC'), file.normalize('NFD')].some((name) => fs.existsSync(path.join(profile.vault, name)))
   const errorOf = async () => (await phone.status().catch((error) => ({ error: String(error) }))).error ?? ''
 
+  if (process.env.FANOTES_TEST_WINDOWS_NAMES === '1') {
+    assert.equal(await page.evaluate(() => window.fanotes.platform), 'win32')
+    const file = 'Wo ist der Mond?.md'
+    const before = phone.names().filter((name) => name.endsWith('.md'))
+    const from = path.join(picks, 'moon')
+    fs.writeFileSync(from, '# Mond\n\nNacht am See\n')
+    await phone.add([{ path: file, from }])
+    await phone.sync()
+    const row = page.locator('.file-tree__entry-button', { hasText: 'Wo ist der Mond?' }).first()
+    const shot = async (name) => { if (process.env.ARRIVAL_SHOTS) await page.screenshot({ path: path.join(process.env.ARRIVAL_SHOTS, name + '.png') }) }
+    try {
+      await row.click({ timeout: 25000 })
+      await page.locator('.cm-content', { hasText: 'Nacht am See' }).first().click()
+      await page.keyboard.press('Control+End')
+      await page.keyboard.type(' Neue Zeile')
+      await page.keyboard.press('Control+s')
+      await until(async () => { await phone.sync(); return phone.text(file).includes('Neue Zeile') }, 'Windows edit under the original name', 35000, 750)
+      assert.deepEqual(phone.names().filter((name) => name.endsWith('.md')).sort(), [...before, file].sort())
+      assert.ok(!(await page.locator('.sidebar').innerText()).includes('.fnw-'))
+      await shot('edited')
+      await row.click({ button: 'right' })
+      await page.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).first().click()
+      const input = page.locator('.file-tree__rename-input')
+      assert.ok((await input.inputValue()).includes('Mond?'))
+      await input.fill('Nacht: Vollmond?')
+      await input.press('Enter')
+      const renamed = 'Nacht: Vollmond?.md'
+      await until(async () => {
+        await phone.sync()
+        return !phone.names().includes(file) && phone.text(renamed).includes('Neue Zeile')
+      }, 'rename from the Windows sidebar', 35000, 750)
+      await shot('renamed')
+      const renamedRow = page.locator('.file-tree__entry-button', { hasText: 'Nacht: Vollmond?' }).first()
+      await renamedRow.click({ button: 'right' })
+      await page.locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).first().click()
+      await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
+      await renamedRow.waitFor({ state: 'hidden' })
+      await page.locator('.toast', { hasText: 'Papierkorb' }).locator('button', { hasText: 'Rückgängig' }).click()
+      await renamedRow.waitFor({ state: 'visible' })
+      await renamedRow.click()
+      await page.locator('.cm-content', { hasText: 'Neue Zeile' }).first().waitFor()
+      await phone.sync()
+      assert.deepEqual(phone.names().filter((name) => name.endsWith('.md')).sort(), [...before, renamed].sort())
+      await shot('restored')
+    } catch (error) {
+      await shot('missing')
+      throw error
+    }
+    console.log('Windows name, open and edit: ok')
+  }
+  if (process.env.FANOTES_TEST_WINDOWS_NAMES !== '1') {
   if (vaultFiles) {
     const note = path.join(picks, 'note')
     fs.writeFileSync(note, `# Notiz\n\n${'Text '.repeat(200)}\n`)
@@ -229,6 +282,7 @@ try {
     assert.deepEqual(late, [], 'every file stands in the tree in time')
   }
   console.log('sync arrival (desktop): ok')
+  }
 } finally {
   phone?.stop()
   await stop(app, browser)

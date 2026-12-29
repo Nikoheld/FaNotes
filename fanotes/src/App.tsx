@@ -1,3 +1,4 @@
+import { originalName, hiddenEntry } from '../electron/windowsNames.mjs'
 import { detachWorksheet } from './lib/detachWorksheet'
 import {
   Archive,
@@ -839,7 +840,7 @@ const INITIAL_UPDATE_STATE: UpdateState = {
   updateChannel: 'stable',
 }
 
-const stripExtension = (name: string) => name.replace(/\.(md|markdown|famd|pdf)$/i, '')
+const stripExtension = (name: string) => originalName(name).replace(/\.(md|markdown|famd|pdf)$/i, '')
 function collectTreePaths(entries: VaultEntry[], files = false, out: string[] = []): string[] {
   for (const entry of entries) {
     if (!files || entry.kind !== 'folder') out.push(entry.relativePath)
@@ -11263,7 +11264,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [isWeb])
 
   const oneNoteFolders = useMemo(() => oneNoteDialogOpen
-    ? [...folderPaths(tree)].filter((entry) => !entry.split('/').some((segment) => segment.startsWith('.') || /\.story$/iu.test(segment)))
+    ? [...folderPaths(tree)].filter((entry) => !entry.split('/').some((segment) => hiddenEntry(segment) || /\.story$/iu.test(segment)))
     : [], [oneNoteDialogOpen, tree])
 
   const finishOneNoteImport = useCallback((result: OneNoteImportResult) => {

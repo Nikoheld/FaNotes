@@ -1,5 +1,6 @@
 'use strict'
 
+const { originalPath } = require('./windowsNames.mjs')
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
@@ -18,7 +19,7 @@ const {
 
 const historyFolderName = (relativePath) => crypto
   .createHash('sha1')
-  .update(relativePath.replace(/\\/gu, '/'))
+  .update(originalPath(relativePath.replace(/\\/gu, '/')))
   .digest('hex')
 
 const historyRoot = (vaultRoot) => path.join(vaultRoot, '.fanotes', 'history')
@@ -200,7 +201,7 @@ const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, op
   const tier = changed ? (options.force ? 'week' : nextSnapshotTier(own, nowMs)) : null
   const canStoreCompanion = ext !== '.famd' && companion && companionBytes > 0 && companionBytes <= limit
   if (!changed || !tier || (bytes <= 0 && !canStoreCompanion)) {
-    index.path = index.path || relativePath
+    index.path = index.path || originalPath(relativePath)
     await commitIndex(directory, index, kept, removed)
     return
   }
@@ -226,7 +227,7 @@ const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, op
     throw error
   }
   const next = [...kept, entry]
-  index.path = relativePath
+  index.path = originalPath(relativePath)
   try {
     await commitIndex(directory, index, next, removed)
   } catch (error) {
@@ -343,7 +344,7 @@ const pruneVaultHistory = async (vaultRoot, now = Date.now(), noteAt = async () 
   }
 }
 
-const toPosix = (value) => String(value).replace(/\\/gu, '/')
+const toPosix = (value) => originalPath(String(value).replace(/\\/gu, '/'))
 
 const swapPrefix = (value, from, to) => (value === from ? to : `${to}${value.slice(from.length)}`)
 

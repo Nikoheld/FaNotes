@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isWindowsAlias, originalName, windowsName, WindowsNames } from '../electron/windowsNames.mjs'
 import { createServer } from 'vite'
 import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
@@ -78,7 +79,24 @@ assert.equal(stripBom('# Titel'), '# Titel')
   }
 }
 
-// The engine skips such remote names on a Windows device only.
+// The engine never accepts an unsafe physical Windows name. The remote-to-disk
+// round trip through the actual server is in check-sync-windows-names.mjs.
+for (const part of ['A?.md', 'A？.md', '‛？?.md', 'CON', 'COM¹.txt', 'lpt9', 'ABC~1', 'End.', 'End ',
+  'A<>:"|*?.md', ...Array.from({ length: 31 }, (_, i) => 'C' + String.fromCharCode(i + 1) + '.txt')]) {
+  const disk = windowsName(part)
+  assert.ok(!isWindowsUnsafeSegment(disk))
+  assert.equal(originalName(disk), part)
+  assert.equal(originalName(windowsName(part, 3)), part)
+}
+for (const part of ['.fnw-..', '.fnw-.fanotes', '.fnw1-.hidden', '.fnw1-/x', '.fnw-？‛', '.fnw1-\\', '.fnw-plain']) {
+  assert.ok(!isWindowsAlias(part), part)
+}
+const paths = new WindowsNames()
+for (const pair of [['A?.md', 'A？.md'], ['ωσ?.md', 'Ως?.md'], ['ü?.md', 'u\u0308?.md']]) {
+  const [a, b] = pair.map((name) => paths.local(name))
+  assert.notEqual(a.normalize('NFC').toUpperCase(), b.normalize('NFC').toUpperCase())
+  assert.deepEqual([originalName(a), originalName(b)], pair)
+}
 {
   const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
   try {
@@ -138,12 +156,12 @@ assert.match(main, /createSyncHost\(\{[\s\S]*?\n    replaceFile: replaceRead,\n/
   assert.equal(quote('--p=C:\\x\\'), '"--p=C:\\x\\\\"', 'trailing backslash is doubled')
 }
 
-// Linked folders compare like NTFS does, and a remote name Windows cannot hold is recorded once, not retried.
+// Linked folders compare like NTFS does, and an overlong path is recorded once, not retried.
 const locations = readFileSync(join(appRoot, 'electron/folder-locations.cjs'), 'utf8')
 assert.ok(!/(real|previous|otherReal|absolute|fromReal) === (vault|real|base|toReal)/u.test(locations), 'no case-sensitive path equality left')
 assert.equal((locations.match(/samePhysicalPath\(/gu) ?? []).length, 6)
 const engine = readFileSync(join(appRoot, 'src/lib/sync/engine.ts'), 'utf8')
-assert.match(engine, /this\.rememberUnsupported\(entry\.id, path\)\s*\/\/ Final, not "skipped"[\s\S]*?return \{ result: 'noop', path: null \}/u, 'not left on the retry list')
+assert.match(engine, /if \(windows && this\.tooLong\(path\)\) \{\s*this\.rememberUnsupported\(entry\.id, meta\.path\)\s*return \{ result: 'noop', path: null \}/u, 'not left on the retry list')
 assert.match(engine, /private rememberUnsupported\(id: string, path: string\) \{\s*if \(!this\.state \|\| this\.state\.unsupported\?\.some\([^\n]*\) return/u, 'logged once')
 assert.match(engine, /\[\.\.\.this\.failures, \.\.\.this\.unsupportedNames, \.\.\.saved\]/u, 'shown in the failure list')
 console.log('Windows review checks passed')

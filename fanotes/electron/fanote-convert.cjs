@@ -14,6 +14,7 @@
 //   .fanotes/fanote-aliases.json          { v: 1, aliases } old path -> archive (synced; fanote-aliases.cjs)
 //   .fanotes/legacy-backup/<id>/<path>    every legacy file that was removed or moved into an archive
 
+const { hiddenEntry } = require('./windowsNames.mjs')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
@@ -2357,7 +2358,7 @@ const createConverter = (config = {}) => {
       let entries
       try { entries = await fsp.readdir(absDir, { withFileTypes: true }) } catch { return }
       for (const entry of entries) {
-        if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
+        if (hiddenEntry(entry.name) || entry.isSymbolicLink()) continue
         const relative = `${relDir}/${entry.name}`
         if (entry.isDirectory()) await walk(path.join(absDir, entry.name), relative, depth + 1)
         else if (entry.isFile() && layout.isFanotePath(relative)) leftovers.push({ relative, absolute: path.join(absDir, entry.name) })

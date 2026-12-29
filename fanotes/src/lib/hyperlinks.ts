@@ -1,3 +1,4 @@
+import { originalPath } from '../../electron/windowsNames.mjs'
 /**
  * Hyperlinks in notes: web addresses and links to other notes, optionally to
  * one page of a PDF note (`[[Skript.pdf#page=12]]`, `[[Skript#S. 12|Text]]`,
@@ -87,7 +88,7 @@ const linkNames = (tree: readonly LinkEntry[], linkable: RegExp, namesFile: bool
   const former = files.flatMap((entry) => (entry.formerPaths ?? []).map((name) => ({ name, path: entry.relativePath }))).filter(({ name }) => linkable.test(name))
   const taken = new Set(namesFile ? former.map(({ name }) => fold(name)) : [])
   return [
-    ...files.filter((entry) => linkable.test(entry.relativePath) && !(entry.archivePath && taken.has(fold(entry.relativePath)))).map((entry) => ({ name: entry.relativePath, path: entry.relativePath })),
+    ...files.filter((entry) => linkable.test(entry.relativePath) && !(entry.archivePath && taken.has(fold(entry.relativePath)))).map((entry) => ({ name: originalPath(entry.relativePath), path: entry.relativePath })),
     ...former,
   ]
 }
@@ -141,7 +142,7 @@ const findLinkedFile = (target: string, anchor: string, sourcePath: string, tree
   }
   const order = pageFromAnchor(anchor) === null ? ['.md', '.markdown', '.famd', '.pdf'] : ['.pdf', '.md', '.markdown', '.famd']
   const names = hasExtension ? [wanted] : [...order, '.story'].filter((extension) => linkable.test(extension)).map((extension) => `${wanted}${extension}`)
-  const parent = sourcePath.split('/').slice(0, -1).join('/')
+  const parent = originalPath(sourcePath).split('/').slice(0, -1).join('/')
   const relative = wanted.startsWith('.')
   for (const base of relative ? [parent] : ['', parent]) {
     for (const name of names) {
