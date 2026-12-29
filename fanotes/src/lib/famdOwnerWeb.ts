@@ -14,6 +14,8 @@ export type WebOwnerStores = {
   assets: ReadonlyMap<string, Blob>
   /** `note.md` of a typed archive, null for an archive of another kind; throws when it cannot be read. */
   archiveText: (archivePath: string) => Promise<string | null>
+  /** Whether it is the archive of a PDF; throws when it cannot be read. */
+  pdfArchive: (archivePath: string) => Promise<boolean>
 }
 
 const encoder = new TextEncoder()
@@ -29,7 +31,7 @@ const saysOf = ({ row, file, entry, answer }: AskedOwner): FamdOwnerInfo['says']
   return answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
 }
 
-export function createWebFamdOwners({ files, assets, archiveText }: WebOwnerStores) {
+export function createWebFamdOwners({ files, assets, archiveText, pdfArchive }: WebOwnerStores) {
   const versions = new WeakMap<object, number>()
   let serial = 0
   const versionOf = (value: object) => {
@@ -57,6 +59,7 @@ export function createWebFamdOwners({ files, assets, archiveText }: WebOwnerStor
     readText: async (path) => textOf(path),
     readBytes: async (path) => encoder.encode(textOf(path)),
     archiveText,
+    pdfArchive,
     writeNew: async () => { throw new Error('Nothing is written here.') },
     parseFamd,
     stripFamdPayload,

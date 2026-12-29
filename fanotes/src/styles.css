@@ -3150,7 +3150,7 @@ html.is-printing .pdf-form-layer { display: none !important; }
 .fanote-format-status strong { margin-left: auto; color: var(--text); font-variant-numeric: tabular-nums; }
 .fanote-format-devices { display: grid; gap: 8px; padding: 4px 15px 12px; color: var(--text-muted); font-size: 12px; }
 .fanote-format-devices ul, .fanote-format-backups ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.fanote-format-devices li { display: grid; gap: 2px; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); }
+.fanote-format-devices li { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); }
 .fanote-format-devices li b { color: var(--text); font-size: 12px; }
 .fanote-format-devices .settings-inline-button, .fanote-format-actions .settings-inline-button { justify-self: start; }
 .fanote-format-actions { padding: 0 15px 10px; }

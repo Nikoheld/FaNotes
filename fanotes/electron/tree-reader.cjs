@@ -8,22 +8,29 @@ const STORY_FOLDER = /\.story$/iu
 
 const toRelativePosix = (root, absolutePath) => path.relative(root, absolutePath).split(path.sep).join('/')
 
-function omitFamdCompanions(entries) {
+/** `standsAlone(famd, note, archiveBeside)`: handwriting that is not that of the note beside it stays in the list. */
+async function omitFamdCompanions(entries, standsAlone = async () => false) {
   const notesByStem = new Map()
   const stemOf = (entry) => path.basename(entry.name, path.extname(entry.name)).normalize('NFC').toLocaleLowerCase('de-DE')
+  const archives = []
   for (const entry of entries) {
+    if (entry?.archivePath) archives.push(path.posix.basename(entry.archivePath).normalize('NFC').toLocaleLowerCase('de-DE'))
     if (entry?.kind === 'file' && (entry.extension === 'md' || entry.extension === 'markdown' || entry.extension === 'pdf')) {
-      notesByStem.set(stemOf(entry), entry)
+      // A loose note counts before one in an archive: whose the file is, is asked of it.
+      const known = notesByStem.get(stemOf(entry))
+      if (!known || known.archivePath || !entry.archivePath) notesByStem.set(stemOf(entry), entry)
     }
   }
-  return entries.filter((entry) => {
-    if (!entry || entry.kind !== 'file' || entry.extension !== 'famd') return true
-    const note = notesByStem.get(stemOf(entry))
-    if (!note) return true
-    // The hidden companion carries the ink: its newer time is the note's "last changed" in the sorted tree.
-    if (entry.modifiedAt && (!note.modifiedAt || Date.parse(entry.modifiedAt) > Date.parse(note.modifiedAt))) note.modifiedAt = entry.modifiedAt
-    return false
-  })
+  const kept = []
+  for (const entry of entries) {
+    const stem = entry?.kind === 'file' && entry.extension === 'famd' ? stemOf(entry) : null
+    const note = stem === null || entry.archivePath ? undefined : notesByStem.get(stem)
+    if (note && !await standsAlone(entry.relativePath, note, archives.some((name) => name === `${stem}.fanote` || name.startsWith(`${stem} (`)))) {
+      // The hidden companion carries the ink: its newer time is the note's "last changed" in the sorted tree.
+      if (entry.modifiedAt && (!note.modifiedAt || Date.parse(entry.modifiedAt) > Date.parse(note.modifiedAt))) note.modifiedAt = entry.modifiedAt
+    } else kept.push(entry)
+  }
+  return kept
 }
 
 function fileBirthIso(info) {
@@ -76,7 +83,7 @@ const unreadableFolder = (tolerateOthers) => (error) => {
  * The two vault tree walks. `readTreeDirectory` stats every entry (sizes, times); `readFastTreeDirectory` only lists
  * names for the first paint. Both follow the folder locations a user linked into a folder and never leave `containRoot`.
  */
-function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, isListedTreeFile, isInsideRoot, mergeTreeEntries, mapFanoteTreeEntries, maxDepth, onLinkedListing = async () => {} }) {
+function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, isListedTreeFile, isInsideRoot, mergeTreeEntries, mapFanoteTreeEntries, maxDepth, onLinkedListing = async () => {}, standsAlone }) {
   const MAX_TREE_DEPTH = maxDepth
 
   // containRoot: the real directory subfolders must stay inside (the vault, or the linked location the walk is in).
@@ -168,7 +175,7 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
         }
       }
     }
-    return omitFamdCompanions(await mapFanoteTreeEntries(result, (entry) => fanoteTreeAbsolute(scanDirectories, entry.name))).sort(compareEntries)
+    return (await omitFamdCompanions(await mapFanoteTreeEntries(result, (entry) => fanoteTreeAbsolute(scanDirectories, entry.name)), standsAlone)).sort(compareEntries)
   }
 
   /** Absolute path of an archive listed from one of a logical folder's directories. */
@@ -268,7 +275,7 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
         }
       }
     }
-    return omitFamdCompanions(await mapFanoteTreeEntries(result, (entry) => fanoteTreeAbsolute(scanDirectories, entry.name))).sort(compareEntries)
+    return (await omitFamdCompanions(await mapFanoteTreeEntries(result, (entry) => fanoteTreeAbsolute(scanDirectories, entry.name)), standsAlone)).sort(compareEntries)
   }
 
   return { readFastTreeDirectory, readTreeDirectory }

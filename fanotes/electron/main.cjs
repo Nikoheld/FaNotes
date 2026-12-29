@@ -1036,6 +1036,7 @@ const { readFastTreeDirectory, readTreeDirectory } = createTreeReader({
   mapFanoteTreeEntries,
   maxDepth: MAX_TREE_DEPTH,
   onLinkedListing: (place, entries) => rememberLinkedPlace(place, entries),
+  standsAlone: (famd, note, archiveBeside) => looseInkStandsAlone(famd, note, archiveBeside),
 })
 const LEGACY_WELCOME_NOTE = `# Willkommen bei FaNotes
 
@@ -2897,6 +2898,18 @@ const foreignInk = createForeignInk({
   looseMayWait: () => fanoteFormatEnabled(),
   decide: (root, famd) => fanoteImporter ? fanoteImporter.foreignCompanion(root, famd) : false,
 })
+/**
+ * Whether the loose handwriting `famd` stands in the file list as a page of its own although a note of its name (`note`, a tree
+ * entry) is beside it: the note does not show it (`noteInkFile`), so it would be seen nowhere. `archiveBeside`: an archive
+ * in the folder starts with the name. Asked without that sign only when the last import left the file: it reads the file.
+ */
+const looseInkStandsAlone = async (famd, note, archiveBeside) => {
+  if (!fanoteFormatEnabled() || !fanoteImporter) return false
+  if (note.archivePath && note.extension === 'pdf') return true
+  if (!note.archivePath && (note.extension === 'pdf' || !(archiveBeside || fanoteImporter.leftInk().has(famd)))) return false
+  // Not known now: as ever. The note asks again before it shows or writes anything.
+  return foreignInk.isForeign(note.relativePath).catch(() => false)
+}
 const looseFile = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then((found) => found.target)
 /** Whose `X.famd` is when a PDF and a text note have one name (famd-owner.cjs). Asks the disk, never a working copy. Only shares ask. */
 const famdOwners = createFamdOwners({
@@ -2922,6 +2935,11 @@ const famdOwners = createFamdOwners({
     if (summary.error) throw new Error(`Cannot read the archive: ${summary.error}`)
     if (summary.kind !== 'markdown') return null
     return Buffer.from(await (await fanoteStore.readFanoteFile(file)).archive.read(fanoteLayout.ENTRY.noteMd)).toString('utf8')
+  },
+  pdfArchive: async (relative) => {
+    const summary = await fanoteStore.peekFanote(await looseFile(relative))
+    if (summary.error) throw new Error(`Cannot read the archive: ${summary.error}`)
+    return summary.kind === 'pdf'
   },
   writeNew: async () => { throw new Error('Nothing is written here.') },
 })
@@ -3680,18 +3698,22 @@ async function readOptionalNoteFile(relativePath, maxBytes = MAX_FAMD_BYTES) {
  * as erased. An archive without handwriting has nothing to hide, and without the importer the file is the note's as ever.
  */
 async function inkOfArchiveBeside(notePath, famdRelative) {
-  if (!/\.(?:md|markdown)$/iu.test(notePath) || !fanoteFormatEnabled()) return null
+  if (!/\.(?:md|markdown|pdf)$/iu.test(notePath) || !fanoteFormatEnabled()) return null
   const there = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then(() => true, (error) => { if (error?.code === 'ENOENT') return false; throw error })
   if (!await there(famdRelative) || await there(notePath)) return null
   const mounted = await resolveFanoteMount(famdRelative, { allowMissing: true, expected: 'file' })
   if (!mounted) return null
+  // The importer decides whether a loose file goes into the archive of a PDF (11.3). Until then it is a page of its own.
+  if (/\.pdf$/iu.test(notePath)) return mounted.fanote.kind === 'pdf' ? mounted.target : null
+  if (mounted.fanote.kind !== 'markdown') return null
   const source = await readRegularFileNoFollow(mounted.target, MAX_FAMD_BYTES).then((bytes) => bytes.toString('utf8'), (error) => { if (error?.code === 'ENOENT') return ''; throw error })
   return source && inkHasMarks(parseFamd(source, { unpack: false }).payload?.ink) ? mounted.target : null
 }
 
 /**
  * The `.famd` of a note: `{ target, apart }`. With a loose `X.famd` that is not this typed note's handwriting (`apart`,
- * the importer lists it as unclear) it is the entry in the note's archive, and `target` is null for a loose note.
+ * the importer lists it as unclear) it is the entry in the note's archive, and `target` is null for a loose note. The archive
+ * of the name can be that of a PDF: its handwriting is never that of the typed note.
  */
 async function noteInkFile(notePath) {
   const famdRelative = companionNotePath(notePath, '.famd')
@@ -3699,10 +3721,14 @@ async function noteInkFile(notePath) {
   if (!foreign) {
     const held = await inkOfArchiveBeside(notePath, famdRelative)
     if (held) return { target: held, apart: true }
-    return { target: (await resolveVaultPath(famdRelative, { allowMissing: true, expected: 'file' })).target, apart: false }
+    const found = await resolveVaultPath(famdRelative, { allowMissing: true, expected: 'file' })
+    if (found.fanote?.kind !== 'pdf' || !/\.(?:md|markdown)$/iu.test(notePath)) return { target: found.target, apart: false }
+    // A loose text gets a file of its own. One that is not here, because it was just imported under another name, gets none.
+    const there = await resolveVaultPathPhysical(notePath, { expected: 'file' }).then(() => true, (error) => { if (error?.code === 'ENOENT') return false; throw error })
+    return there ? { target: (await resolveVaultPathPhysical(famdRelative, { allowMissing: true, expected: 'file' })).target, apart: false } : { target: null, apart: true }
   }
   const mounted = await resolveFanoteMount(famdRelative, { allowMissing: true, expected: 'file' })
-  return { target: mounted?.target ?? null, apart: true }
+  return { target: mounted?.fanote.kind === 'markdown' ? mounted.target : null, apart: true }
 }
 
 /** The same, for whoever has something to write into it. */
@@ -6847,13 +6873,15 @@ function registerIpcHandlers() {
                 : rewriteFamdText(assertHeldVersion(await readOptionalNoteFile(normalizedRelativePath), guardOf, target), markdownBody)
               // An edit nearly always changes the length: a large note is seldom read for this.
               if (existing && size && Buffer.byteLength(written, 'utf8') === size) sameText = (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).equals(Buffer.from(written, 'utf8'))
+              // Written by another program it can say the same in other bytes. Nobody edited it: it gets the statistics, nothing else.
+              if (existing && guard?.untouched === true && textBefore !== null && noteTextFingerprint(textBefore) === noteTextFingerprint(stripFamdPayload(content))) sameText = true
             } else {
               const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
               // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
               const guardOf = expect && existing ? expect : null
               written = content.length >= FAMD_ASYNC_CHARS
-                ? await composeMarkdownOffThread(existingMd, content, guardOf, target)
-                : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content)
+                ? await composeMarkdownOffThread(existingMd, content, guardOf, target, guard?.untouched === true)
+                : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content, undefined, guard?.untouched === true)
               sameText = written === existingMd
             }
             // The statistics are not in a `.md`. Written again with a new time, the text would look edited: it would go to the
@@ -7966,8 +7994,8 @@ function registerIpcHandlers() {
     await ensureBootstrap()
     const notePath = assertPdfSideNotePath(relativePath)
     const root = await assertCurrentVaultRoot()
-    const famdRelative = companionNotePath(notePath, '.famd')
-    const source = await readOptionalNoteFile(famdRelative).catch(() => null)
+    // Loose handwriting beside the archive of the PDF is not what the page shows (`inkOfArchiveBeside`).
+    const source = await readNoteInkFile(notePath).catch(() => null)
     const payload = source ? parseFamd(source, { unpack: false }).payload : null
     if (payload?.pdfFrame === 1 || payload?.pdfFrame === 2) return { frame: payload.pdfFrame === 1 ? 'legacy' : 'page', marked: true }
     let sideExists = false
@@ -8841,7 +8869,7 @@ function registerIpcHandlers() {
 
   async function readOfficeSourceOf(pdfRelativePath) {
     try {
-      const text = await readOptionalNoteFile(companionNotePath(pdfRelativePath, '.famd'))
+      const text = await readNoteInkFile(pdfRelativePath)
       return text ? parseOfficeSource(parseFamd(text).payload?.officeSource) : null
     } catch {
       return null

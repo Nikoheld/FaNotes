@@ -399,14 +399,16 @@ function payloadFromParsed(parsed) {
  * use it: that is v2 again, and the packed strokes pass through unchanged.
  * Unpacking every sample to pack it again on each autosave held the Electron
  * main thread for about 0.7 s on a 320k-point note.
+ * `raw: true` adds `stored`, the payload as it stands in the file, with what this version drops when it reads.
  */
 function parseFamd(source, options = {}) {
   const markdown = stripFamdPayload(source)
   if (typeof source !== 'string' || !source) return { markdown: '', payload: null }
   if (v2codec.isActiveV2(source)) {
-    const payload = payloadFromParsed(v2codec.readV2Payload(source, options.unpack === false ? { unpack: false } : {}))
+    const stored = v2codec.readV2Payload(source, options.unpack === false ? { unpack: false } : {})
+    const payload = payloadFromParsed(stored)
     if (!payload) throw new v2codec.FamdCorruptError('famd v2 payload')
-    return { markdown, payload }
+    return { markdown, payload, ...(options.raw ? { stored } : {}) }
   }
   // The same header strip cuts at: one rule for where the payload starts.
   const headerAt = v2codec.lastHeaderStart(source, 'v1')
@@ -422,8 +424,9 @@ function parseFamd(source, options = {}) {
   const json = source.slice(start, start + length)
   if (json.length !== length) return { markdown, payload: null, damaged: true }
   try {
-    const payload = payloadFromParsed(JSON.parse(json))
-    return { markdown, payload, ...(payload ? {} : { damaged: true }) }
+    const stored = JSON.parse(json)
+    const payload = payloadFromParsed(stored)
+    return { markdown, payload, ...(payload ? {} : { damaged: true }), ...(options.raw ? { stored } : {}) }
   } catch {
     return { markdown, payload: null, damaged: true }
   }

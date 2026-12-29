@@ -71,6 +71,14 @@ console.log('PASS names (D-37, D-38, D-39)')
   const kept = composeMarkdownSave(legacy, '# Neu\n')
   assert.ok(famd.famdLooksStored(kept), 'embedded handwriting of a legacy note is kept')
   assert.equal(famd.stripFamdPayload(kept), '# Neu')
+  // A save nobody typed (page statistics) leaves the file alone to the last byte, whatever its end looks like.
+  for (const text of ['# A\n\nB', '# A\n\nB\n\n', '# A\n\nB  \n', '# A\r\n\r\nB\nC\r\n\r\n', '\uFEFF# A\n\n\n', '\n']) {
+    const sent = famd.serializeFamd(text, { pageStats: { dwellMs: 4_000, strokeCount: 1 } })
+    assert.equal(composeMarkdownSave(text, sent, undefined, true), text, JSON.stringify(text))
+    assert.equal(await pool.composeMarkdown(text, sent, null, null, true), text, `worker: ${JSON.stringify(text)}`)
+  }
+  assert.equal(composeMarkdownSave('# A\n\n', '# A\n'), '# A\n', 'an edit at the end is written')
+  assert.equal(composeMarkdownSave('# Neu\n\n', '# A\n', undefined, true), '# A\n', 'another version in the file is not mistaken for it')
   // The worker gives the same text as the main thread.
   const big = `# Groß\r\n\r\n${'Zeile mit Text, Integrale.\n'.repeat(20_000)}`
   const existing = 'Alt\r\nText\r\n'
