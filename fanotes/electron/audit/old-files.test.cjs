@@ -95,7 +95,8 @@ test('check_import: whose handwriting is, and whether the note takes it, as the 
     'another text': [{ text: '# T\n' }, '# U\n', ink('a'), 'kept-beside', 1],
     'beside a text, but on a PDF that is not here': [{ text: '# T\n' }, '', ink('a', framed), 'unclear-whose-ink', 0],
     'on a PDF, whose archive has none': [{ kind: 'pdf', pdf }, '', ink('a', framed), 'unclear-whose-ink', 0],
-    'on a PDF, whose archive has another': [{ kind: 'pdf', pdf, ink: ink('b', framed) }, '', ink('a', framed), 'imported', 1],
+    'on a PDF, whose archive has another': [{ kind: 'pdf', pdf, ink: ink('b', framed) }, '', ink('a', framed), 'unclear-whose-ink', 0],
+    'on a PDF, whose archive has another, with text of its own': [{ kind: 'pdf', pdf, ink: ink('b', framed) }, '# T\n', ink('a', framed), 'imported', 1],
   }
   await Promise.all(Object.entries(cases).map(async ([name, [held, text, payload, expected, more]]) => {
     const area = space(context)
@@ -118,6 +119,21 @@ test('check_import: whose handwriting is, and whether the note takes it, as the 
   assert.equal((await ask(area, 'check_import')).data.notes[0].result, 'joins')
   await importer().run(area.vault, { exclude: [], synced: true })
   assert.deepEqual(fs.readdirSync(area.vault).filter((file) => !file.startsWith('.')), ['N.fanote'])
+  // More strokes in it later: they go there too. Other ones do not, also beside a new text.
+  const later = async (payload, more, expected, files) => {
+    fs.utimesSync(path.join(area.vault, 'N.fanote'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
+    area.put('N.famd', famdText('', payload))
+    if (more) area.put('N.md', '# T\n')
+    const [said] = (await ask(area, 'check_import')).data.notes
+    assert.equal(said.handwriting ?? said.reason ?? said.result, expected)
+    await importer().run(area.vault, { exclude: [], synced: true })
+    assert.deepEqual(fs.readdirSync(area.vault).filter((file) => !file.startsWith('.')).sort(), files)
+  }
+  const both = inkDoc('a')
+  both.strokes.push(...inkDoc('c').strokes)
+  await later({ ink: both, ...framed }, false, 'joins', ['N.fanote'])
+  await later(ink('b', framed), false, 'unclear-whose-ink', ['N.famd', 'N.fanote'])
+  await later(ink('b'), true, 'waits-for-its-pdf', ['N (Markdown).fanote', 'N.famd', 'N.fanote'])
 })
 
 test('check_import: one note after the other, and what holds up everything', { timeout: 20_000 }, async (context) => {

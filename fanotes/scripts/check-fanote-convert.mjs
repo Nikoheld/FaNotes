@@ -832,8 +832,8 @@ await test('an old file that stays locked after its archive was verified is dele
       assert.deepEqual(after, ['A.fanote', 'B.fanote'])
       assert.deepEqual(result.removedPaths, ['A.famd'], 'the sync is told')
     } else {
-      assert.equal(after.length, later === 'edited' ? 3 : 2, `${later}: ${after}`)
-      assert.ok(!after.includes('A.famd'))
+      // Without the archive it is a page of its own. Beside it, the importer knows whether it goes in there (11.3).
+      assert.deepEqual(after, later === 'edited' ? ['A.famd', 'A.fanote', 'B.fanote'] : ['A.fanote', 'B.fanote'], later)
     }
     await converterFor().convertVault(root, { explicit: true })
     assert.deepEqual(await notes(root), after, `${later}: nothing new`)

@@ -1362,10 +1362,12 @@ export default function App({ startupBootstrap }: AppProps) {
     oldNotesImporter.attach(window.fanotes?.fanoteImport, syncEngine, {
       sharedRoots: () => userShares.sharedRoots(),
       onImported: (result) => { void showOldNotesImportRef.current?.(result) },
+      onLooseInk: () => { void refreshTree().catch(() => undefined) },
     })
     fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, {
       importer: oldNotesImporter,
       sharedRoots: () => userShares.sharedRoots(),
+      openNotes: () => [...tabsRef.current.map((tab) => tab.path), ...[activePathRef.current, splitPathRef.current].filter((path) => path !== null)],
       // Only when a pass really converted something new, and naming the device the old-format files came from.
       onStragglers: ({ converted, from }) => {
         const device = from.length ? from.join(', ') : ''

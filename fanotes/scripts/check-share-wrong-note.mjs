@@ -3174,6 +3174,52 @@ try {
     ok(`whose handwriting goes along: ${asked} answers on the desktop and in the web app`, asked > 60 && !wrong.length, wrong.join(' | '))
   })
 
+  // `X.pdf` is an archive already, `X.md` still waits: a loose `X.famd` can be that of the PDF (11.3, "Handwriting beside a converted PDF").
+  await scene('whose handwriting goes along beside a converted PDF', async () => {
+    const { inkIsOfAnother } = await vite.ssrLoadModule('/src/lib/sync/shareOwner.ts')
+    const { createWebFamdOwners } = await vite.ssrLoadModule('/src/lib/famdOwnerWeb.ts')
+    const drawn = (text, extra = {}, inkId = 'draw-1') => famd.serializeFamd(text, { ...famd.emptyFamdPayload(), ink: { id: inkId, strokes: strokesOf(3) }, ...extra })
+    const cases = {
+      'handwriting without a sign': [SHARED, drawn(''), true],
+      'handwriting that repeats the text of the note': [SHARED, drawn(SHARED), false],
+      'handwriting the note names': [`${SHARED}<!-- fanotes-ink:draw-1 -->\n`, drawn(''), false],
+      'handwriting with other typed text': [SHARED, drawn('Etwas anderes\n'), false],
+      'nothing drawn': [SHARED, famd.serializeFamd('', famd.emptyFamdPayload()), false],
+    }
+    const archives = {
+      'X.fanote': true, 'X (PDF).fanote': true, 'X (PDF 2).fanote': true, 'x (pdf).fanote': true, 'X (2).fanote': true,
+      'X (Entwurf).fanote': false, 'X (2) Kopie.fanote': false, 'XY.fanote': false,
+    }
+    const wrong = []
+    let asked = 0
+    const kept = window.fanotes
+    try {
+      for (const [what, [text, ink, ofPdf]] of Object.entries(cases)) for (const [archive, named] of Object.entries(archives)) for (const kind of ['pdf', 'famd', 'unreadable']) {
+        const files = new Map([['X.md', text], ['X.famd', ink], [archive, 'archive']])
+        const readers = {
+          archiveText: async () => { if (kind === 'unreadable') throw new Error('EIO'); return null },
+          pdfArchive: async () => { if (kind === 'unreadable') throw new Error('EIO'); return kind === 'pdf' },
+        }
+        const disk = createFamdOwners({
+          namesIn: async () => [...files.keys()], statOf: async (name) => (files.has(name) ? { mtimeMs: 1, size: files.get(name).length } : null),
+          readText: async (name) => files.get(name), readBytes: async (name) => Buffer.from(files.get(name)), writeNew: async () => { throw new Error('nothing is written') }, ...readers,
+        })
+        const stored = new Map(['X.md', 'X.famd'].map((name) => [name, { path: name, content: files.get(name), modifiedAt: T0 }]))
+        const web = createWebFamdOwners({ files: stored, assets: new Map([[archive, new Blob(['x'])]]), ...readers })
+        const expected = !ofPdf || !named || kind === 'famd' ? false : kind === 'pdf' ? true : 'nothing is sent'
+        for (const [where, ask] of [['desktop', async (name) => { const found = await disk.ask(name); return found && { outcome: found.answer.outcome, withFamd: found.row.share.endsWith('with-famd') } }], ['web', web.info]]) {
+          window.fanotes = { ...kept, famdOwner: ask }
+          for (const again of ['', ', asked again']) {
+            const answer = await inkIsOfAnother('X.md').catch(() => 'nothing is sent')
+            asked += 1
+            if (answer !== expected) wrong.push(`${where}, ${what}, ${kind} ${archive}${again}: ${answer}, expected ${expected}`)
+          }
+        }
+      }
+    } finally { window.fanotes = kept }
+    ok(`beside a converted PDF: ${asked} answers on the desktop and in the web app`, asked > 400 && !wrong.length, `${wrong.length}: ${wrong.slice(0, 12).join(' | ')}`)
+  })
+
   // Whose `X.famd` is while `X.md` and `X.pdf` lie side by side (docs/FANOTE_FORMAT.md 11.6): shared goes only what is the note's.
   await scene('person, a PDF and a note of one name', async () => {
     const famdText = (text, of, extra = {}) => famd.serializeFamd(text, { ...famd.emptyFamdPayload(), ink: { id: of, strokes: strokesOf(3), ...(extra.pdfFrame ? { pdfLayout: { pages: [] } } : {}) }, ...extra })

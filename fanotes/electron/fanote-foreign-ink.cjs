@@ -15,6 +15,7 @@
  */
 
 const { companionNotePath } = require('./famd.cjs')
+const { hasTypedText } = require('./fanote-import.cjs')
 
 /** A "no" can end without a change of the file: the PDF came, a record can be read again. */
 const LOOK_AGAIN_MS = 10_000
@@ -30,8 +31,9 @@ const createForeignInk = ({ find, readText, statOf, looseMayWait, decide, now = 
   const look = async (notePath, famd, file, key, signature, text) => {
     let foreign = false
     if (await find(notePath)) {
-      // Loose itself: only handwriting on a PDF that is not here is not the note's.
-      foreign = looseMayWait() && (text ?? await readText(file.target)).includes('"pdfFrame"') && await decide(file.root, famd)
+      // Loose itself: only handwriting on a PDF is not the note's, and that says so or has no text of the note in it.
+      const written = looseMayWait() ? text ?? await readText(file.target) : null
+      foreign = written !== null && (written.includes('"pdfFrame"') || !hasTypedText(written)) && await decide(file.root, famd)
     } else foreign = await decide(file.root, famd)
     known.delete(key)
     known.set(key, { signature, foreign, at: now() })

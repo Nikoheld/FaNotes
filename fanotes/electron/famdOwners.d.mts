@@ -16,6 +16,7 @@ export type OwnerFiles = {
   readText: (relative: string) => Promise<string>
   readBytes: (relative: string) => Promise<Uint8Array>
   archiveText: (relative: string) => Promise<string | null>
+  pdfArchive?: (relative: string) => Promise<boolean>
   writeNew: (relative: string, bytes: Uint8Array) => Promise<unknown>
   factsOf?: (relative: string, info: { size: number }) => Promise<FamdFacts | null>
   pendingIn?: (dir: string) => string[]
