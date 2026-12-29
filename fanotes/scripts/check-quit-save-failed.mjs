@@ -774,8 +774,9 @@ section('live', async () => {
     await a.page.locator('.share-user-list li', { hasText: 'bob.quit' }).first().waitFor({ timeout: 20_000 })
     await until(async () => {
       await b.page.keyboard.press('Control+p')
-      await b.page.keyboard.type('Jetzt synchronisieren')
-      await sleep(400)
+      // The list loads when it is first opened: keys typed before that are lost, and Enter would run its first command.
+      await b.page.locator('.command-palette input').fill('Jetzt synchronisieren')
+      await b.page.locator('.command-palette button.selected', { hasText: 'Jetzt synchronisieren' }).waitFor({ timeout: 10_000 })
       await b.page.keyboard.press('Enter')
       await sleep(1200)
       const head = b.page.locator('.shared-with-me__head').first()

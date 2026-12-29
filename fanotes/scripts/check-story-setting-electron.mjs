@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { connect, createProfile, dismissNotices, launch, quit, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, dismissNotices, launch, quit, stop, until, sleep } from './lib/desktop-flow.mjs'
 
 const profile = createProfile('story-setting-', { diagnosticsEnabled: false, theme: 'light' })
 const file = path.join(profile.userData, 'config.json')
@@ -70,6 +70,23 @@ async function run(legacy) {
     assert.doesNotMatch(await page.locator('.file-tree__context-menu').innerText(), /Geschichte/u)
     await page.keyboard.press('Escape')
     await palette(false)
+    // A mouse at rest where the list opens chooses nothing: Enter runs the first command. A mouse that moves does choose.
+    const chosen = page.locator('.palette-results button.selected strong').first()
+    await page.keyboard.press('Control+p')
+    const first = await chosen.innerText()
+    const other = page.locator('.palette-results button').nth(5)
+    const name = await other.locator('strong').first().innerText()
+    const box = await other.boundingBox()
+    await page.keyboard.press('Escape')
+    await page.locator('.command-palette').waitFor({ state: 'detached' })
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.keyboard.press('Control+p')
+    await chosen.waitFor()
+    await sleep(500)
+    assert.equal(await chosen.innerText(), first)
+    await page.mouse.move(box.x + box.width / 2 + 4, box.y + box.height / 2 + 2)
+    await until(async () => await chosen.innerText() === name, 'a moving mouse chooses its row')
+    await page.keyboard.press('Escape')
     console.log('PASS no story actions', legacy ? 'legacy' : 'fresh')
     const paper = page.locator('.wm-page').first()
     if (!legacy) {

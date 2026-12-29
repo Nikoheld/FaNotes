@@ -72,6 +72,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
 
   useEffect(() => { inputRef.current?.focus() }, [])
   useEffect(() => { setSelected(0) }, [query, mode])
+  // The rows select on a mouse that moves, not on one that enters: a mouse at rest where the list opens must not choose what Enter runs.
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>('button.selected')?.scrollIntoView({ block: 'nearest' })
   }, [selected])
@@ -123,7 +124,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
                   <button
                     type="button"
                     className={index === selected ? 'selected' : ''}
-                    onMouseEnter={() => setSelected(index)}
+                    onMouseMove={() => setSelected(index)}
                     onClick={() => execute(row)}
                   >
                     <span className="palette-action-icon">{row.action.icon}</span>
@@ -134,7 +135,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
                   <button
                     type="button"
                     className={`palette-note ${index === selected ? 'selected' : ''} ${row.active ? 'is-active-note' : ''}`}
-                    onMouseEnter={() => setSelected(index)}
+                    onMouseMove={() => setSelected(index)}
                     onClick={(event) => execute(row, event.shiftKey)}
                     title={row.note.path}
                   >
