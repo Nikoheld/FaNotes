@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { DrawingBoard } from './DrawingBoard'
 import type { DrawingBoardHandle, DrawingBoardProps, DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
 import { registerCloseSaver } from '../lib/closeSavers'
 import { splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
+import { externalInkRetryDelay } from '../lib/inkExternalReload'
 import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
 /** Pen editor for the focused split pane. It keeps its own undo stack and autosave. */
@@ -24,7 +25,8 @@ export function SplitInkEditor({
   /** Stays the same when the note is renamed or moved: its board stays too. */
   noteName: string
   title: string
-  load: () => Promise<DrawingLibraryDocument | null>
+  /** `fresh`: from the file, never from a read that began before. */
+  load: (fresh?: boolean) => Promise<DrawingLibraryDocument | null>
   settings: AppSettings
   paper?: PaperStyle
   onSaveDrawing: (payload: DrawingSavePayload, notePath: string) => Promise<DrawingSaveResult>
@@ -33,12 +35,14 @@ export function SplitInkEditor({
   flushRef: { current: SplitInkFlush | null }
 }) {
   const [loaded, setLoaded] = useState<SplitInkLoaded<DrawingLibraryDocument> | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    setLoaded((prev) => (prev && prev.path === noteName ? prev : null))
-    void load().then((next) => { if (!cancelled) setLoaded({ path: noteName, document: next }) })
-    return () => { cancelled = true }
-  }, [load, noteName])
+  /** Counts the pages read while the board is open: their new strokes join it. */
+  const [arrived, setArrived] = useState(0)
+  /** Goes up when the open board could not take a page: it is made again, once everything on it is saved. */
+  const [boardTurn, setBoardTurn] = useState(0)
+  const [refused, setRefused] = useState(0)
+  const remadeRef = useRef(0)
+  /** Counts the saves of a board of this note that has closed: the open one does not have what they wrote. */
+  const [savedElsewhere, setSavedElsewhere] = useState(0)
   // The rest of the app asks here before it closes, renames or deletes: this board is not the one of the open note.
   const boardRef = useRef<DrawingBoardHandle>(null)
   const dirtyRef = useRef(false)
@@ -47,7 +51,13 @@ export function SplitInkEditor({
   pathRef.current = path
   useEffect(() => {
     const unsaved = () => dirtyRef.current || Boolean(boardRef.current?.penDown())
-    const flush = async () => { if (unsaved()) await boardRef.current?.flush() }
+    // One after the other: two first saves at once would each make a page of their own.
+    let last: Promise<unknown> = Promise.resolve()
+    const flush = () => {
+      const run = last.then(async () => { if (unsaved()) await boardRef.current?.flush() })
+      last = run.catch(() => undefined)
+      return run
+    }
     const unregister = registerCloseSaver({
       get path() { return pathRef.current },
       save: async () => { await flush(); return true },
@@ -65,40 +75,113 @@ export function SplitInkEditor({
   if (shownRef.current !== noteName) {
     shownRef.current = noteName
     dirtyRef.current = false
+    remadeRef.current = refused
   }
   const noteDirty = (dirty: boolean) => {
     if (!aliveRef.current || shownRef.current !== noteName) return
     dirtyRef.current = dirty
   }
+  /** One board: made again for another note and after a refused page. */
+  const board = useMemo(() => ({ noteName, boardTurn }), [boardTurn, noteName])
+  const boardNowRef = useRef(board)
+  boardNowRef.current = board
+  const loadedRef = useRef(loaded)
+  loadedRef.current = loaded
+  const savesRef = useRef(0)
+  /** The page of the last save, until a page of the file has been taken: the board must know it as its own before it is given another. */
+  const savedJsonRef = useRef<string | null>(null)
+  /** The board gets the page it saved back, as the board of the open note does: the next page of the file is compared with that one. */
+  const save = async (payload: DrawingSavePayload) => {
+    const turn = ++savesRef.current
+    const result = await onSaveDrawing(payload, payload.notePath ?? path)
+    if (!aliveRef.current || shownRef.current !== noteName) return result
+    if (boardNowRef.current !== board) {
+      setSavedElsewhere((current) => current + 1)
+      return result
+    }
+    // Only the newest: an older page would be compared with what the board has written since.
+    if (turn === savesRef.current && result && typeof result === 'object' && 'id' in result) {
+      const { id, title: savedTitle, updatedAt, imageRelativePath = '', dataRelativePath = '', inkVersion } = result
+      savedJsonRef.current = payload.drawingJson
+      setLoaded({
+        path: noteName,
+        document: { id, title: savedTitle ?? payload.title, updatedAt: updatedAt ?? new Date().toISOString(), imageRelativePath, dataRelativePath, drawingJson: payload.drawingJson, ...(inkVersion ? { inkVersion } : {}) },
+      })
+    }
+    return result
+  }
+  // Reads the page: at first, when it changed in the file, and when the board could not take one. A page is given to an open board only
+  // while everything on it is saved and no pen is down, and one that was read while the board saved is read again. What cannot be read
+  // leaves the page as it is. Nothing is hurried here: a flush would end the stroke under the pen, and the board saves by itself.
+  useEffect(() => {
+    let cancelled = false
+    const remake = refused !== remadeRef.current
+    const open = () => loadedRef.current?.path === noteName
+    const busy = () => open() && (dirtyRef.current || Boolean(boardRef.current?.inUse())
+      || (savedJsonRef.current !== null && loadedRef.current?.document?.drawingJson !== savedJsonRef.current))
+    setLoaded((prev) => (prev && prev.path === noteName ? prev : null))
+    void (async () => {
+      let missing = 0
+      for (let attempt = 0; !cancelled; attempt += 1) {
+        if (!busy()) {
+          const saves = savesRef.current
+          const first = !open()
+          const read = await load(!first).then((value) => ({ value }), () => null)
+          if (cancelled) return
+          if (read && !busy() && saves === savesRef.current) {
+            if (read.value || first) {
+              savedJsonRef.current = null
+              setLoaded({ path: noteName, document: read.value })
+              setArrived((current) => current + 1)
+              if (remake) {
+                remadeRef.current = refused
+                setBoardTurn((current) => current + 1)
+              }
+              return
+            }
+            // No handwriting there any more: the page on the board stays. It may only be about to be written.
+            missing += 1
+            if (missing > 20) return
+          }
+        }
+        await new Promise((resolve) => { window.setTimeout(resolve, externalInkRetryDelay(attempt)) })
+      }
+    })()
+    return () => { cancelled = true }
+  }, [load, noteName, refused, savedElsewhere])
   // Only the note whose ink was loaded gets a board. The board is keyed by that note, so switching notes unmounts
   // the old board (its unmount save still goes to its own note) instead of reusing it with the new note's path.
   const ready = splitInkBoardFor(loaded, noteName)
   if (!ready) return null
   const document = ready.document
   return (
-    <DrawingBoard
-      key={noteName}
-      ref={boardRef}
-      settings={settings}
-      drawingId={document?.id}
-      initialDrawingJson={document?.drawingJson}
-      packedInk={document?.packedInk}
-      inkVersion={document ? document.inkVersion : null}
-      title={`Handschrift · ${title}`}
-      inline
-      inputActive
-      pagePaperStyle={paper}
-      sectionsEnabled
-      // Never the board of the open note: a save that ends when the note has become that one sends its board to the file.
-      boardKey={-1}
-      notePath={path}
-      onSaveDrawing={(payload) => onSaveDrawing(payload, payload.notePath ?? path)}
-      onClose={() => undefined}
-      onInsertMarkdown={() => false}
-      onSettingsChange={() => undefined}
-      onDirtyChange={noteDirty}
-      onUnsavedInk={onUnsavedInk}
-      onOpenGlyphenWerk={() => undefined}
-    />
+    <Fragment key={boardTurn}>
+      <DrawingBoard
+        key={noteName}
+        externalInkSeq={arrived}
+        onExternalInkRefused={() => setRefused((current) => current + 1)}
+        ref={boardRef}
+        settings={settings}
+        drawingId={document?.id}
+        initialDrawingJson={document?.drawingJson}
+        packedInk={document?.packedInk}
+        inkVersion={document ? document.inkVersion : null}
+        title={`Handschrift · ${title}`}
+        inline
+        inputActive
+        pagePaperStyle={paper}
+        sectionsEnabled
+        // Never the board of the open note: a save that ends when the note has become that one sends its board to the file.
+        boardKey={-1}
+        notePath={path}
+        onSaveDrawing={save}
+        onClose={() => undefined}
+        onInsertMarkdown={() => false}
+        onSettingsChange={() => undefined}
+        onDirtyChange={noteDirty}
+        onUnsavedInk={onUnsavedInk}
+        onOpenGlyphenWerk={() => undefined}
+      />
+    </Fragment>
   )
 }
