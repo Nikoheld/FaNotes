@@ -21,6 +21,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   lineHeight: { type: 'number', min: 1, max: 3 },
   readableLineLength: { type: 'boolean' },
   contentWidth: { type: 'number', min: 420, max: 1800 },
+  storiesEnabled: { type: 'boolean' },
   showLineNumbers: { type: 'boolean' },
   spellcheck: { type: 'boolean' },
   autocorrect: { type: 'boolean' },

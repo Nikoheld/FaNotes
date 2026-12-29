@@ -9112,6 +9112,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         extras: ch.fasrv.fanotes.desk.CommandExtras = ch.fasrv.fanotes.desk.CommandExtras(),
     ): ch.fasrv.fanotes.desk.DeskWork {
         val before = captureDesk()
+        if (deskSettings.value["stories-enabled"] != "on" && ch.fasrv.fanotes.desk.normalizeDesktopCommand(id) in STORY_COMMANDS) return before
         val after = ch.fasrv.fanotes.desk.applyDesktopCommand(before, id, extras)
         adoptDesktopCommand(ch.fasrv.fanotes.desk.normalizeDesktopCommand(id), before, after, extras)
         return after
@@ -9336,3 +9337,5 @@ internal fun treeNameRefusal(raw: String): String? {
     if (RESERVED_NAME.matches(name.substringBefore('.').trim())) return "Dieser Name ist nicht erlaubt."
     return null
 }
+
+internal val STORY_COMMANDS = setOf("new-story", "import-story")

@@ -178,7 +178,7 @@ const menuFits = async (page, label, selector) => {
 
 const runApp = async (theme) => {
   console.log(`app ${theme}`)
-  const profile = createProfile('dialog-shell-', { theme })
+  const profile = createProfile('dialog-shell-', { storiesEnabled: true, theme })
   fs.mkdirSync(path.join(profile.vault, 'Biologie'), { recursive: true })
   fs.mkdirSync(path.join(profile.vault, 'Leer'), { recursive: true })
   fs.writeFileSync(path.join(profile.vault, 'Biologie', 'Notiz.md'), '# Zelle\n\nText with #tag.\n\n- one\n- two\n')
@@ -274,7 +274,7 @@ const runApp = async (theme) => {
 /** Writing mode (export, footnote dialogs) and the first-run diagnostics notice, each in its own app start. */
 const runExtra = async (theme) => {
   console.log(`app extras ${theme}`)
-  const profile = createProfile('dialog-shell-extra-', { theme, diagnosticsEnabled: true, diagnosticsNoticeSeen: false })
+  const profile = createProfile('dialog-shell-extra-', { storiesEnabled: true, theme, diagnosticsEnabled: true, diagnosticsNoticeSeen: false })
   fs.mkdirSync(path.join(profile.vault, 'Leer'), { recursive: true })
   fs.writeFileSync(path.join(profile.vault, 'Notiz.md'), '# Notiz\n')
   const app = launch(profile)

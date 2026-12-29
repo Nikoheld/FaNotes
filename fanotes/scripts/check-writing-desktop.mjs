@@ -26,7 +26,7 @@ fs.writeFileSync(path.join(vault, 'Deutsch', 'Aufsatz.md'), '# Aufsatz\n')
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', reduceMotion: true },
+  settings: { storiesEnabled: true, uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', reduceMotion: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 

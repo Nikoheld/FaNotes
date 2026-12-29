@@ -38,7 +38,7 @@ const MIME_CONFIG = Object.freeze({
 })
 const SETTING_KEYS = new Set([
   'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'uiFont', 'editorFont', 'editorFontSize',
-  'previewFontSize', 'lineHeight', 'readableLineLength', 'contentWidth', 'showLineNumbers', 'spellcheck',
+  'previewFontSize', 'lineHeight', 'readableLineLength', 'contentWidth', 'storiesEnabled', 'showLineNumbers', 'spellcheck',
   'vimMode', 'autosaveDelay', 'sidebarWidth', 'rightPanelWidth', 'compactMode', 'glassEffects', 'reduceMotion',
   'showWordCount', 'showOutline', 'defaultFolder', 'dateFormat', 'paperStyle', 'paperSquareMm', 'penColor',
   'penWidth', 'pressureEnabled', 'smoothing', 'scribbleEraseSensitivity', 'recognitionMode', 'lastRecognitionMode',

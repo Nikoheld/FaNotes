@@ -144,6 +144,7 @@ export type AppSettings = {
   lineHeight: number
   readableLineLength: boolean
   contentWidth: number
+  storiesEnabled: boolean
   showLineNumbers: boolean
   spellcheck: boolean
   /** Fix a clear typo when the word is finished (space, punctuation, Enter); Backspace reverts. */

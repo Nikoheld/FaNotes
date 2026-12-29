@@ -592,7 +592,7 @@ section('story', () => withProfile('story', { 'Deutsch/Notiz.md': ORIGINAL }, as
   ok('story: restoring finishes', await restoreAll(second.page))
   ok('story: both paragraphs are in the scene file', await soon(() => scenes().includes('Erster Absatz.') && scenes().includes('Zweiter Absatz äöü.'), 'scene restored', 8000))
   ok('story: the store is empty', batches(profile).length === 0)
-}))
+}, { storiesEnabled: true }))
 
 // ---- The OS ends the session: no dialog, no hang, nothing lost ----
 for (const route of ['sigterm', 'session-end']) section(route, () => withProfile(route, { 'Notiz.md': ORIGINAL }, async (profile, open) => {

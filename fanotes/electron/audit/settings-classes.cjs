@@ -13,7 +13,7 @@ const { SETTINGS_SCHEMA } = require('../settings-sanitize.cjs')
 
 const PLAIN = [
   'uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'editorFontSize',
-  'previewFontSize', 'lineHeight', 'readableLineLength', 'contentWidth', 'showLineNumbers', 'spellcheck', 'autocorrect',
+  'previewFontSize', 'lineHeight', 'readableLineLength', 'contentWidth', 'storiesEnabled', 'showLineNumbers', 'spellcheck', 'autocorrect',
   'autosaveDelay', 'sidebarWidth', 'rightPanelWidth', 'compactMode', 'glassEffects', 'reduceMotion',
   'viewZoomSpeed', 'viewZoomMax', 'viewZoomMaxMigrated', 'addonsAutoUpdate', 'syncAutomatic', 'syncVaultEnabled',
   'mcpEnabled', 'mcpWriteAccess', 'mcpHttpEnabled', 'osSearchEnabled', 'syncHandwritingModel', 'syncNoteHistory',

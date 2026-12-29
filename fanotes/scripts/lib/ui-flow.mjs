@@ -6,7 +6,7 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, electronBinary, launch, quit, root, sleep, stop, until } from './desktop-flow.mjs'
 
 /** Runs `run` with the app open; `files` are written into the vault before it starts. Ends the process. */
-export const uiFlow = async (label, files, run) => {
+export const uiFlow = async (label, files, run, settings = {}) => {
   const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
   const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
     : !xvfb ? 'no xvfb-run'
@@ -17,7 +17,7 @@ export const uiFlow = async (label, files, run) => {
   const { ok, failed, count } = createReporter()
   setTimeout(() => { console.error(`${label}: timed out`); process.exit(1) }, 300_000).unref()
 
-  const profile = createProfile('ui-flow-', { diagnosticsEnabled: false })
+  const profile = createProfile('ui-flow-', { diagnosticsEnabled: false, ...settings })
   const file = (name) => path.join(profile.vault, name)
   const write = (name, text) => { fs.mkdirSync(path.dirname(file(name)), { recursive: true }); fs.writeFileSync(file(name), text) }
   for (const name of ['Alpha', 'Beta', 'Gamma', 'Delta']) write(`${name}.md`, `# ${name}\n\nEin Satz in ${name}.\n`)
