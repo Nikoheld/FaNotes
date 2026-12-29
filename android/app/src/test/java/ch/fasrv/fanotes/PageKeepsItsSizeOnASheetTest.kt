@@ -165,6 +165,60 @@ class PageKeepsItsSizeOnASheetTest {
         }
     }
 
+    private val edges = listOf(
+        Triple("left", 100.0 to 700.0) { p: Pair<Double, Double> -> p.first },
+        Triple("right", 800.0 to 700.0) { p: Pair<Double, Double> -> 900 - p.first },
+        Triple("top", 400.0 to 100.0) { p: Pair<Double, Double> -> p.second },
+    )
+
+    /** A circle of 150 px round a point 100 px from the edge, from its innermost point once around. */
+    private fun around(centre: Pair<Double, Double>, inside: (Pair<Double, Double>) -> Double, count: Int): List<Pair<Double, Double>> {
+        fun at(angle: Double) = centre.first + 150 * kotlin.math.cos(angle) to centre.second + 150 * kotlin.math.sin(angle)
+        val start = (0 until 4).map { it * Math.PI / 2 }.maxBy { inside(at(it)) }
+        return (0..count).map { at(start + it * 2 * Math.PI / count) }
+    }
+
+    private fun staysOnThePaper(edge: String, inside: (Pair<Double, Double>) -> Double, centre: Pair<Double, Double>) {
+        val pieces = ink()
+        assertEquals("$edge: cut where it leaves the paper and where it comes back", 2, pieces.sumOf { piece -> listOf(piece.first(), piece.last()).count { inside(it) in -0.01..0.01 } })
+        assertEquals("nothing gathers on the edge", 2, pieces.flatten().count { inside(it) < 0.5 })
+        for (point in pieces.flatten()) {
+            assertTrue("$edge: $point is on the paper", inside(point) > -0.01)
+            assertEquals("$edge: $point is on the circle", 150.0, kotlin.math.hypot(point.first - centre.first, point.second - centre.second), 3.0)
+        }
+        assertTrue(session.undo())
+        assertEquals("one undo takes the whole circle", 0, session.document.strokes.size)
+    }
+
+    /** The compass, with few samples: the arc between them is filled in. */
+    @Test fun aCompassCircleOverAnEdgeIsCutThere() {
+        for ((edge, centre, inside) in edges) nothingMoves("compass, $edge") {
+            view.compassPose = ch.fasrv.fanotes.ink.DraftingPose(centre.first / 900, centre.second / 1273, 0.0, radiusMm = 150 / ch.fasrv.fanotes.ink.mmToSourcePx(1.0))
+            val spots = around(centre, inside, 40)
+            val t = SystemClock.uptimeMillis()
+            for ((i, spot) in spots.withIndex()) view.dispatchTouchEvent(pen(if (i == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE, spot.first, spot.second, t + i * 8L))
+            view.dispatchTouchEvent(pen(MotionEvent.ACTION_UP, spots.last().first, spots.last().second, t + 400))
+            staysOnThePaper(edge, inside, centre)
+        }
+    }
+
+    /** A circle drawn by hand and held until it snaps clean. */
+    @Test fun aSnappedCircleOverAnEdgeIsCutThere() {
+        for ((edge, centre, inside) in edges) nothingMoves("snapped, $edge") {
+            val notices = ArrayList<String>()
+            view.onInkNotice = { notices += it.kind }
+            val spots = around(centre, inside, 60)
+            for ((i, spot) in spots.withIndex()) {
+                view.dispatchTouchEvent(pen(if (i == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE, spot.first, spot.second, SystemClock.uptimeMillis()))
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(8))
+            }
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(3000))
+            view.dispatchTouchEvent(pen(MotionEvent.ACTION_UP, spots.last().first, spots.last().second, SystemClock.uptimeMillis()))
+            assertTrue("$edge: it snapped: $notices", "success" in notices)
+            staysOnThePaper(edge, inside, centre)
+        }
+    }
+
     @Test fun aStrokeBesideThePaperWritesNothing() = nothingMoves("beside") {
         draw(listOf(-20.0 to 700.0, -40.0 to 760.0), false)
         assertEquals(0, session.document.strokes.size)
