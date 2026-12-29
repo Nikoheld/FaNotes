@@ -1537,6 +1537,8 @@ export type FanoteConvertStatus = {
   runsToRevert?: number
   /** Handwriting and side pages of a note that is not converted, put beside it because another file is at their place. */
   apart?: Array<{ note: string; path: string }>
+  /** Handwriting and side pages (`path`) of a note that were in the backup only, where the file is gone or damaged. */
+  lost?: Array<{ note: string; path: string; backup: string }>
 }
 export type FanoteBatchResult = {
   migrationId: string | null

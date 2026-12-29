@@ -820,6 +820,13 @@ await test('the notice: at most two short sentences, and it stays only when ther
   assert.deepEqual(say({ duplicates: 1, left: left(1) }), { text: '1 old copy of a converted note removed. 1 note needs a look.', stays: true })
 })
 
+await test('handwriting that is missing in the backup: the settings name the note and where the backup was', async () => {
+  const { lostLine } = await vite.ssrLoadModule('/src/lib/fanote/importNotice.ts')
+  const backup = '.fanotes/legacy-backup/0123/Mix.famd'
+  assert.deepEqual(lostLine({ note: 'Mix.pdf', path: 'Mix.famd', backup }), { path: 'Mix.pdf', text: `Handwriting of this note is missing. It was only in the backup “${backup}”, and the file is gone or damaged there.` })
+  assert.deepEqual(lostLine({ note: 'Mix.pdf', path: '.fanotes/pdf-side/Mix.pdf.famd', backup }), { path: 'Mix.pdf', text: `Extra pages of this PDF are missing. They were only in the backup “${backup}”, and the file is gone or damaged there.` })
+})
+
 await test('killed after the removal, before the sync was told: the old files do not come back', async () => {
   const { A, B } = await pair('killed')
   loose(A)

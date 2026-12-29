@@ -26,6 +26,14 @@ export const apartLine = ({ note, path }: { note: string; path: string }): { pat
   ? { path: note, text: uiFormat('Zusätzliche Seiten dieses PDFs liegen in der Datei „{p1}“, weil an ihrem Platz eine andere Fassung liegt.', 'Extra pages of this PDF are in the file “{p1}”, because another version is at their place.', { p1: path }) }
   : { path: path.replace(/\.(?:famd|fanote)$/iu, ''), text: uiFormat('Handschrift der Notiz „{p1}“. Sie ist eine eigene Seite, weil unter ihrem Namen eine andere Handschrift liegt.', 'Handwriting of the note “{p1}”. It is a page of its own, because other handwriting has its name.', { p1: note }) })
 
+/** The line for handwriting or side pages of `note` that were in the backup only, and are missing there now. */
+export const lostLine = ({ note, path, backup }: { note: string; path: string; backup: string }): { path: string; text: string } => ({
+  path: note,
+  text: path.startsWith(SIDE_FOLDER)
+    ? uiFormat('Zusätzliche Seiten dieses PDFs fehlen. Sie lagen nur noch in der Sicherung „{p1}“, und dort fehlt die Datei oder sie ist beschädigt.', 'Extra pages of this PDF are missing. They were only in the backup “{p1}”, and the file is gone or damaged there.', { p1: backup })
+    : uiFormat('Handschrift dieser Notiz fehlt. Sie lag nur noch in der Sicherung „{p1}“, und dort fehlt die Datei oder sie ist beschädigt.', 'Handwriting of this note is missing. It was only in the backup “{p1}”, and the file is gone or damaged there.', { p1: backup }),
+})
+
 /** Why a note stays in the old format, in plain words. */
 export const leftReason = (reason: FanoteImportLeft['reason']): string => {
   switch (reason) {
