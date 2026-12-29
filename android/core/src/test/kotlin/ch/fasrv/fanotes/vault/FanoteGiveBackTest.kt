@@ -565,6 +565,27 @@ class FanoteGiveBackTest {
         assertTrue(point > 5, "only $point changes")
     }
 
+    /** Cut off right after the last old file went: its place is free, and another PDF is put under the name. */
+    @Test
+    fun anotherPdfAfterTheOldFilesWentGetsNoneOfTheirInk() {
+        val v = V("X.pdf" to pdf, "X.famd" to famd("", "p1"))
+        val dying = object : VaultIo by v.io {
+            override fun delete(path: String) {
+                v.io.delete(path)
+                if (path == "X.famd") throw Killed()
+            }
+        }
+        assertTrue(v.kill { v.mig(dying).run() })
+        assertFalse(v.io.exists("X.famd") || v.io.exists("X.pdf"), v.shown())
+        v.put("X.pdf", otherPdf)
+        val report = v.mig().run()
+        v.settle()
+        assertTrue(v.pdfNotes().none { "p1" in it }, v.shown())
+        assertTrue(v.vis().any { "Handschrift" in it.path && "p1" in it.ids }, v.shown())
+        assertTrue(report.failed.any { "another note" in it.second }, report.failed.toString())
+        v.drop()
+    }
+
     @Test
     fun aCopySavedMomentsAgoMakesTheNoteWait() {
         val v = givenUp()
