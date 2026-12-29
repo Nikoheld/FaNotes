@@ -632,6 +632,7 @@ html.is-touch-input .ribbon button[data-tooltip]::after { content: none; }
 .file-tree__entry-button { min-width: 0; height: 100%; flex: 1; display: flex; align-items: center; gap: 5px; border: 0; padding: 0; color: inherit; background: transparent; cursor: pointer; text-align: left; }
 .file-tree__chevron { width: 14px; flex: none; display: grid; place-items: center; color: var(--text-muted); transition: transform var(--dur-1) ease; }
 .file-tree__item.is-expanded > .file-tree__row .file-tree__chevron { transform: rotate(90deg); }
+.file-tree__pin { flex: none; opacity: .72; }
 .file-tree__icon { width: 17px; flex: none; display: grid; place-items: center; }
 .file-tree__row[data-kind="folder"] .file-tree__icon { color: var(--folder-color, color-mix(in srgb, var(--accent) 72%, var(--text))); }
 .file-tree__row[data-kind="file"][data-colored] .file-tree__icon { color: var(--file-color); }
