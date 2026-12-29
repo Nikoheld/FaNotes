@@ -3,13 +3,16 @@
 //     colour; press-and-hold of the barrel opens the command palette; none of them leaves a stroke.
 //   - The configurator opens with a WebGL canvas, no long task above 100 ms, no console or GL errors, picks a key,
 //     learns a key combination and a scroll, and the learned key then runs its action outside the dialog.
+//   - Keys the real tablets have can be clicked on the model (Kamvas 13 key 8, second dial of the Artist 22R Pro) and in
+//     the flat view; nothing is drawn while nothing moves; a binding for a key a corrected model lost stays listed; the
+//     graphics memory is given back when the dialog closes.
 // Needs `vite build`, xvfb-run and playwright-core. Synthetic vault and temp profile only.
 //   PEN_BUTTONS_SHOTS=<dir> saves screenshots of the configurator for several tablets.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, still, stop } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -29,6 +32,8 @@ const at = '2026-12-01T00:00:00.000Z'
 const profile = createProfile('pen-buttons-electron-', {
   theme: process.env.PEN_BUTTONS_THEME || 'dark',
   tabletButtons: { 'pen-barrel': 'construction.toggle', 'pen-upper': 'color.next', 'pen-barrel-hold': 'app.palette', 'tablet-1': 'construction.layerNext', 'tablet-2': 'construction.layerPrev' },
+  // Saved when the Cintiq Pro 16 was still drawn with a ring.
+  penBindings: { device: 'auto', profiles: { 'wacom-cintiq-pro-16': { actions: { 'ring-up': 'width.thicker' }, triggers: { 'ring-up': { kind: 'wheel', dir: 'up', mods: 'Alt+Shift' } } } } },
 })
 const notePath = path.join(profile.vault, 'Stifttasten.famd')
 fs.writeFileSync(notePath, serializeFamd('# Stifttasten\n\n', {
@@ -138,6 +143,11 @@ try {
     window.__longTasks = []
     new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__longTasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask', buffered: false })
   })
+  await page.evaluate(() => {
+    window.__draws = 0
+    const draw = WebGLRenderingContext.prototype.drawElements
+    WebGLRenderingContext.prototype.drawElements = function drawElements(...args) { window.__draws += 1; return draw.apply(this, args) }
+  })
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('fanotes:open-pen-bindings')))
   await page.waitForSelector('.pen-dialog', { timeout: 15_000 })
   await page.waitForSelector('.pen-stage-canvas', { timeout: 15_000 })
@@ -199,8 +209,94 @@ try {
     await sleep(1500)
     await shotDialog(name)
   }
+
+  // ---- The corrected models -------------------------------------------------------------------------------
+  const rowState = (id) => page.evaluate((control) => { const row = document.querySelector(`.pen-row[data-control="${control}"]`); return row ? row.innerText.replace(/\s+/g, ' ') : null }, id)
+  const selectedRow = () => page.evaluate(() => document.querySelector('.pen-row.is-selected')?.getAttribute('data-control') ?? null)
+  // The model turns to its first view after a change; slow software graphics need longer for that.
+  const atRest = () => still(() => page.evaluate(() => window.__draws), 500, 12_000)
+  // Points at a control in the list, reads where its callout ends on the model, and clicks exactly there.
+  const clickOnModel = async (control) => {
+    const row = page.locator(`.pen-row[data-control="${control}"]`)
+    if (!await row.count()) return 'no such key'
+    await row.scrollIntoViewIfNeeded()
+    await row.hover()
+    await atRest()
+    const spotOnModel = await page.evaluate((id) => {
+      const index = [...document.querySelectorAll('.pen-chip')].findIndex((chip) => chip.dataset.control === id)
+      const dot = document.querySelectorAll('.pen-stage-lines [data-anchors] circle')[index]
+      const stage = document.querySelector('.pen-stage').getBoundingClientRect()
+      return dot ? { x: stage.left + Number(dot.getAttribute('cx')), y: stage.top + Number(dot.getAttribute('cy')) } : null
+    }, control)
+    if (!spotOnModel) return 'no callout'
+    await page.mouse.move(spotOnModel.x + 1, spotOnModel.y)
+    await page.mouse.move(spotOnModel.x, spotOnModel.y)
+    await page.mouse.click(spotOnModel.x, spotOnModel.y)
+    await sleep(200)
+    return selectedRow()
+  }
+  for (const [id, wanted] of [['huion-kamvas-13', ['express-1', 'express-8']], ['xppen-artist-22', ['express-20', 'ring-up', 'ring2-down']], ['wacom-intuos-s', ['express-1', 'express-4']], ['wacom-express-remote', ['express-1', 'express-13', 'ring-button']]]) {
+    await page.selectOption('[data-testid=pen-device]', id)
+    await atRest()
+    for (const control of wanted) {
+      const got = await clickOnModel(control)
+      check(`${id}: a click on ${control} on the 3D model selects it`, got === control, String(got))
+    }
+    await shotDialog(`${id}-selected`)
+  }
+  if (shots) {
+    await page.setViewportSize({ width: 940, height: 700 })
+    await atRest()
+    await shotDialog('narrow-940')
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await atRest()
+  }
+  await page.mouse.move(5, 5)
+  check('the model comes to rest', await atRest())
+  const draws = await page.evaluate(() => window.__draws)
+  await sleep(1200)
+  check('nothing is drawn while nothing moves', await page.evaluate(() => window.__draws) === draws)
+  await page.mouse.move(box.x + box.width / 2, box.y + 40)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 80, box.y + 60, { steps: 6 })
+  await page.mouse.up()
+  await sleep(200)
+  check('dragging turns the model', await page.evaluate(() => window.__draws) > draws)
+  await page.selectOption('[data-testid=pen-device]', 'wacom-cintiq-pro-16')
+  await sleep(400)
+  const kept = await rowState('ring-up')
+  check('a binding for the ring a corrected model does not have stays in the list', /Touch-Ring hoch/.test(kept ?? '') && /Scroll ↑/.test(kept ?? ''), String(kept))
+
   await page.selectOption('[data-testid=pen-device]', 'wacom-intuos-pro-m')
   await sleep(600)
+  // Without graphics acceleration the flat view takes over and shows the same keys.
+  await page.evaluate(() => { window.__penGl = document.querySelector('.pen-stage-canvas').getContext('webgl') })
+  await page.locator('.pen-dialog-header button[aria-label="Schließen"]').click()
+  await page.waitForSelector('.pen-dialog', { state: 'detached', timeout: 5000 })
+  check('closing the dialog gives the graphics memory back', await page.evaluate(() => window.__penGl.isContextLost()))
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('fanotes:open-pen-bindings')))
+  await page.waitForSelector('.pen-stage-canvas', { timeout: 15_000 })
+  await sleep(1500)
+  await page.selectOption('[data-testid=pen-device]', 'huion-kamvas-13')
+  await page.evaluate(() => document.querySelector('.pen-stage-canvas').getContext('webgl').getExtension('WEBGL_lose_context').loseContext())
+  await page.waitForSelector('.pen-flat', { timeout: 5000 })
+  const flatKey = page.locator('.pen-flat [data-control="express-8"]')
+  if (await flatKey.count()) await flatKey.click()
+  check('the flat view shows and selects the same keys', await selectedRow() === 'express-8', String(await selectedRow()))
+  await sleep(600)
+  const offKey = await page.evaluate(() => {
+    const key = document.querySelector('.pen-flat [data-control="express-8"]')?.getBoundingClientRect()
+    const index = [...document.querySelectorAll('.pen-chip')].findIndex((chip) => chip.dataset.control === 'express-8')
+    const dot = document.querySelectorAll('.pen-stage-lines [data-anchors] circle')[index]?.getBoundingClientRect()
+    return key && dot ? Math.round(Math.hypot(key.x + key.width / 2 - dot.x - dot.width / 2, key.y + key.height / 2 - dot.y - dot.height / 2)) : null
+  })
+  check('the callout in the flat view ends on its key', offKey !== null && offKey <= 3, `${offKey} px away`)
+  await shotDialog('kamvas-13-flat')
+  await page.selectOption('[data-testid=pen-device]', 'xppen-deco-pro-m')
+  await sleep(300)
+  await shotDialog('deco-pro-flat')
+  await page.selectOption('[data-testid=pen-device]', 'wacom-intuos-pro-m')
+  await sleep(300)
   await page.locator('.pen-dialog-header button[aria-label="Schließen"]').click()
   await page.waitForSelector('.pen-dialog', { state: 'detached', timeout: 5000 })
   // The learned key now runs its action outside the dialog.
