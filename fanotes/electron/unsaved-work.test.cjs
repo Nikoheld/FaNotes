@@ -20,8 +20,9 @@ const text = (notePath, content, base, extra = {}) => ({ kind: 'text', key: `tex
 const ink = (notePath, stamp, base) => ({ kind: 'ink', key: `ink\0${notePath}`, path: notePath, data: { id: 'ink-1', title: 'T', drawingJson: JSON.stringify({ updatedAt: stamp, strokes: [1] }) }, ...(base !== undefined ? { base } : {}) })
 
 /** A vault in memory with the handlers a restore uses. */
-const { serializeFamd } = require('./famd.cjs')
+const { parseFamd, serializeFamd } = require('./famd.cjs')
 const { composeSidePages, readSidePages } = require('./side-pages-save.cjs')
+const { isUnreadableSidePages, judgeSidePages } = require('./sidePagesMerge.mjs')
 const fakeVault = (files = {}, { readOnly = [] } = {}) => {
   const vault = { files: { ...files }, ink: {}, side: {}, fields: [], worksheets: {} }
   const io = {
@@ -287,6 +288,13 @@ test('pages beside a PDF whose file is damaged go into a copy, and the file stay
   assert.equal(strokesBeside(vault.side[note.copyPath]), 'A')
 })
 
+test('pages kept by an older version, which had opened a damaged file as an empty one, go into a copy as well', async () => {
+  const { io, vault } = fakeVault({ 'b.pdf': 'pdf' })
+  vault.side['b.pdf'] = 'kaputt'
+  const [note] = (await restoreBatch({ id: 'x', items: [{ ...besidePdf(beside('A'), null, digest('kaputt')), data: { source: beside('A') } }] }, io)).notes
+  assert.deepEqual([note.outcome, vault.side['b.pdf'], strokesBeside(vault.side[note.copyPath])], ['copy', 'kaputt', 'A'])
+})
+
 test('two boards of one PDF that both wait are one: from what the first started with to what the last has', () => {
   // The second began with what the first had, took A away and drew D; C came into the file in between.
   const joined = joinSidePages({ source: beside('A', 'B'), known: beside('A') }, { source: beside('B', 'C', 'D'), known: beside('A', 'B', 'C') })
@@ -357,6 +365,29 @@ test('two boards of one PDF that both wait are one: from what the first started 
   })
 
   test('a file that cannot be read is never replaced', () => {
-    for (const existing of ['', 'nur Text', '<!-- fanotes-famd:v1 {"ink":']) assert.throws(() => composeSidePages({ existing, source: file(page(1, [A])), known: null }), /nicht gelesen/u)
+    const [good, source] = [file(page(1, [A])), file(page(1, [B]))]
+    const damaged = {
+      empty: '', zeros: '\0'.repeat(good.length), text: 'nur Text', cut: good.slice(0, good.length / 2), 'cut in the header': good.slice(0, 20),
+      header: good.replace('chars=', 'chrs='), length: good.replace(/chars=\d+/u, 'chars=9'), 'a page without a number': good.replace('"page":1', '"page":0'),
+      'the end is zeros': `${good.slice(0, good.length / 2)}${'\0'.repeat(good.length / 2)}`, 'a checksum': serializeFamd('', parseFamd(good).payload, 'v2').replace(/crc=[0-9a-f]{8}/u, 'crc=00000000'),
+    }
+    const newer = {
+      pages: good.replace('"schemaVersion":1,"kind"', '"schemaVersion":2,"kind"'), payload: good.replace('"fanotes-famd-v1"', '"fanotes-famd-v3"'), header: good.replace('fanotes-famd:v1', 'fanotes-famd:v3'),
+    }
+    for (const [state, files] of [['damaged', damaged], ['newer', newer]]) {
+      for (const [what, existing] of Object.entries(files)) {
+        assert.notEqual(existing, good, what)
+        assert.equal(judgeSidePages(existing, parseFamd), state, what)
+        // Also when the board started from that very text, which is what every opening did.
+        for (const known of [null, existing, good]) assert.throws(() => composeSidePages({ existing, source, known }), isUnreadableSidePages, what)
+      }
+    }
+  })
+
+  test('no file, and a file without pages, are written as before', () => {
+    const source = file(page(1, [A]))
+    assert.equal(judgeSidePages(null, parseFamd), 'none')
+    for (const text of [file(), source, serializeFamd('', parseFamd(source).payload, 'v2')]) assert.equal(judgeSidePages(text, parseFamd), 'ok')
+    for (const existing of [null, file()]) for (const known of [null, existing]) assert.equal(names(composeSidePages({ existing, source, known }).text), '1:A')
   })
 }

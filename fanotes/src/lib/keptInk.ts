@@ -1,3 +1,5 @@
+import { isUnreadableSidePages } from '../../electron/sidePagesMerge.mjs'
+
 /**
  * Pages of handwriting whose board is gone and which are not in the file. A board that is on the screen says so itself and tries
  * again; one that has closed (the second pane was left, another note took its place) handed its last page to a save nobody
@@ -10,7 +12,7 @@ export type KeptInkPage = { drawingJson: string; id?: string; title: string; ink
  * never was: they are not that page and are never written over it, only handed to the recovery of unsaved work.
  */
 export type KeptInkReason = 'failed' | 'unread'
-type Entry<Page extends KeptInkPage> = { page: Page; reason: KeptInkReason; save: (page: Page) => Promise<unknown>; shown: boolean; whole: boolean }
+type Entry<Page extends KeptInkPage> = { page: Page; reason: KeptInkReason; save: (page: Page) => Promise<unknown>; shown: boolean; whole: boolean; stuck: boolean }
 
 const RETRY_MS = 4_000
 const RETRY_MAX_MS = 30_000
@@ -24,7 +26,7 @@ export class KeptInk<Page extends KeptInkPage> {
     /** The path of the page's note now. */
     pathOf: (page: Page) => string
     /** A page began to wait. */
-    onKept: (path: string, reason: KeptInkReason) => void
+    onKept: (path: string, reason: KeptInkReason, stuck: boolean) => void
     /** Nothing of this note waits any more. */
     onSaved: (path: string) => void
   }
@@ -33,15 +35,15 @@ export class KeptInk<Page extends KeptInkPage> {
 
   get size() { return this.entries.length }
 
-  /** `whole` false: only the strokes beside a PDF, which its board reads and the recovery gets on their own (usePdfSidePages.ts). */
-  add(page: Page, reason: KeptInkReason, save: (page: Page) => Promise<unknown>, whole = true) {
+  /** `whole` false: only the strokes beside a PDF, which its board reads and the recovery gets on their own (usePdfSidePages.ts). `stuck`: their file cannot be read. */
+  add(page: Page, reason: KeptInkReason, save: (page: Page) => Promise<unknown>, whole = true, stuck = reason === 'unread') {
     const path = this.host.pathOf(page)
     // The board that failed now began with that page: everything on it is on this one.
     if (whole) this.entries = this.entries.filter((entry) => !(entry.shown && this.host.pathOf(entry.page) === path))
-    this.entries.push({ page, reason, save, shown: false, whole })
+    this.entries.push({ page, reason, save, shown: false, whole, stuck })
     this.tries = 0
     this.plan()
-    this.host.onKept(path, reason)
+    this.host.onKept(path, reason, stuck)
   }
 
   /** The page a board of this note begins with instead of the file. */
@@ -63,9 +65,9 @@ export class KeptInk<Page extends KeptInkPage> {
     return this.running
   }
 
-  /** The path of a page that no retry can bring into its note: only the recovery takes it. */
+  /** The path of a page that saving again does not bring into its note as things are: the recovery takes it. */
   get stuck(): string | null {
-    const entry = this.entries.find((candidate) => candidate.reason === 'unread')
+    const entry = this.entries.find((candidate) => candidate.stuck)
     return entry ? this.host.pathOf(entry.page) : null
   }
 
@@ -78,7 +80,7 @@ export class KeptInk<Page extends KeptInkPage> {
     this.tries += 1
     for (const entry of [...this.entries]) {
       if (entry.reason !== 'failed' || !this.entries.includes(entry)) continue
-      try { await entry.save(entry.page) } catch { continue }
+      try { await entry.save(entry.page) } catch (error) { entry.stuck = isUnreadableSidePages(error); continue }
       if (!this.entries.includes(entry)) continue
       this.entries = this.entries.filter((candidate) => candidate !== entry)
       const path = this.host.pathOf(entry.page)
