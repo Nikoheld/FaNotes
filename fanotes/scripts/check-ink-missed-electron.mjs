@@ -5,6 +5,7 @@
 // And a page that grows here, while the other device still writes on the smaller one it has: a copy may be made, but the note and
 // the copies together have every stroke, on both devices.
 //   grown      our stroke is saved and sent, the other device had not seen it when it wrote
+//   growheld   the other device sent its stroke before ours was sent: with the pen on, both wait, and they meet when the pen is put away
 //   growing    its stroke is in the file and missed by the page, and our save is the one that makes the page grow
 // What was undone or rubbed out does not come back. Real Electron under Xvfb, temp profile, signed in to fanotes-site/server.mjs on a
 // local port; the other device is the sync engine in this process, and it keeps the page box as a real one does.
@@ -47,7 +48,7 @@ const packed = async (kind, title, entries, at = new Date().toISOString()) => {
 }
 const enc = (text) => new TextEncoder().encode(text)
 const line = (id, y, color) => ({ id, color, baseWidth: 5, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting', points: Array.from({ length: 30 }, (_, k) => ({ x: 0.1 + 0.02 * k, y: y + 0.002 * Math.sin(k / 3), t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) })
-const FLOWS = [['undo', 'Heft U'], ['erase', 'Heft R'], ['draw', 'Heft D'], ['grown', 'Heft G'], ['growing', 'Heft W'], ['quit', 'Heft Q']].filter(([flow]) => !only.size || only.has(flow))
+const FLOWS = [['undo', 'Heft U'], ['erase', 'Heft R'], ['draw', 'Heft D'], ['grown', 'Heft G'], ['growheld', 'Heft H'], ['growing', 'Heft W'], ['quit', 'Heft Q']].filter(([flow]) => !only.size || only.has(flow))
 const fileOf = (name) => `Handschrift/${name}.fanote`
 const profile = createProfile('ink-missed-', { syncAutomatic: true, experimentalFanoteFormat: true, shapeSnapSensitivity: 0, syncDeviceName: 'Laptop' })
 const site = await startSite(profile.temporary)
@@ -196,13 +197,21 @@ try {
           await sleep(2000)
         }
         await penOn()
+        if (flow === 'growheld') await tabletDraws(name, 'tablet-2', 0.96, before)
         await draw(0)
         await until(async () => (await disk(name)).some((id) => id.startsWith('own-')), `${flow}: our stroke is saved`, 20_000)
         const tall = await height()
         ok(`${flow}: (our save made the page grow)`, tall > small + 1, `${small}, then ${tall}`)
         const own = (await disk(name)).find((id) => id.startsWith('own-'))
         if (flow === 'grown') await tabletDraws(name, 'tablet-2', 0.96, before)
-        else await misses(null)
+        if (flow === 'growing') await misses(null)
+        if (flow === 'growheld') {
+          for (let look = 0; look < 3; look += 1) { await kick(); await sleep(2000) }
+          ok('growheld: (with the pen on, the stroke of the other device waits)', !(await disk(name)).includes('tablet-2') && !copies().length)
+        }
+        // While the pen is on, the sync leaves the file of the open page alone. Whether ours was sent before the other device wrote is
+        // a matter of a second, so the pen is put away in every one of these flows.
+        if (flow !== 'growing') await page.locator('button[aria-label="Tastatur"]').first().click()
         const wanted = ['tablet-1', 'tablet-2', own, ...Array.from({ length: 12 }, (_, k) => `basis-${k}`)]
         const here = async () => new Set((await Promise.all(fs.readdirSync(onDisk('Handschrift')).filter((file) => file.startsWith(name) && file.endsWith('.fanote')).map((file) => idsOf(pageOf(onDisk(`Handschrift/${file}`)))))).flat())
         const there = async () => { const all = new Set(); for (const file of [...tabletFiles.keys()].filter((one) => one.startsWith(`Handschrift/${name}`))) for (const id of await idsOf(tabletPage(path.basename(file, '.fanote')))) all.add(id); return all }
