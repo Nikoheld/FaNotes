@@ -623,11 +623,11 @@ fun growSectionRoomWithPictures(document: InkDocument, strokeIndex: Int, picture
  * section, parked ones included. No ink and no page change. Desktop `applySharedSectionEdges`.
  */
 fun setSectionEdges(document: InkDocument, id: String, left: Double? = null, right: Double? = null): SectionEdit =
-    SectionWork(document, emptyList()).run { finish(sharedEdges(id, left, right)) }
+    SectionWork(document, emptyList()).run { finish(sharedEdges(id, left, right), fit = false) }
 
 /** The typed title of [id] (control characters out, max [SECTION_TITLE_MAX]). No ink moves. Desktop `setSectionTitle`. */
 fun setSectionTitle(document: InkDocument, id: String, title: String): SectionEdit =
-    SectionWork(document, emptyList()).run { finish(title(id, title)) }
+    SectionWork(document, emptyList()).run { finish(title(id, title), fit = false) }
 
 /**
  * Paper inserted on the left ([padX] sheet px) while a section is collapsed: its hidden ink is x 0–1 of the sheet

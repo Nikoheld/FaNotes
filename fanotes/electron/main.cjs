@@ -190,6 +190,7 @@ const {
 } = require('./note-companions.cjs')
 const goneFiles = require('./gone-files.cjs')
 const { createFamdOwners } = require('./famd-owner.cjs')
+const { famdIsDamaged } = require('./famdDamage.mjs')
 const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -8236,13 +8237,18 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const { loaded, inkVersion } = await loadCompanionVersion(notePath)
+    if (whole === true && !loaded?.updatedAt) {
+      // No payload was found: there is no such file, or it is damaged (also emptied or filled with zeros by a power cut).
+      const source = await readNoteInkFile(notePath)
+      const companion = path.extname(notePath).toLocaleLowerCase('en-US') !== '.famd'
+      if (typeof source === 'string' && (loaded?.damaged || famdIsDamaged(source, { parseFamd, companion }))) throw new Error('The handwriting of the note is damaged.')
+    }
     if (!loaded) {
       const localStats = currentVaultPath ? localPageStats().get(currentVaultPath, notePath) : null
       return localStats
         ? { ink: null, pageStats: localStats, paperStyle: null, noteLinks: [], noteBackups: [], textFields: [], annotations: [] }
         : null
     }
-    if (whole === true && loaded.damaged) throw new Error('The handwriting of the note is damaged.')
     const famdRelative = companionNotePath(notePath, '.famd')
     let ink = null
     if (loaded.ink) {

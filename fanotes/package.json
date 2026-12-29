@@ -754,6 +754,7 @@
     "check:note-insert-sync": "node scripts/check-note-insert-sync.mjs",
     "check:note-insert-large": "node scripts/check-note-insert-large.mjs",
     "check:note-insert-live": "node scripts/check-note-insert-live-e2e.mjs",
+    "check:share-damaged-web": "node scripts/check-share-damaged-web.mjs",
     "check:share-owner-electron": "node scripts/check-share-owner-electron.mjs",
     "check:share-first-upload": "node scripts/check-share-first-upload-electron.mjs",
     "check:viewed-note-electron": "node scripts/check-viewed-note-electron.mjs",

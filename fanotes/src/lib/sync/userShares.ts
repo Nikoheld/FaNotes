@@ -25,7 +25,7 @@ import { hasOwnText, notePrint } from './share'
 import { chosenShareSource, isDoubt, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
 import { inkIsOfAnother } from './shareOwner'
 import { ENTRY_NOTE_MD } from '../fanote/manifest'
-import { noteSyncKind, stripFamdPayload } from '../famd'
+import { famdBytesDamaged, noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LiveFile, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
 import { LiveRevisions } from './liveRevisions'
@@ -1847,6 +1847,11 @@ export class UserShareManager {
     let damaged = false
     const files = this.listLocal(entry, scan, maxBytes, oversized)
     let conflicted = false
+    let besides: Set<string> | null = null
+    const noteBeside = (famd: string) => {
+      besides ??= new Set(scan.filter((file) => /\.(?:md|markdown|pdf)$/iu.test(file.path)).map((file) => foldName(stripNoteExtension(file.path))))
+      return besides.has(foldName(stripNoteExtension(famd)))
+    }
     const copyHashes = new Map(Object.values(local.copies ?? {}).map((copy) => [copy.path, copy.sha256]))
     for (const [rel, file] of files) {
       if (stale()) return false
@@ -1876,7 +1881,8 @@ export class UserShareManager {
         continue
       }
       // Cut off or damaged (a sync or a copy that is not done yet): the other side keeps the last whole version of this file.
-      if (noteSyncKind(rel, bytes) === 'unreadable') { damaged = true; continue }
+      // A `.famd` of a later app version is whole and goes along.
+      if (/\.famd$/iu.test(rel) ? famdBytesDamaged(bytes, noteBeside(path)) : noteSyncKind(rel, bytes) === 'unreadable') { damaged = true; continue }
       // Replaced while it was read: not sent.
       if (await this.gate(cycle, entry) !== 'send' || stale()) return false
       // Drawn on while it was read: the save that follows starts another pass.
