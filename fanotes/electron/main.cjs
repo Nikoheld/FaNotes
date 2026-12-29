@@ -6850,13 +6850,15 @@ function registerIpcHandlers() {
                 : rewriteFamdText(assertHeldVersion(await readOptionalNoteFile(normalizedRelativePath), guardOf, target), markdownBody)
               // An edit nearly always changes the length: a large note is seldom read for this.
               if (existing && size && Buffer.byteLength(written, 'utf8') === size) sameText = (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).equals(Buffer.from(written, 'utf8'))
+              // Written by another program it can say the same in other bytes. Nobody edited it: it gets the statistics, nothing else.
+              if (existing && guard?.untouched === true && textBefore !== null && noteTextFingerprint(textBefore) === noteTextFingerprint(stripFamdPayload(content))) sameText = true
             } else {
               const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
               // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
               const guardOf = expect && existing ? expect : null
               written = content.length >= FAMD_ASYNC_CHARS
-                ? await composeMarkdownOffThread(existingMd, content, guardOf, target)
-                : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content)
+                ? await composeMarkdownOffThread(existingMd, content, guardOf, target, guard?.untouched === true)
+                : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content, undefined, guard?.untouched === true)
               sameText = written === existingMd
             }
             // The statistics are not in a `.md`. Written again with a new time, the text would look edited: it would go to the
