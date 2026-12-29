@@ -120,7 +120,8 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
       entry.famd = await attempt(famd, () => kept(famdPath, async (info) => ({ file: famd, ...(await factsOf(famdPath, info) ?? readFamdFacts(await readText(famdPath), { parseFamd, stripFamdPayload })) })))
       // A text beside handwriting without a PDF: only handwriting on a PDF, or a damaged file, raises the question. Nobody can read
       // it: whoever opens the note reads it as ever and says so, and a rename or delete waits.
-      const ofPdf = !mayPdf && texts.length && converted.length ? await ofConvertedPdf(dir, texts, converted, entry.famd) : null
+      // Beside an archive with a name of the conversion it can be that of the PDF as well: not readable, nobody can say.
+      const ofPdf = !mayPdf && texts.length && converted.length ? (entry.famd ? await ofConvertedPdf(dir, texts, converted, entry.famd) : 'unreadable') : null
       if (ofPdf === 'pdf') entry.famd = { ...entry.famd, pdfFrame: true }
       if (ofPdf === 'unreadable') unreadable.push('.')
       if (!mayPdf && !unreadable.includes('.') && !entry.famd?.pdfFrame && !entry.famd?.damaged && (entry.famd || !operation)) {
