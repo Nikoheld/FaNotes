@@ -208,6 +208,15 @@ class ShareForeignInkTest {
         assertEquals("else it goes", 1, shareNotesOf(folder, NoteStore(folder), "A", true).size)
     }
 
+    /** `X.pdf` became an archive and `X.md` is still loose: the drawing of the PDF that lies loose stays out of the note's links. */
+    @Test
+    fun theDrawingOfAConvertedPdfStaysOutOfTheNotesLink() {
+        file("A/Skript.md").writeText("Getippt\n"); ink("A/Skript.famd", "")
+        file("A/Skript (PDF).fanote").writeBytes(ch.fasrv.fanotes.vault.newPdfFanote("Skript", "%PDF-1.4 made up".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("Test", "1", "android"), "2026-01-01T00:00:00.000Z"))
+        assertEquals("A/Skript.md=Getippt [0, 0]", share("A/Skript.md"))
+        assertEquals(listOf(SHARE_INK_LEFT_OUT), messages("A/Skript.md"))
+    }
+
     @Test
     fun anArchiveIsSharedWithoutALooseFamdOfItsName() {
         for (withPdf in listOf(false, true)) {
