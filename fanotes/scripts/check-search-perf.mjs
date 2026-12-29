@@ -18,6 +18,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildSearchVault, memoryQueries, SEARCH_QUERIES } from './lib-search-vault.mjs'
 import { connectApp } from './lib/connect-app.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -122,9 +123,10 @@ const launch = async () => {
   // Observers must exist before the app mounts to catch startup tasks.
   await page.waitForSelector('[role=treeitem]', { timeout: 120_000 }).catch(() => fail('file tree did not appear'))
   const treeMs = Math.round(performance.now() - started)
+  await page.evaluate(pauseMeter)
   await page.evaluate(() => {
     window.__long = []
-    new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__long.push({ at: entry.startTime, ms: entry.duration }) }).observe({ type: 'longtask', buffered: true })
+    window.__onPause((entry) => { window.__long.push({ at: entry.startTime, ms: entry.duration }) })
     window.__lastKey = 0
     window.__docSearch = []
     new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__docSearch.push(entry.duration) }).observe({ type: 'measure' })

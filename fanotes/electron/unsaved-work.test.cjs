@@ -7,7 +7,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
-const { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, isLaterInk, isSavedInk, restoreBatch } = require('./unsaved-work.cjs')
+const { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, isLaterInk, isSavedInk, joinSidePages, restoreBatch } = require('./unsaved-work.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
 
 const temporary = (t) => {
@@ -20,6 +20,9 @@ const text = (notePath, content, base, extra = {}) => ({ kind: 'text', key: `tex
 const ink = (notePath, stamp, base) => ({ kind: 'ink', key: `ink\0${notePath}`, path: notePath, data: { id: 'ink-1', title: 'T', drawingJson: JSON.stringify({ updatedAt: stamp, strokes: [1] }) }, ...(base !== undefined ? { base } : {}) })
 
 /** A vault in memory with the handlers a restore uses. */
+const { parseFamd, serializeFamd } = require('./famd.cjs')
+const { composeSidePages, readSidePages } = require('./side-pages-save.cjs')
+const { isUnreadableSidePages, judgeSidePages } = require('./sidePagesMerge.mjs')
 const fakeVault = (files = {}, { readOnly = [] } = {}) => {
   const vault = { files: { ...files }, ink: {}, side: {}, fields: [], worksheets: {} }
   const io = {
@@ -31,7 +34,7 @@ const fakeVault = (files = {}, { readOnly = [] } = {}) => {
     saveInk: async (payload) => { vault.ink[payload.noteRelativePath] = { id: payload.id, updatedAt: JSON.parse(payload.drawingJson).updatedAt }; return { id: payload.id } },
     readInkRecord: async () => ({ title: 'T', drawingJson: JSON.stringify({ updatedAt: '2026-01-01T00:00:00.000Z', strokes: ['old'] }) }),
     readSidePages: async (notePath) => vault.side[notePath] ?? null,
-    writeSidePages: async (notePath, source) => { vault.side[notePath] = source },
+    writeSidePages: async (notePath, source, known) => { vault.side[notePath] = known === undefined ? source : composeSidePages({ existing: vault.side[notePath] ?? null, source, known }).text },
     mergeTextFields: async (notePath, ops) => { vault.fields.push({ notePath, ops }) },
     createNote: async (folder, name) => { const created = [folder, name].filter(Boolean).join('/'); assert.ok(!(created in vault.files)); vault.files[created] = ''; return created },
     readPdf: async () => Buffer.from('%PDF'),
@@ -51,6 +54,20 @@ test('the reason of a failed write is one of the fixed words', () => {
   assert.equal(failureReason(failure('EIO')), 'offline')
   assert.equal(failureReason(new Error('etwas anderes')), 'other')
   assert.equal(failureReason(null), 'slow')
+})
+
+test('strokes for a note whose own handwriting is damaged become a copy beside it; another failed read keeps them stored', async () => {
+  const marked = 'Text\n<!-- fanotes-ink:ink-9 -->\n'
+  const { io, vault } = fakeVault({ 'a.md': marked })
+  io.readInk = async () => { throw new Error('Die gespeicherte Handschrift der Notiz ist beschädigt oder kann nicht sicher gelesen werden.') }
+  const batch = { items: [ink('a.md', '2026-02-01T00:00:00.000Z')] }
+  const done = await restoreBatch(batch, io)
+  assert.deepEqual(done.notes, [{ path: 'a.md', outcome: 'copy', copyPath: 'a (wiederhergestellt).md' }])
+  assert.equal(vault.files['a.md'], marked, 'the note is untouched')
+  assert.deepEqual(Object.keys(vault.ink), ['a (wiederhergestellt).md'])
+  assert.notEqual(vault.ink['a (wiederhergestellt).md'].id, 'ink-9', 'the copy has a drawing of its own')
+  io.readInk = async () => { throw failure('EIO') }
+  assert.equal((await restoreBatch(batch, io)).notes[0].outcome, 'kept')
 })
 
 test('failed writes are kept only while closing, and a later success clears them', async () => {
@@ -242,3 +259,135 @@ test('a copy is written as ordinary files and never replaces anything', async (t
   assert.equal(fs.readFileSync(path.join(directory, 'Buch 2.story', 'story.json'), 'utf8'), 'zwei')
   assert.deepEqual(fs.readdirSync(parent).sort(), ['FaNotes', 'FaNotes 2'])
 })
+
+const beside = (...names) => serializeFamd('', { updatedAt: '2026-12-01T08:00:00.000Z', ink: { schemaVersion: 1, kind: 'fanotes-pdf-side-pages', pdf: 'b.pdf', updatedAt: '2026-12-01T08:00:00.000Z', ink: names.length ? [{ page: 1, width: 595, height: 842, ink: { sourceWidth: 820, sourceHeight: 1160, strokes: names.map((id) => ({ id, points: [0, 1, 2].map((at) => ({ x: 0.1 + at / 50, y: id.charCodeAt(0) / 200, t: at })) })) } }] : [] }, worksheets: [] }, 'v1')
+const strokesBeside = (text) => readSidePages(text).ink.ink.flatMap((entry) => entry.ink.strokes.map((stroke) => stroke.id)).sort().join('')
+const besidePdf = (source, known, base) => ({ kind: 'sidePages', key: 'sidePages\0b.pdf', path: 'b.pdf', data: { source, known }, base })
+
+test('pages beside a PDF come back together with whatever the file has by then', async () => {
+  const batch = { id: 'x', items: [besidePdf(beside('A', 'B'), beside('A'), digest('another version'))] }
+  const { io, vault } = fakeVault({ 'b.pdf': 'pdf' })
+  vault.side['b.pdf'] = beside('A', 'C')
+  assert.equal(await batchIsSettled(batch, io), false)
+  assert.deepEqual((await restoreBatch(batch, io)).notes, [{ path: 'b.pdf', outcome: 'restored' }])
+  assert.equal(strokesBeside(vault.side['b.pdf']), 'ABC')
+  assert.equal(await batchIsSettled(batch, io), true, 'nothing is offered twice')
+  assert.deepEqual((await restoreBatch(batch, io)).notes, [{ path: 'b.pdf', outcome: 'unchanged' }])
+  // The file is gone: it comes back.
+  delete vault.side['b.pdf']
+  assert.equal((await restoreBatch(batch, io)).notes[0].outcome, 'restored')
+  assert.equal(strokesBeside(vault.side['b.pdf']), 'AB')
+})
+
+test('pages beside a PDF whose file is damaged go into a copy, and the file stays', async () => {
+  const { io, vault } = fakeVault({ 'b.pdf': 'pdf' })
+  vault.side['b.pdf'] = 'kaputt'
+  const [note] = (await restoreBatch({ id: 'x', items: [besidePdf(beside('A'), null)] }, io)).notes
+  assert.equal(note.outcome, 'copy')
+  assert.equal(vault.side['b.pdf'], 'kaputt')
+  assert.equal(strokesBeside(vault.side[note.copyPath]), 'A')
+})
+
+test('pages kept by an older version, which had opened a damaged file as an empty one, go into a copy as well', async () => {
+  const { io, vault } = fakeVault({ 'b.pdf': 'pdf' })
+  vault.side['b.pdf'] = 'kaputt'
+  const [note] = (await restoreBatch({ id: 'x', items: [{ ...besidePdf(beside('A'), null, digest('kaputt')), data: { source: beside('A') } }] }, io)).notes
+  assert.deepEqual([note.outcome, vault.side['b.pdf'], strokesBeside(vault.side[note.copyPath])], ['copy', 'kaputt', 'A'])
+})
+
+test('two boards of one PDF that both wait are one: from what the first started with to what the last has', () => {
+  // The second began with what the first had, took A away and drew D; C came into the file in between.
+  const joined = joinSidePages({ source: beside('A', 'B'), known: beside('A') }, { source: beside('B', 'C', 'D'), known: beside('A', 'B', 'C') })
+  assert.equal(strokesBeside(composeSidePages({ existing: beside('A', 'C'), ...joined }).text), 'BCD')
+})
+
+// The merge itself (side-pages-save.cjs).
+{
+  /** A stroke on a page, `x` and `y` in fractions of it. `width`: px of the layout it was written in. */
+  const stroke = (name, x, y, { width = 3, color = '#111111' } = {}) => ({ id: name, color, brush: 'pen', opacity: 1, baseWidth: width, points: Array.from({ length: 6 }, (_, at) => ({ x: x + at * 0.02, y, pressure: 0.5, t: 1000 * (1 + x) + at * 8 })) })
+  const page = (number, strokes, sourceWidth = 820) => ({ page: number, width: 595, height: 842, ink: { schemaVersion: 1, paperStyle: 'blank', sourceWidth, sourceHeight: sourceWidth * 842 / 595, strokes } })
+  const file = (...pages) => serializeFamd('', { updatedAt: '2026-12-01T08:00:00.000Z', ink: { schemaVersion: 1, kind: 'fanotes-pdf-side-pages', pdf: 'a.pdf', updatedAt: '2026-12-01T08:00:00.000Z', ink: pages }, worksheets: [] }, 'v1')
+  const names = (text) => readSidePages(text).ink.ink.map((entry) => `${entry.page}:${entry.ink.strokes.map((one) => one.id).join('')}`).join(' ')
+  const [A, B, C, D] = [stroke('A', 0.1, 0.1), stroke('B', 0.1, 0.2), stroke('C', 0.1, 0.3), stroke('D', 0.5, 0.4)]
+
+  test('the file is what the board started from: its pages are written as they are', () => {
+    const known = file(page(1, [A]))
+    const source = file(page(1, [A, B]))
+    assert.deepEqual(composeSidePages({ existing: known, source, known }), { text: source, changed: true, arrived: false })
+    assert.deepEqual(composeSidePages({ existing: null, source, known: null }), { text: source, changed: true, arrived: false })
+    // The file has gone since: nothing is there that could be newer.
+    assert.equal(composeSidePages({ existing: null, source, known }).text, source)
+  })
+
+  test('a late save never takes away what another board has written since', () => {
+    const next = composeSidePages({ existing: file(page(1, [A, C]), page(2, [D])), source: file(page(1, [A, B])), known: file(page(1, [A])) })
+    assert.equal(names(next.text), '1:ABC 2:D')
+    assert.equal(next.arrived, true)
+    assert.equal(names(composeSidePages({ existing: file(page(1, [C])), source: file(page(1, [B])), known: null }).text), '1:BC')
+  })
+
+  test('what was erased on either side goes, and what was changed on the other stays', () => {
+    const known = file(page(1, [A, B]), page(2, [D]))
+    assert.equal(names(composeSidePages({ existing: file(page(1, [A, B, C]), page(2, [D])), source: file(page(1, [B])), known }).text), '1:BC')
+    assert.equal(names(composeSidePages({ existing: file(page(1, [A])), source: file(page(1, [A, B, C]), page(2, [D])), known }).text), '1:AC')
+    const moved = stroke('B', 0.4, 0.6)
+    assert.equal(names(composeSidePages({ existing: file(page(1, [A])), source: file(page(1, [A, moved]), page(2, [D])), known }).text), '1:AB')
+    // Both gave it a new colour: both stay.
+    const two = composeSidePages({ existing: file(page(1, [A, { ...stroke('B', 0.1, 0.2, { color: '#ff0000' }) }]), page(2, [D])), source: file(page(1, [A, stroke('B', 0.1, 0.2, { color: '#0000ff' })]), page(2, [D])), known })
+    assert.equal(names(two.text), '1:ABB 2:D')
+  })
+
+  test('the same strokes written in another layout are the same strokes', () => {
+    // A window half as wide: line widths are px of it, positions have been there and back.
+    const narrow = (one) => ({ ...one, baseWidth: one.baseWidth / 2, points: one.points.map((point) => ({ ...point, x: point.x * 410 / 410 + 1e-9, y: point.y })) })
+    const known = file(page(1, [A, B]))
+    const next = composeSidePages({ existing: file(page(1, [A, B, C])), source: file(page(1, [narrow(A), narrow(B), narrow(D)], 410)), known })
+    assert.equal(names(next.text), '1:ABDC')
+    const widths = readSidePages(next.text).ink.ink[0].ink.strokes.map((one) => one.baseWidth)
+    assert.deepEqual(widths, [1.5, 1.5, 1.5, 1.5], 'the one from the file is as thick as the others')
+  })
+
+  test('a save that got through although nobody heard of it doubles nothing', () => {
+    const [known, source] = [file(page(1, [A])), file(page(1, [A, B]))]
+    assert.deepEqual(composeSidePages({ existing: file(page(1, [A, B])).replace('08:00:00', '09:00:00'), source, known }).changed, false)
+    assert.equal(names(composeSidePages({ existing: file(page(1, [A, B, C])), source, known }).text), '1:ABC')
+    // Drawn twice at one place is two strokes.
+    assert.equal(names(composeSidePages({ existing: file(page(1, [A, C])), source: file(page(1, [A, B, B])), known }).text), '1:ABBC')
+  })
+
+  test('an opacity or a width that changed on the board is written', () => {
+    const known = file(page(1, [A, B]))
+    for (const changed of [{ ...A, opacity: 0.4 }, { ...A, baseWidth: 9 }]) {
+      const next = composeSidePages({ existing: file(page(1, [A, B, C])), source: file(page(1, [changed, B])), known })
+      assert.equal(next.changed, true)
+      assert.ok(readSidePages(next.text).ink.ink[0].ink.strokes.some((one) => one.opacity === changed.opacity && one.baseWidth === changed.baseWidth))
+    }
+  })
+
+  test('a file that cannot be read is never replaced', () => {
+    const [good, source] = [file(page(1, [A])), file(page(1, [B]))]
+    const damaged = {
+      empty: '', zeros: '\0'.repeat(good.length), text: 'nur Text', cut: good.slice(0, good.length / 2), 'cut in the header': good.slice(0, 20),
+      header: good.replace('chars=', 'chrs='), length: good.replace(/chars=\d+/u, 'chars=9'), 'a page without a number': good.replace('"page":1', '"page":0'),
+      'the end is zeros': `${good.slice(0, good.length / 2)}${'\0'.repeat(good.length / 2)}`, 'a checksum': serializeFamd('', parseFamd(good).payload, 'v2').replace(/crc=[0-9a-f]{8}/u, 'crc=00000000'),
+    }
+    const newer = {
+      pages: good.replace('"schemaVersion":1,"kind"', '"schemaVersion":2,"kind"'), payload: good.replace('"fanotes-famd-v1"', '"fanotes-famd-v3"'), header: good.replace('fanotes-famd:v1', 'fanotes-famd:v3'),
+    }
+    for (const [state, files] of [['damaged', damaged], ['newer', newer]]) {
+      for (const [what, existing] of Object.entries(files)) {
+        assert.notEqual(existing, good, what)
+        assert.equal(judgeSidePages(existing, parseFamd), state, what)
+        // Also when the board started from that very text, which is what every opening did.
+        for (const known of [null, existing, good]) assert.throws(() => composeSidePages({ existing, source, known }), isUnreadableSidePages, what)
+      }
+    }
+  })
+
+  test('no file, and a file without pages, are written as before', () => {
+    const source = file(page(1, [A]))
+    assert.equal(judgeSidePages(null, parseFamd), 'none')
+    for (const text of [file(), source, serializeFamd('', parseFamd(source).payload, 'v2')]) assert.equal(judgeSidePages(text, parseFamd), 'ok')
+    for (const existing of [null, file()]) for (const known of [null, existing]) assert.equal(names(composeSidePages({ existing, source, known }).text), '1:A')
+  })
+}

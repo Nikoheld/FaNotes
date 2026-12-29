@@ -162,10 +162,11 @@ class InkSectionsCorruptInkTest {
         assertTrue("\"note\":\"broken\"" in text, text)
         assertEquals(1, sectionsOf(resaved).single().hidden!!.strokes.size)
         assertEquals(1, sectionsOf(resaved).single().hidden!!.rawStrokes.size)
-        // Expanding keeps it as an opaque stroke of the page instead of dropping it.
+        // Expanding keeps it in an entry of the section list that every reader writes back. Not in the stroke list: the
+        // desktop drops what it cannot read there.
         val expanded = toggleSection(resaved, "s1")
-        assertEquals(1, expanded.opaqueStrokes.size)
-        assertTrue("broken" in expanded.toJson().stringify())
+        assertEquals(0, expanded.opaqueStrokes.size)
+        assertTrue("broken" in expanded.extras["sections"]!!.stringify())
     }
 
     @Test

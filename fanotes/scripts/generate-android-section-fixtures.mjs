@@ -23,10 +23,14 @@ const server = await createServer({ appType: 'custom', logLevel: 'error', optimi
 let S
 let G
 let T
+let B
+let N
 try {
   S = await server.ssrLoadModule('/src/lib/inkSections.ts')
   G = await server.ssrLoadModule('/src/lib/inkGrowRemap.ts')
   T = await server.ssrLoadModule('/src/lib/noteTextField.ts')
+  B = await server.ssrLoadModule('/src/lib/inkBoardMath.ts')
+  N = await server.ssrLoadModule('/src/lib/noteCanvas.ts')
 } finally {
   await server.close()
 }
@@ -172,6 +176,17 @@ class Board {
 
   commitSections(next) { this.sections = S.sortSections(next) }
 
+  /**
+   * DrawingBoard `fitPageToInk`, which every section handler but title and edges ends with (`afterSectionChange`):
+   * the page reaches below the lowest stroke and never shrinks. Only the height is taken over: a section edit moves no
+   * ink sideways, and Android's section operations keep the width.
+   */
+  fitPageToInk() {
+    const box = B.inkAbsoluteBounds(this.strokes, this.width, this.height)
+    const extent = N.writeExtentFromContent({ minX: 0, minY: 0, maxX: box.maxX, maxY: box.maxY })
+    if (extent.height > this.height) this.setPageExtent(extent.height)
+  }
+
   // ── DrawingBoard handlers ──
 
   insert(y, id, nested) {
@@ -183,6 +198,7 @@ class Board {
     S.insertSection(plan, this.sections, sheet, this.forEachTrackedStroke)
     this.strokes = this.finishSectionPictures(this.strokes)
     this.commitSections(this.sections)
+    this.fitPageToInk()
     return true
   }
 
@@ -207,6 +223,7 @@ class Board {
     }
     this.strokes = this.finishSectionPictures(this.strokes)
     this.commitSections([...this.sections])
+    this.fitPageToInk()
     return true
   }
 
@@ -227,6 +244,7 @@ class Board {
     this.strokes = this.finishSectionPictures(this.strokes)
     const drop = new Set([section.id, ...children().map((entry) => entry.id)])
     this.commitSections(this.sections.filter((entry) => !drop.has(entry.id)))
+    this.fitPageToInk()
     return true
   }
 
@@ -254,8 +272,8 @@ class Board {
       plan = S.planMergeSections(this.sections, chosen())
     }
     this.strokes = this.finishSectionPictures(this.strokes)
-    if (!plan) return true
-    this.commitSections(S.sectionsAfterMerge(this.sections, plan.removeIds))
+    if (plan) this.commitSections(S.sectionsAfterMerge(this.sections, plan.removeIds))
+    this.fitPageToInk()
     return true
   }
 
@@ -286,6 +304,7 @@ class Board {
     }
     this.strokes = this.finishSectionPictures(this.strokes)
     this.commitSections([...this.sections])
+    this.fitPageToInk()
     return plan.deltaPx
   }
 
@@ -309,6 +328,7 @@ class Board {
     this.strokes = this.finishSectionPictures(this.strokes)
     if (!moved) return false
     this.commitSections([...this.sections])
+    this.fitPageToInk()
     return true
   }
 
@@ -342,6 +362,7 @@ class Board {
     S.growBodyRoom(plan, this.sections, sheet, this.forEachTrackedStroke)
     this.strokes = this.finishSectionPictures(this.strokes)
     this.commitSections([...this.sections])
+    this.fitPageToInk()
     return true
   }
 
@@ -576,6 +597,28 @@ const cases = [
   ['text boxes: unknown fields of a folded box place', textUnknown, { kind: 'toggle', id: 'b' }],
   ['page: a minimum-span band keeps its left edge and the minimum span', build(withSub, [{ kind: 'edges', id: 'a', left: 0.3, right: 0.58 }]), { kind: 'page', width: 1500, height: withSub.height, padX: 0, padY: 0 }],
 ]
+
+// Long strokes that stay where they are while the page gets shorter (a margin line, a frame side, an arrow): the page
+// must reach below them (`fitPageToInk`).
+const marginLine = { ...narrow, strokes: [...narrow.strokes, stroke(0.08, at(60, narrow.height), at(narrow.height - 144, narrow.height))] }
+const marginLineFolded = build(marginLine, [{ kind: 'toggle', id: 'a' }])
+const arrowIntoLast = { ...narrow, strokes: [...narrow.strokes, stroke(0.85, at(1700, narrow.height), at(2500, narrow.height))] }
+const hanging = (() => {
+  // A page as an earlier Android version left it: a stroke reaching below the end.
+  const state = structuredClone(build(narrow, [{ kind: 'toggle', id: 'c' }]))
+  state.strokes.push(stroke(0.08, at(60, state.height), 1.2))
+  return state
+})()
+cases.push(
+  ['long stroke: fold the first section under a margin line', marginLine, { kind: 'toggle', id: 'a' }],
+  ['long stroke: fold the last section under an arrow into it', arrowIntoLast, { kind: 'toggle', id: 'c' }],
+  ['long stroke: unfold under a margin line', marginLineFolded, { kind: 'toggle', id: 'a' }],
+  ['long stroke: a body made shorter', marginLine, { kind: 'resize', id: 'b', deltaPx: -900 }],
+  ['long stroke: a header moved up', marginLine, { kind: 'header', id: 'b', deltaPx: -200 }],
+  ['long stroke: a section moved down with a stroke that reaches past its end', { ...narrow, strokes: [...narrow.strokes, stroke(0.08, at(450, narrow.height), at(2100, narrow.height))] }, { kind: 'reorder', id: 'a', toIndex: 2 }],
+  ['long stroke: already below the end, the next edit takes it in', hanging, { kind: 'toggle', id: 'a' }],
+  ['long stroke: a title edit leaves the page as it is', hanging, { kind: 'title', id: 'b', value: 'Neu' }],
+)
 
 // The room case needs a stroke near the next header: the fourth stroke (1100–1180 px before the inserts) is moved down.
 {

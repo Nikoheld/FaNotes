@@ -4,6 +4,11 @@ import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
 import ch.fasrv.fanotes.famd.FAMD_EXTENSION
 import ch.fasrv.fanotes.famd.companionPath
 
+/** The notices of a PDF note whose work cannot be saved beside its PDF (German catalog keys; Kanti+ translates them by this text). */
+const val PDF_MISSING = "Das PDF zu dieser Notiz fehlt."
+const val PDF_UNCHECKED = "FaNotes konnte nicht prüfen, ob das noch dasselbe PDF ist."
+const val PDF_OTHER = "Unter diesem Namen liegt jetzt ein anderes PDF."
+
 /**
  * Which PDF a loose PDF note had when it was opened. A sync can rename the note and put another one in its place, and a `.famd`
  * does not say which PDF it was drawn on. Size and time are only the quick way to see that nothing happened; when they differ,
@@ -87,6 +92,15 @@ class OpenedPdf(val size: Long, private val openedAt: Long) {
         runCatching { io.read(path) }.getOrNull()?.takeIf { it.size.toLong() == size && (hash == null || ch.fasrv.fanotes.sync.sha256Hex(it) == hash) }
 
     private fun hashOf(io: VaultIo, path: String): String? = runCatching { io.openInput(path)?.use { streamSha256(it).first.lowercase() } }.getOrNull()
+
+    /** Why [find] has no PDF for the note at [path], for the reader. "Missing" only when no file is there. */
+    fun whyNotFound(io: VaultIo, path: String): String {
+        if (!io.exists(path)) return PDF_MISSING
+        val here = io.size(path)
+        val known = hash
+        val other = here >= 0 && here != size || known != null && hashOf(io, path)?.let { it != known } == true
+        return if (other) PDF_OTHER else PDF_UNCHECKED
+    }
 
     override fun equals(other: Any?) = other is OpenedPdf && other.size == size && other.openedAt == openedAt
     override fun hashCode() = 31 * size.hashCode() + openedAt.hashCode()
