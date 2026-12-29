@@ -222,12 +222,12 @@ try {
     await sleep(600)
     const drawing = draw(1, 90)
     await sleep(500)
-    await arrives(name, (strokes) => strokes.map((stroke) => stroke.id === 'alt-2' ? line('alt-2', 0.3) : stroke))
+    await arrives(name, (strokes) => strokes.map((stroke) => stroke.id === 'alt-2' ? line('alt-2', 0.3, '#d62828') : stroke))
     await drawing
     ok('pendown: every stroke is there once', await settled(name, [...OLD, 'own', 'own'], 25_000), await says(name))
     const [first, second] = stored(name).filter((stroke) => !stroke.id).map(widthOf)
     ok('pendown: the stroke under the pen is a whole one', Math.abs(second / first - 1) < 0.05, `${first?.toFixed(3)} and ${second?.toFixed(3)} of the page`)
-    ok('pendown: the board has the change', await page.evaluate(() => Math.abs((window.__beautifyStrokes().find((stroke) => stroke.id === 'alt-2')?.points[0].y ?? 0) - 0.3) < 0.02))
+    ok('pendown: the board has the change', await page.evaluate(() => window.__beautifyStrokes().find((stroke) => stroke.id === 'alt-2')?.color === '#d62828'))
   })
 } catch (error) {
   broken = error

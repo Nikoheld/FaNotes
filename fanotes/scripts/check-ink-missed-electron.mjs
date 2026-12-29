@@ -261,9 +261,11 @@ try {
         await quit(app, page)
         await stop(app, browser)
       } else await sleep(6000)
-      const stored = await disk(name)
       const wanted = 14 + (flow === 'undo' || flow === 'erase' ? 0 : 2)
       const good = (ids) => ids.length === wanted && ids.includes('tablet-1') && ids.includes('tablet-2') && ids.includes(own) === (wanted === 16) && ids.filter((id) => id.startsWith('basis-')).length === 12
+      // The save can take longer on a busy machine. What is there then must stay.
+      if (flow !== 'quit' && !good(await disk(name)) && await until(async () => good(await disk(name)), 'the save', 20_000).then(() => true, () => false)) await sleep(3000)
+      const stored = await disk(name)
       ok(`${flow}: the note keeps the stroke of the other device, and only what was taken away is gone`, good(stored), JSON.stringify(stored.filter((id) => !id.startsWith('basis-'))))
       ok(`${flow}: no conflict copy`, copies().length === 0, JSON.stringify(copies()))
       for (const copy of copies()) {

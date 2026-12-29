@@ -51,7 +51,13 @@ export function SplitInkEditor({
   pathRef.current = path
   useEffect(() => {
     const unsaved = () => dirtyRef.current || Boolean(boardRef.current?.penDown())
-    const flush = async () => { if (unsaved()) await boardRef.current?.flush() }
+    // One after the other: two first saves at once would each make a page of their own.
+    let last: Promise<unknown> = Promise.resolve()
+    const flush = () => {
+      const run = last.then(async () => { if (unsaved()) await boardRef.current?.flush() })
+      last = run.catch(() => undefined)
+      return run
+    }
     const unregister = registerCloseSaver({
       get path() { return pathRef.current },
       save: async () => { await flush(); return true },
@@ -86,14 +92,15 @@ export function SplitInkEditor({
   const savedJsonRef = useRef<string | null>(null)
   /** The board gets the page it saved back, as the board of the open note does: the next page of the file is compared with that one. */
   const save = async (payload: DrawingSavePayload) => {
-    savesRef.current += 1
+    const turn = ++savesRef.current
     const result = await onSaveDrawing(payload, payload.notePath ?? path)
     if (!aliveRef.current || shownRef.current !== noteName) return result
     if (boardNowRef.current !== board) {
       setSavedElsewhere((current) => current + 1)
       return result
     }
-    if (result && typeof result === 'object' && 'id' in result) {
+    // Only the newest: an older page would be compared with what the board has written since.
+    if (turn === savesRef.current && result && typeof result === 'object' && 'id' in result) {
       const { id, title: savedTitle, updatedAt, imageRelativePath = '', dataRelativePath = '', inkVersion } = result
       savedJsonRef.current = payload.drawingJson
       setLoaded({

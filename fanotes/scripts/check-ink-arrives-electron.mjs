@@ -7,6 +7,7 @@
 //   pdf      as `text`, on a PDF
 //   opening  the note was just being opened: its page had been read before the change; `back`: left and opened again meanwhile
 //   split    the note is in the second column
+//   changed  the board cannot take the page (an old stroke was changed) and the change is reported again while the board is made anew
 // Also: a stroke drawn here at that moment stays (pen, penlate), ink that cannot be read for a while leaves the page as it is and never
 // shows in another note (other), and a note that is gone is not asked for without end (gone).
 // Real Electron under Xvfb, temp profile, synthetic notes; what fails or is slow is planted in the main process. Needs `vite build`
@@ -33,7 +34,7 @@ const THEIRS = '#16a34a'
 const line = (id, y, color = '#1d3557') => ({ id, color, baseWidth: 6, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting', points: Array.from({ length: 20 }, (_, k) => ({ x: 0.1 + 0.03 * k, y, t: k * 8, pressure: 0.5 })) })
 const famdOf = (text, strokes, at = AT) => serializeFamd(text, { ...emptyFamdPayload(), updatedAt: at, paperStyle: 'plain', ink: { schemaVersion: 1, title: 'Handschrift', paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: AT, updatedAt: at, strokes } })
 
-const NAMES = ['Baum', 'Text', 'Laden', 'Getippt', 'Beide', 'Oeffnen', 'Zurueck', 'Spalte', 'Feder', 'Spaet', 'Fremd', 'Weg']
+const NAMES = ['Baum', 'Text', 'Laden', 'Getippt', 'Beide', 'Oeffnen', 'Zurueck', 'Spalte', 'Feder', 'Spaet', 'Fremd', 'Weg', 'Anders']
 const textOf = (name) => `# ${name}\n\nHier steht ${name}.\n\n<!-- fanotes-ink:ink-${name.toLowerCase()} -->\n`
 const profile = createProfile('ink-arrives-', { shapeSnapSensitivity: 0, autosaveDelay: 2500 })
 const at = (name) => path.join(profile.vault, name)
@@ -59,7 +60,7 @@ const inMain = async (expression) => {
   if (answer.result?.exceptionDetails) throw new Error(`in the main process: ${JSON.stringify(answer.result.exceptionDetails).slice(0, 400)}`)
   return answer.result?.result?.value
 }
-/** Every read of the app goes through here. A rule: `{ channel, note, how: 'fail' | 'late', ms, times }` (`late`: read now, answered later). */
+/** Every read of the app goes through here. A rule: `{ channel, note, how: 'fail' | 'late', ms, times, after }` (`late`: read now, answered later; `after`: so many reads go by before). */
 const plant = () => inMain(`(() => {
   const handlers = process.mainModule.require('electron').ipcMain._invokeHandlers
   globalThis.rules = []
@@ -69,7 +70,7 @@ const plant = () => inMain(`(() => {
     handlers.set(channel, async (event, ...args) => {
       const key = channel + ' ' + (typeof args[0] === 'string' ? args[0] : '')
       globalThis.asked[key] = (globalThis.asked[key] ?? 0) + 1
-      const rule = globalThis.rules.find((one) => one.times > 0 && one.channel === channel && (!one.note || String(args[0]).startsWith(one.note + '.')))
+      const rule = globalThis.rules.find((one) => one.times > 0 && one.channel === channel && (!one.note || String(args[0]).startsWith(one.note + '.')) && !(one.after > 0 && one.after--))
       if (!rule) return plain(event, ...args)
       rule.times -= 1
       rule.met = (rule.met ?? 0) + 1
@@ -271,6 +272,19 @@ try {
     write('Skript')
     await report('Skript.famd')
     ok('pdf: the text could not be read, and the stroke comes to the open PDF', await has(['neu-Skript', 'alt-Skript']) && await met() === 1, `planted ${await met()} times; ${await says('Skript')}`)
+  })
+  await scene('changed', async () => {
+    await open('Anders')
+    await rules([{ channel: 'fanotes:read-famd-ink', note: 'Anders', how: 'late', ms: 1500, after: 1 }])
+    const next = path.join(profile.temporary, 'arriving')
+    const now = parseFamd(fs.readFileSync(at('Anders.famd'), 'utf8'))
+    fs.writeFileSync(next, serializeFamd(textOf('Anders'), { ...now.payload, updatedAt: '2026-12-01T08:00:00.000Z', ink: { ...now.payload.ink, updatedAt: '2026-12-01T08:00:00.000Z', strokes: [line('anders-Anders', 0.5, THEIRS)] } }))
+    fs.renameSync(next, at('Anders.famd'))
+    await report('Anders.famd')
+    await until(async () => await met() === 1, 'the page is read for a new board', 8000, 30)
+    await report('Anders.famd')
+    const there = await until(async () => (await onBoard()).join() === 'anders-Anders', 'the changed page', 12_000, 100).then(() => true, () => false)
+    ok('changed: a page the open board cannot take is shown, also when it is reported again meanwhile', there && await met() === 1, `late ${await met()} times; ${await says('Anders')}`)
   })
   await scene('split', async () => {
     await openFile(page, 'Anfang')
