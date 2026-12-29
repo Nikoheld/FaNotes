@@ -5,6 +5,7 @@ import { parseNoteTextFields, parseNoteTextFieldTombstones, type NoteTextField, 
 import { parseAnnotations, payloadHoldsPlacedText, type NoteAnnotation } from '../../electron/noteAnnotation.mjs'
 import { parseOfficeSource, type OfficeSource } from '../../electron/officeSource.mjs'
 import { famdIsDamaged } from '../../electron/famdDamage.mjs'
+import { newerFamd } from '../../electron/famdOwner.mjs'
 import { parsePageStats, type PageStats } from './pageStats'
 import { isPaperStyle } from './paperStyles'
 import { isZeroedFile } from './zeroedFile'
@@ -330,6 +331,23 @@ const fanoteIdentityBytes = (bytes: Uint8Array, logicalOfEntry: (entry: ZipEntry
     return syncTextEncoder.encode(`fanote-content\n${lines.join('')}`)
   } catch {
     return null
+  }
+}
+
+/** Whether an `unreadable` note is only that because a newer app version wrote its payload: not damaged, all of it is there. */
+export const noteIsNewer = (path: string, bytes: Uint8Array): boolean => {
+  try {
+    if (isFamdSyncPath(path)) return newerFamd(syncTextDecoder.decode(bytes))
+    if (!isFanoteSyncPath(path)) return false
+    const { directory } = openFanote(bytes)
+    const unread = [ENTRY_NOTE_MD, ...FAMD_ENTRIES].flatMap((name) => {
+      const entry = directory.byName.get(name)
+      const data = entry && extractZipEntry(bytes, entry)
+      return data && entrySyncKind(name, data) === 'unreadable' ? [data] : []
+    })
+    return unread.length > 0 && unread.every((data) => newerFamd(syncTextDecoder.decode(data)))
+  } catch {
+    return false
   }
 }
 

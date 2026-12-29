@@ -41,6 +41,10 @@ class ZeroWatch(input: java.io.InputStream) : java.io.FilterInputStream(input) {
     }
 }
 
+/** [isZeroedFile] of a text that was read already (the task list, the calendar): a list from it would be written over the good one. */
+fun isZeroedText(text: String): Boolean = text.isNotEmpty() && (text.all { it == '\u0000' } ||
+    (text.length >= ZERO_REST && (text.length - ZERO_REST until text.length).all { text[it] == '\u0000' }))
+
 /** The content is gone, all of it or its rest: like a file that was cut off, it is never sent and never put over a good one. */
 fun isZeroedFile(path: String, bytes: ByteArray): Boolean = isOnlyZeros(bytes) ||
     (isTextToTheEnd(path) && bytes.size > ZERO_REST && (bytes.size - ZERO_REST until bytes.size).all { bytes[it] == 0.toByte() })

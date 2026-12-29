@@ -3829,7 +3829,8 @@ class SyncEngine(
         // server's. Only when that is not certain are both kept as files, also when most tasks are marked as deleted: the
         // size guard would hold that list back again on every sync, and the other devices would never hear of it.
         // A joined list that is refused all the same is not joined again: the copy below settles it.
-        managedKindOfPath(entry.path)?.takeIf { depth == 0 }?.let { kind ->
+        // A damaged list joins nothing: what is damaged would be in the joined one as well, and it would be put back again without end.
+        managedKindOfPath(entry.path)?.takeIf { depth == 0 && noteSyncKind(entry.path, localBytes) != NoteSyncKind.UNREADABLE }?.let { kind ->
             val stored = loadNoteBase(entry.path, base, syncKeys, currentHost)
             val anew = listWrittenAnew(table, kind, entry.path, base, stored, localBytes)
             // The list both devices had, only shorter: what is missing was deleted from it, as long as the guard lets the result through.

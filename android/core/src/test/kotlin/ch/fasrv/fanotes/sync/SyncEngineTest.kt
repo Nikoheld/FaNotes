@@ -4761,6 +4761,58 @@ class SyncEngineTest {
         }
     }
 
+    /** Put together with the server's version, a damaged list would be damaged again, and be put back again without end. */
+    private fun aDamagedListComesBackFromTheServer(path: String, block: String, damage: (whole: ByteArray, afterBlock: Int) -> ByteArray) {
+        val whole = (block + "\nEigener Text unter der Liste. ".repeat(12) + "\n").encodeToByteArray()
+        val damaged = damage(whole, block.encodeToByteArray().size)
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "A")
+        val b = engine(SyncApi(server), hostB, "B")
+        try {
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(30)) {
+                runBlocking {
+                    a.registerAndSettle("ada@example.com", "correct horse")
+                    b.loginAndSettle("ada@example.com", "correct horse")
+                    hostA.put(path, whole, 1_000)
+                    a.syncNow()
+                    b.syncNow()
+                    assertContentEquals(whole, hostB.read(path))
+                    hostA.put(path, damaged, 2_000)
+                    repeat(2) { a.syncNow(); b.syncNow() }
+                }
+            }
+            assertContentEquals(whole, hostA.files.getValue(path).first, "$path is back here")
+            assertContentEquals(whole, hostB.files.getValue(path).first, "$path on the other device")
+            val copy = hostA.files.filterKeys { it != path }
+            assertEquals(1, copy.size, copy.keys.toString())
+            assertContentEquals(damaged, copy.values.single().first)
+            assertEquals(setOf(path), hostB.files.keys.toSet())
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    private val damagedListBlocks = mapOf(
+        HOMEWORK_NOTE_PATH to serializeHomeworkMarkdown(HomeworkDocument(List(5) { HomeworkTask("t$it", "Aufgabe $it", createdAt = "2026-10-01T00:00:00Z", updatedAt = "2026-10-01T00:00:00Z") })),
+        ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH to ch.fasrv.fanotes.desk.serializeCalendarMarkdown(
+            ch.fasrv.fanotes.desk.emptyCalendar().copy(events = List(5) { ch.fasrv.fanotes.desk.CalendarEvent("e$it", "school", "Probe $it", "2026-10-2$it", "2026-10-2$it") }),
+        ),
+    )
+
+    @Test
+    fun aListWhoseTextAfterTheBlockIsZerosComesBackOnce() {
+        for ((path, block) in damagedListBlocks) aDamagedListComesBackFromTheServer(path, block) { whole, end -> whole.copyOf(end + 40).copyOf(whole.size) }
+    }
+
+    @Test
+    fun aListWithADamagedPayloadAfterTheBlockComesBackOnce() {
+        val cut = "\n<!-- fanotes-famd:v2 chars=900 crc=00c0ffee -->\n{\"schema\":\"fanotes-famd-v2\",\"ink".encodeToByteArray()
+        for ((path, block) in damagedListBlocks) aDamagedListComesBackFromTheServer(path, block) { whole, _ -> whole + cut }
+    }
+
     /** A large file goes up from its stream and comes back in the background. */
     @Test
     fun aLargeFileOfZerosIsNotSentAndComesBackInTheBackground() = runBlocking {

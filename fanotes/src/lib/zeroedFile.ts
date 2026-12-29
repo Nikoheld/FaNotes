@@ -9,6 +9,9 @@ const TEXT = /\.(?:md|markdown|famd|json)$/iu
 /** Nothing but zeros, whatever the file is: there is nothing in it to keep. Any other file costs a look at its first byte. */
 export const isOnlyZeros = (bytes: Uint8Array) => bytes.byteLength > 0 && bytes.every((byte) => byte === 0)
 
+/** `isZeroedFile` of a text that was read already (the task list, the calendar): a list from it would be written over the good one. */
+export const isZeroedText = (text: string) => /^\0+$|\0{16}$/u.test(text)
+
 /** The content is gone, all of it or its rest: like a file that was cut off, it is never sent and never put over a good one. */
 export const isZeroedFile = (path: string, bytes: Uint8Array) => isOnlyZeros(bytes)
   || (TEXT.test(path) && bytes.byteLength > ZERO_REST && bytes.subarray(-ZERO_REST).every((byte) => byte === 0))

@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { listenLocal } from './lib/local-http.mjs'
@@ -25,6 +26,7 @@ globalThis.window = Object.assign(Object.create(null), {
 })
 const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanotes-sync-zeroed-'))
 process.env.FANOTES_SYNC_DIR = path.join(temporary, 'server')
+process.env.FANOTES_FANOTE_MIGRATION = '1'
 const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
@@ -39,6 +41,12 @@ const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { encryptMeta, sha256Hex } = await vite.ssrLoadModule('/src/lib/sync/crypto.ts')
 const { judgeNote, isUnreadable } = await vite.ssrLoadModule('/src/lib/sync/noteJudge.ts')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
+const { createManagedNoteStore } = await vite.ssrLoadModule('/src/lib/managedNoteStore.ts')
+const { HOMEWORK_FORMAT } = await vite.ssrLoadModule('/src/lib/homeworkNote.ts')
+const calendar = await vite.ssrLoadModule('/src/lib/calendarModel.ts')
+const homework = await vite.ssrLoadModule('/src/lib/homeworkStore.ts')
+const { loadHomework } = require('../electron/local-mcp-vault.cjs')
+const fanoteStore = require('../electron/fanote-store.cjs')
 const { pdfSidePagesPath } = await vite.ssrLoadModule('/src/lib/pdfSidePages.ts')
 
 let failed = 0
@@ -215,6 +223,91 @@ try {
   hostB.put('Skizze.famd', again)
   await sync(B, A, C)
   for (const [name, bytes] of [['the device that sent zeros', hostB.bytes('Skizze.famd')], ['the device with the good file', onA.bytes('Skizze.famd')], ['the new device', hostC.bytes('Skizze.famd')]]) ok(`written again: ${name} has it`, same(bytes, again), say(bytes))
+
+  // ── A version that a newer app wrote is not damaged: it is taken or waits as it always did ──
+  const newer = (version) => {
+    const text = famd.serializeFamd('# Von einer neueren App\n', { ...famd.emptyFamdPayload(at), ink }, version)
+    const json = text.slice(text.indexOf('\n{') + 1).trimEnd().replace(/"schema":"[^"]*"/u, '"schema":"fanotes-famd-v7"')
+    const crc = (zlib.crc32(Buffer.from(json)) >>> 0).toString(16).padStart(8, '0')
+    return encode(`# Von einer neueren App\n\n<!-- fanotes-famd:${version} chars=${json.length}${version === 'v2' ? ` crc=${crc}` : ''} -->\n${json}\n`)
+  }
+  const archive = async (bytes) => (await fanoteStore.core.writeFanote({ kind: 'famd', title: 'Heft', created: at, modified: at, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' }, entries: { 'note.famd': bytes } })).bytes
+  await A.fanoteFormatStep('claim')
+  await A.fanoteFormatStep('progress', { done: 0, total: 0 })
+  await A.fanoteFormatStep('done')
+  for (const version of ['v1', 'v2']) {
+    const loose = `Heft ${version}.famd`
+    const packed = `Heft ${version} Archiv.fanote`
+    onA.put(packed, await archive(good.get('Skizze.famd')))
+    onA.put(loose, good.get('Skizze.famd'))
+    await sync(A, B)
+    for (const [file, bytes] of [[loose, newer(version)], [packed, await archive(newer(version))]]) {
+      const cut = file === packed ? await archive(newer(version).slice(0, -200)) : newer(version).slice(0, -200)
+      const mine = onA.bytes(file)
+      ok(`newer ${version}, ${file}: this app cannot read it`, famd.noteSyncKind(file, bytes) === 'unreadable', famd.noteSyncKind(file, bytes))
+      await sendDamaged(B, file, cut)
+      await sync(A)
+      ok(`newer ${version}, ${file}: cut off, it does not replace the good file`, same(onA.bytes(file), mine), say(onA.bytes(file)))
+      const told = () => A.getState().log.filter((entry) => entry.text.includes(`„${file}“`) && /beschädigt/u.test(entry.text)).length
+      const before = told()
+      await sendDamaged(B, file, bytes)
+      await sync(A)
+      // A loose v2 file cannot be taken apart here to be compared: it waits, and is tried again, until this app is newer too.
+      if (version === 'v2' && file === loose) ok(`newer ${version}, ${file}: whole, it waits and the file here stays`, same(onA.bytes(file), mine) && A.getState().log.some((entry) => /später erneut versucht/u.test(entry.text)), say(onA.bytes(file)))
+      else ok(`newer ${version}, ${file}: whole, it arrives`, same(onA.bytes(file), bytes), say(onA.bytes(file)))
+      ok(`newer ${version}, ${file}: nothing calls it damaged`, told() <= before)
+    }
+  }
+
+  // ── The task list and the calendar, written into while they are zeros ──
+  const failure = async (run) => { try { await run(); return '' } catch (error) { return String(error?.message ?? error) } }
+  const task = (id) => ({ id, title: id, notes: '', subject: '', dueDate: null, dueTime: null, done: false, kind: 'homework', priority: 'normal', createdAt: at, updatedAt: at })
+  const event = (id) => ({ ...calendar.sanitizeCalendarDocument({ calendars: calendar.emptyCalendarDocument().calendars, events: [{ id, calendarId: calendar.emptyCalendarDocument().calendars[0].id, title: id, start: '2026-12-01T08:00', end: '2026-12-01T09:00' }] }).events[0] })
+  const LISTS = [
+    { file: homework.HOMEWORK_NOTE_PATH, format: { ...HOMEWORK_FORMAT, afterWrite: undefined }, whole: { version: 1, tasks: [1, 2, 3, 4].map((n) => task(`Aufgabe ${n}`)) }, add: (list) => ({ ...list, tasks: [...list.tasks, task('Neu')] }) },
+    { file: calendar.CALENDAR_NOTE_PATH, format: { path: calendar.CALENDAR_NOTE_PATH, title: calendar.CALENDAR_NOTE_TITLE, marker: calendar.CALENDAR_MARKER_START, empty: calendar.emptyCalendarDocument, load: calendar.loadCalendarMarkdown, serialize: calendar.serializeCalendarMarkdown, merge: calendar.mergeCalendarDocuments }, whole: { ...calendar.emptyCalendarDocument(), events: [1, 2, 3, 4].map((n) => event(`Termin ${n}`)) }, add: (list) => ({ ...list, events: [...list.events, event('Neu')] }) },
+  ]
+  window.fanotes = {
+    platform: 'linux',
+    readFile: async (file) => { const bytes = onA.bytes(file); if (!bytes) throw new Error('ENOENT: no such file'); return bytes.toString('utf8') },
+    writeFile: async (file, text) => { onA.put(file, encode(text)); return { ok: true } },
+    createNote: async (_folder, title) => { onA.put(`${title}.md`, encode(`# ${title}\n`)); return { relativePath: `${title}.md` } },
+  }
+  for (const { file, format, whole, add } of LISTS) {
+    const text = `${format.serialize(whole)}\nEigener Text unter der Liste, der bleibt.\n`
+    onA.put(file, encode(text))
+    await sync(A, B)
+    for (const [name, keep] of [['zeros', 0], ['half zeros', Math.floor(encode(text).length / 2)]]) {
+      const left = zeroed(encode(text), keep)
+      onA.put(file, left)
+      let state = null
+      const store = createManagedNoteStore(format, (next) => { state = next })
+      await failure(() => store.open())
+      await failure(() => store.edit(add(state?.document ?? format.empty())))
+      ok(`${name}, ${file}: an entry made now is not written into it`, same(onA.bytes(file), left), say(onA.bytes(file)))
+      if (format.path === homework.HOMEWORK_NOTE_PATH) ok(`${name}, ${file}: a program that is let in is told so as well`, loadHomework(Buffer.from(left).toString('utf8')).ok === false)
+      ok(`${name}, ${file}: the view says that the file is damaged`, state?.damaged === true)
+      await sync(A, B, A)
+      ok(`${name}, ${file}: the whole list is back here`, same(onA.bytes(file), encode(text)), say(onA.bytes(file)))
+      ok(`${name}, ${file}: and stays on the other device`, same(hostB.bytes(file), encode(text)), say(hostB.bytes(file)))
+    }
+  }
+  // ── A list written anew after the old one was trashed, with a damaged payload behind it: put together it would be damaged again ──
+  for (const { file, format, whole } of LISTS) {
+    const good = encode(format.serialize(whole))
+    onA.put(file, good)
+    await sync(A, B)
+    A.state.replaced = [file]
+    const left = encode(`${format.serialize(whole)}\n<!-- fanotes-famd:v2 chars=900 crc=00c0ffee -->\n{"schema":"fanotes-famd-v2","ink`)
+    onA.put(file, left)
+    let stopped = false
+    const ended = await Promise.race([sync(A, B).then(() => true), new Promise((resolve) => { setTimeout(() => resolve(false), 10_000) })])
+    if (!ended) { stopped = true; A.stop?.() }
+    ok(`written anew and damaged, ${file}: the sync comes to an end`, !stopped)
+    if (stopped) continue
+    ok(`written anew and damaged, ${file}: the whole list is back here and on the other device`, same(onA.bytes(file), good) && same(hostB.bytes(file), good), `${say(onA.bytes(file))}, ${say(hostB.bytes(file))}`)
+    ok(`written anew and damaged, ${file}: what was damaged stays as a copy`, onA.list().some((other) => other !== file && same(onA.bytes(other), left)), onA.list().join(', '))
+  }
   for (const engine of [A, B, C]) engine.stop?.()
 } finally {
   await vite.close()

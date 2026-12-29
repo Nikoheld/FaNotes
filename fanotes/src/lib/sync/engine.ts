@@ -15,7 +15,7 @@ import { trackActivity } from '../stallMonitor'
 import { ageWord, baseReason, baseWord, kindOfSyncPath, platformWord, sizeWord, syncErrorWord, type ConflictFacts, type MergeWhy, type SyncDiagnosticEvent } from './conflictInfo'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
-import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
+import { isFamdSyncPath, isFanoteSyncPath, noteIsNewer, type NoteSyncKind } from '../famd'
 import { isOnlyZeros, isZeroedFile } from '../zeroedFile'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
 import { baseCreated, fanoteBaseParts, fanoteCreated, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
@@ -3456,7 +3456,7 @@ export class SyncEngine {
     const plain = await decryptBytes(this.keys, entry.id, download.blob)
     if (await sha256Hex(plain) !== meta.sha256) throw new Error(`Die Prüfsumme von „${path}“ stimmt nach dem Entschlüsseln nicht.`)
     const judged = await judgeNote(path, plain, { rawSha256: meta.sha256 })
-    if (isZeroedFile(path, plain) || (judged.kind === 'unreadable' && local?.kind === 'present')) {
+    if (isZeroedFile(path, plain) || (judged.kind === 'unreadable' && local?.kind === 'present' && !noteIsNewer(path, plain))) {
       // Another device (an older version of the app) has sent what a power cut or a copy that broke off left. The file here is
       // the better one, and without one zeros are not worth writing. The entry waits for a newer version.
       this.damagedThere.set(entry.id, download.revision)

@@ -27,6 +27,21 @@ class DeskVaultTest {
         assertEquals("Lesen", stored.tasks.first().title)
     }
 
+    /** What a power cut leaves of the file is no empty list: a task written into it would go up over the whole list. */
+    @Test
+    fun aListOfZerosIsNotReadAndNotReplaced() {
+        val whole = serializeHomeworkMarkdown(HomeworkDocument(listOf(HomeworkTask("h1", "Lesen")))) to serializeCalendarMarkdown(emptyCalendar())
+        for ((text, load) in listOf<Pair<String, (String) -> NoteMarkdownLoad<*>>>(whole.first to ::loadHomeworkMarkdown, whole.second to ::loadCalendarMarkdown)) {
+            for (left in listOf(0, 12, text.length)) {
+                val damaged = text.take(left) + "\u0000".repeat(400)
+                assertTrue(load(damaged) is NoteMarkdownLoad.Unreadable, "$left characters are left")
+                assertFalse(managedNoteAllowsReplace(damaged, load))
+            }
+            assertTrue(load(text) is NoteMarkdownLoad.Ready)
+            assertTrue(load(text + "\u0000") is NoteMarkdownLoad.Ready)
+        }
+    }
+
     @Test
     fun calendarKeepsAnAllDayEvent() {
         val document = emptyCalendar().copy(
