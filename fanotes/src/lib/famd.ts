@@ -4,6 +4,7 @@ import { parseNoteLinks, serializeNoteLinks, type NoteLinkRecord } from './noteL
 import { parseNoteTextFields, parseNoteTextFieldTombstones, type NoteTextField, type NoteTextFieldTombstone } from './noteTextField'
 import { parseAnnotations, payloadHoldsPlacedText, type NoteAnnotation } from '../../electron/noteAnnotation.mjs'
 import { parseOfficeSource, type OfficeSource } from '../../electron/officeSource.mjs'
+import { famdIsDamaged } from '../../electron/famdDamage.mjs'
 import { parsePageStats, type PageStats } from './pageStats'
 import { isPaperStyle } from './paperStyles'
 import { canonicalMetaBytes, isMetaJsonPath } from './sync/metaMerge'
@@ -329,6 +330,13 @@ const fanoteIdentityBytes = (bytes: Uint8Array, logicalOfEntry: (entry: ZipEntry
   } catch {
     return null
   }
+}
+
+/** For shares: whether these bytes are a damaged `.famd`. `companion`: a note or PDF of its name lies beside it. */
+export const famdBytesDamaged = (bytes: Uint8Array, companion: boolean): boolean => {
+  let text: string
+  try { text = syncTextDecoder.decode(bytes) } catch { return true }
+  return famdIsDamaged(text, { parseFamd, companion })
 }
 
 /** Blank means no prose and no ink. A truncated famd is unreadable and must not be uploaded. */

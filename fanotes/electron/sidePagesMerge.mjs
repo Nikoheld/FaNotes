@@ -11,6 +11,43 @@
  */
 import { pairStrokes, signature } from './inkStrokeMatch.mjs'
 
+const KIND = 'fanotes-pdf-side-pages'
+const UNREADABLE = {
+  damaged: 'Die Datei der leeren Seiten neben dem PDF ist beschädigt und wird nicht überschrieben.',
+  newer: 'Die Datei der leeren Seiten neben dem PDF braucht eine neuere FaNotes-Version und wird nicht überschrieben.',
+}
+
+/** Written by a later version: its number is in the header, in the payload or in the pages. */
+const isNewer = (text) => {
+  const header = [...text.matchAll(/^<!--\s*fanotes-famd:v(\d+)\s[^\n]*?-->\r?\n/gmu)].at(-1)
+  if (!header) return false
+  if (Number(header[1]) > 2) return true
+  try {
+    const length = Number(/\schars=(\d+)/u.exec(header[0])?.[1])
+    const { schema, ink } = JSON.parse(text.slice(header.index + header[0].length).slice(0, length))
+    return Number(/^fanotes-famd-v(\d+)$/u.exec(schema)?.[1]) > 2 || (ink?.kind === KIND && ink.schemaVersion > 1)
+  } catch { return false }
+}
+
+const positive = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0
+const isPage = (entry) => Number.isInteger(entry?.page) && entry.page >= 1 && entry.page <= 100_000 && positive(entry.width) && positive(entry.height)
+  && Array.isArray(entry.ink?.strokes) && positive(entry.ink.sourceWidth) && positive(entry.ink.sourceHeight)
+
+/**
+ * What the text of a companion is: `none` (no file), `ok` (also one without pages), or one that is there and must not be replaced,
+ * because nobody here knows what is in it: `newer` or `damaged` (cut off, zeros, empty). `parse`: the reader of a `.famd`.
+ */
+export const judgeSidePages = (text, parse) => {
+  if (text === null || text === undefined) return 'none'
+  let ink = null
+  try { ink = parse(text).payload?.ink } catch { /* A checksum that is wrong, or a version this reader does not know. */ }
+  if (ink?.kind === KIND && !(ink.schemaVersion > 1) && Array.isArray(ink.ink) && ink.ink.every(isPage)) return 'ok'
+  return isNewer(text) ? 'newer' : 'damaged'
+}
+/** The error of a save that would have replaced such a file. */
+export const unreadableSidePagesError = (state) => new Error(UNREADABLE[state])
+export const isUnreadableSidePages = (error) => Object.values(UNREADABLE).some((message) => String(error?.message ?? error).includes(message))
+
 const usable = (stroke) => Boolean(stroke) && typeof stroke === 'object' && Array.isArray(stroke.points) && stroke.points.every((point) => point && typeof point === 'object')
 const strokesOf = (entry) => (Array.isArray(entry?.ink?.strokes) ? entry.ink.strokes.filter(usable) : [])
 const WIDTHS = ['baseWidth', 'figureLineWidth']

@@ -90,6 +90,8 @@ data class ShareNote(
     /** The note has more handwriting or text boxes than a link takes ([shareInkFrom], [shareTextFieldsFrom]). Not sent. */
     val inkCut: Boolean = false,
     val textCut: Boolean = false,
+    /** Handwriting of the note's name stays out: it is the PDF's ([ch.fasrv.fanotes.vault.shareFilesOf]). Not sent. */
+    val inkLeftOut: Boolean = false,
 )
 
 private const val SHARE_COLUMN = 820
@@ -488,6 +490,8 @@ data class ShareLinkRecord(
     /** The link shows only a part of the handwriting or of the text boxes: sent by an app version from before. */
     val inkCut: Boolean = false,
     val textCut: Boolean = false,
+    /** The link goes without handwriting that is a PDF's of the same name. */
+    val inkLeftOut: Boolean = false,
     /** A folder link's notes, so that another folder under the old name is told apart. */
     val folder: ShareFolderMemory = ShareFolderMemory(),
     /** A one-note link from before identities: the note found while the server could not be asked. */
@@ -501,11 +505,14 @@ fun shareCutMessages(record: ShareLinkRecord): List<String> {
         if (record.tooLarge) SHARE_STANDS_STILL_LARGE else null,
         if (!record.inkCut) null else if (folder) SHARE_FOLDER_INK_CUT else SHARE_INK_CUT,
         if (!record.textCut) null else if (folder) SHARE_FOLDER_TEXT_CUT else SHARE_TEXT_CUT,
+        if (!record.inkLeftOut) null else if (folder) SHARE_FOLDER_INK_LEFT_OUT else SHARE_INK_LEFT_OUT,
     )
 }
 
 const val SHARE_INK_CUT = "Diese Notiz hat mehr Handschrift, als ein Link zeigen kann. Im Link fehlt ein Teil."
 const val SHARE_TEXT_CUT = "Diese Notiz hat mehr Text in Textfeldern, als ein Link zeigen kann. Im Link fehlt ein Teil."
+const val SHARE_INK_LEFT_OUT = "Die Handschrift unter dem Namen dieser Notiz fehlt im Link: Sie gehört zum PDF mit demselben Namen."
+const val SHARE_FOLDER_INK_LEFT_OUT = "Bei einer Notiz in diesem Ordner fehlt die Handschrift im Link: Sie gehört zum PDF mit demselben Namen."
 const val SHARE_FOLDER_INK_CUT = "Eine Notiz in diesem Ordner hat mehr Handschrift, als ein Link zeigen kann. Im Link fehlt ein Teil."
 const val SHARE_FOLDER_TEXT_CUT = "Eine Notiz in diesem Ordner hat mehr Text in Textfeldern, als ein Link zeigen kann. Im Link fehlt ein Teil."
 
@@ -538,6 +545,7 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
             tooLarge = obj.bool("tooLarge") == true,
             inkCut = obj.bool("inkCut") == true,
             textCut = obj.bool("textCut") == true,
+            inkLeftOut = obj.bool("inkLeftOut") == true,
             folder = ShareFolderMemory(
                 held = obj.string("held").orEmpty().split(' ').filter(HELD_ENTRY::matches).take(SHARE_HELD_NOTES),
                 lostAt = obj.double("lostAt")?.toLong() ?: 0,
@@ -584,6 +592,7 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "tooLarge" to JsonValue.Bool(it.tooLarge),
                 "inkCut" to JsonValue.Bool(it.inkCut),
                 "textCut" to JsonValue.Bool(it.textCut),
+                "inkLeftOut" to JsonValue.Bool(it.inkLeftOut),
                 "held" to jsonString(it.folder.held.joinToString(" ")),
                 "lostAt" to jsonNumber(it.folder.lostAt.toDouble()),
                 "lostLeft" to jsonNumber(it.folder.lostLeft.toDouble()),

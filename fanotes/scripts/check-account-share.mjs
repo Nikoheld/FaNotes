@@ -23,6 +23,12 @@ for (const text of ['MEIN FANOTE', 'FREUND FANOTE', 'Archiv Text', 'Konf', 'Kraf
   made.set(text, bytes)
 }
 const archive = (text) => made.get(text)
+/** Real handwriting, one stroke for each name: a `.famd` without any is damaged and never sent. */
+const { emptyFamdPayload, serializeFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
+const drawing = (...strokes) => serializeFamd('', {
+  ...emptyFamdPayload('2026-12-01T10:00:00.000Z'),
+  ink: { schemaVersion: 1, sourceWidth: 1154, sourceHeight: 1273, strokes: strokes.map((name) => ({ id: name, baseWidth: 2, color: '#111111', points: Array.from({ length: 6 }, (_, at) => ({ x: 0.1 + at / 20, y: ([...name].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 89, 7) + at) / 100, pressure: 0.5 })) })) },
+}, 'v1')
 const read = (relative) => readFileSync(join(appRoot, relative), 'utf8')
 
 globalThis.window = Object.assign(Object.create(null), {
@@ -150,7 +156,7 @@ const joinScene = async (name, anna, ben) => {
   const apath = 'Neu/Eins.md'
   const bpath = 'Mit mir geteilt/Anna_F/Eins/Eins.md'
   anna.host.put(apath, 'eins')
-  if (name === 'ink') anna.host.put('Neu/Eins.famd', '{"ink":"alt"}')
+  if (name === 'ink') anna.host.put('Neu/Eins.famd', drawing('alt'))
   const id = await anna.shares.share({ path: apath, kind: 'note', username: 'ben.k', permission: 'edit' })
   await until(() => ben.shares.getState().pending.length === 1, 'the share is offered')
   await ben.shares.respond(id, true)
@@ -278,11 +284,11 @@ const joinScene = async (name, anna, ben) => {
   }
   if (name === 'ink') {
     const note = edit(anna, apath, (await open(anna, apath)).note)
-    await saved(bpath.replace('.md', '.famd'), '{"ink":"Ben"}')()
-    anna.host.put('Neu/Eins.famd', '{"ink":"Anna"}')
+    await saved(bpath.replace('.md', '.famd'), drawing('alt', 'Ben'))()
+    anna.host.put('Neu/Eins.famd', drawing('alt', 'Anna'))
     anna.engine.notifyLocalChange()
-    await until(() => ben.host.text(bpath.replace('.md', '.famd')) === '{"ink":"Anna"}', 'the ink of the session arrives')
-    assert.deepEqual(copies().filter((path) => path.startsWith('Neu/')).map((path) => anna.host.text(path)), ['{"ink":"Ben"}'], 'ink nobody has read is kept')
+    await until(() => ben.host.text(bpath.replace('.md', '.famd')) === drawing('alt', 'Anna'), 'the ink of the session arrives')
+    assert.deepEqual(copies().filter((path) => path.startsWith('Neu/')).map((path) => anna.host.text(path)), [drawing('alt', 'Ben')], 'ink nobody has read is kept')
     await note.close()
     return
   }
@@ -450,7 +456,7 @@ run: try {
   if (scene) { await joinScene(scene, anna, ben); console.log(`scene ${scene} passed`); break run }
 
   anna.host.put('Schule/Mathe.md', 'Geheimer Satz im Heft.')
-  anna.host.put('Schule/Mathe.famd', '{"ink":"striche"}')
+  anna.host.put('Schule/Mathe.famd', drawing('striche'))
   const shareId = await anna.shares.share({ path: 'Schule/Mathe.md', kind: 'note', username: 'ben.k', permission: 'read' })
 
   // It shows up for Ben through the open channel, without anything polling.
@@ -463,8 +469,8 @@ run: try {
   await ben.shares.respond(shareId, true)
   await until(() => ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.md') === 'Geheimer Satz im Heft.', 'accepted share appears as a file')
   // The files of a share are pulled one after another, so the ink companion can land a moment after the note.
-  await until(() => ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.famd') === '{"ink":"striche"}', 'ink companion appears next to the note')
-  assert.equal(ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.famd'), '{"ink":"striche"}')
+  await until(() => ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.famd') === drawing('striche'), 'ink companion appears next to the note')
+  assert.equal(ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.famd'), drawing('striche'))
   // QA-010: the sidebar entry of a shared note opens this file.
   assert.equal(ben.shares.firstNotePath(shareId), 'Mit mir geteilt/Anna_F/Mathe/Mathe.md')
   assert.ok(ben.events.applied.some((change) => change.written.includes('Mit mir geteilt/Anna_F/Mathe/Mathe.md')))
@@ -525,7 +531,7 @@ run: try {
     await sleep(2300)
     await ben.shares.syncShare(shareId)
     assert.equal(anna.host.text('Schule/Mathe.md'), 'Offline bearbeitet.', "the owner's note is not deleted through the share")
-    assert.equal(anna.host.text('Schule/Mathe.famd'), '{"ink":"striche"}', 'nor its ink companion')
+    assert.equal(anna.host.text('Schule/Mathe.famd'), drawing('striche'), 'nor its ink companion')
     ben.host.files.set(`${dir}/Mathe.md`, kept.md)
     ben.host.files.set(`${dir}/Mathe.famd`, kept.famd)
     ben.host.files.delete(`${dir}/Mathe.fanote`)
@@ -1001,7 +1007,7 @@ run: try {
     const copies = {
       'Konf (Konflikt 2026-12-19 03-49).md': 'Offline-Text des Freundes',
       'Konf (Konflikt 2026-12-19 03-49 2).md': 'Zweite Kopie',
-      'Konf (Konflikt 2026-12-19 03-49).famd': '{"ink":"kopie"}',
+      'Konf (Konflikt 2026-12-19 03-49).famd': drawing('kopie'),
       'Notizen.txt': 'Neue Datei des Freundes',
     }
     for (const [name, text] of Object.entries(copies)) ben.host.put(`${friendDir}/${name}`, text)
@@ -1089,16 +1095,16 @@ run: try {
     ben.engine.notifyLocalChange()
     await until(() => held() === 1, 'a file deleted by the friend is no longer held')
     // The other direction: the friend has a file of the name of one the owner shares later (a case variant): a conflict copy, theirs untouched.
-    ben.host.put(`${dirB}/${NFC('Prüfung')}.FAMD`, 'FREUND EIGENE FAMD')
-    anna.host.put(`Pr/${NFC('Prüfung')}.famd`, 'Tinte des Besitzers')
+    ben.host.put(`${dirB}/${NFC('Prüfung')}.FAMD`, drawing('Freund'))
+    anna.host.put(`Pr/${NFC('Prüfung')}.famd`, drawing('Besitzer'))
     anna.engine.notifyLocalChange()
-    await until(() => [...ben.host.files.keys()].some((path) => path.includes('Konflikt') && ben.host.text(path) === 'Tinte des Besitzers'), 'the owner file arrives as a conflict copy next to the differently spelled one')
-    assert.equal(ben.host.text(`${dirB}/${NFC('Prüfung')}.FAMD`), 'FREUND EIGENE FAMD', 'the friend file is untouched')
+    await until(() => [...ben.host.files.keys()].some((path) => path.includes('Konflikt') && ben.host.text(path) === drawing('Besitzer')), 'the owner file arrives as a conflict copy next to the differently spelled one')
+    assert.equal(ben.host.text(`${dirB}/${NFC('Prüfung')}.FAMD`), drawing('Freund'), 'the friend file is untouched')
     // The copy the friend got for a differently spelled own file is not sent back to the owner as a duplicate of their own ink.
     await sleep(1500)
     assert.deepEqual(ownerFiles().filter((path) => path.startsWith(`Pr/${NFC('Prüfung')} (Konflikt`) && path.endsWith('.famd')), [], 'the copy is not pushed back while unchanged')
-    const friendCopy = [...ben.host.files.keys()].find((path) => path.includes('Konflikt') && ben.host.text(path) === 'Tinte des Besitzers')
-    ben.host.put(friendCopy, 'Tinte des Besitzers, vom Freund weitergeschrieben')
+    const friendCopy = [...ben.host.files.keys()].find((path) => path.includes('Konflikt') && ben.host.text(path) === drawing('Besitzer'))
+    ben.host.put(friendCopy, drawing('Besitzer', 'Freund weiter'))
     ben.engine.notifyLocalChange()
     await until(() => ownerFiles().some((path) => path.endsWith('.famd') && path.includes('Konflikt')), 'once the friend changed the copy it is their file and is sent')
     // (That friend file is itself held back at the owner's, being another note of the name; the friend removes it again.)

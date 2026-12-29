@@ -186,7 +186,7 @@ const openSections = (source) => {
       strokes: [...part.strokes.map((stroke) => (centreY(stroke) > bodyTop ? mapPoints(stroke, (point) => ({ ...point, y: point.y + hidden.heightPx })) : stroke)), ...strokes],
       sections: [
         ...part.sections.map((entry, at) => (at === index ? { ...entry, hidden: null, collapsed: false } : { ...entry, top: push(entry.top), bodyTop: push(entry.bodyTop) })),
-        ...(hidden.sections ?? []).filter(isRecord).map((child) => ({ ...child, left: null, width: null, top: bodyTop + child.top * hidden.heightPx, bodyTop: bodyTop + child.bodyTop * hidden.heightPx, ...(isRecord(child.hidden) ? { hidden: { ...child.hidden, originX: hidden.originX } } : {}) })),
+        ...(hidden.sections ?? []).map((child) => ({ ...child, left: null, width: null, top: bodyTop + child.top * hidden.heightPx, bodyTop: bodyTop + child.bodyTop * hidden.heightPx, ...(isRecord(child.hidden) ? { hidden: { ...child.hidden, originX: hidden.originX } } : {}) })),
       ],
       boxes: part.boxes.map((box) => ({ ...box, y: boxes.has(box.id) ? bodyTop + boxes.get(box.id) * hidden.heightPx : push(box.y) })),
       links: part.links.map((link) => ({ ...link, y: push(link.y) })),
