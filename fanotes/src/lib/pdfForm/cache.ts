@@ -8,7 +8,7 @@ import type { PdfFormField } from './types'
 const DATABASE = 'fanotes-pdf-form-fields'
 const STORE = 'documents'
 /** Bump when the detector changes what it finds, so old results are not served. */
-export const PDF_FORM_CACHE_VERSION = 2
+export const PDF_FORM_CACHE_VERSION = 3
 const KEEP_DOCUMENTS = 24
 const MAX_RECORD_FIELDS = 6000
 

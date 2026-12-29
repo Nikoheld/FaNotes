@@ -6,6 +6,7 @@
  * underscores and dot leaders, and for scans the bitmap.
  */
 import { acroFormFields, type PdfFormAnnotation } from './acro'
+import { exerciseFields } from './exercises'
 import { detectFields } from './detect'
 import { readRasterGeometry, type RasterInput } from './raster'
 import { readVectorGeometry, type PdfFormGlyphWidths, type PdfFormOpCodes, type PdfFormOperatorList, type PdfFormTextItem } from './vector'
@@ -69,6 +70,7 @@ const finish = (raw: RawFormField, page: number, quarter: number, width: number,
     ...(raw.lineGap !== undefined ? { lineGap: round(raw.lineGap / height) } : {}),
     ...(raw.cells !== undefined ? { cells: raw.cells } : {}),
     ...(raw.room !== undefined ? { room: round(raw.room / height) } : {}),
+    ...(raw.exerciseSize ? { exerciseSize: raw.exerciseSize } : {}),
     em: Math.round(em * 10) / 10,
     source: raw.source,
     confidence: Math.round(raw.confidence * 100) / 100,
@@ -121,7 +123,11 @@ const finishAll = (raws: RawFormField[], input: { page: number; quarter: number;
     const field = finish(raw, input.page, input.quarter, input.width, input.height, input.em)
     if (field) fields.push(field)
   }
-  return readingOrder(fields)
+  // Preserve list order down each column. Other fields keep their usual row order.
+  const exercises = fields.filter((field) => field.exerciseSize)
+  const ordered = readingOrder(fields)
+  let index = 0
+  return ordered.map((field) => field.exerciseSize ? exercises[index++] : field)
 }
 
 export const analyzePdfFormPage = (input: PdfFormPageInput): PdfFormPageResult => {
@@ -130,7 +136,8 @@ export const analyzePdfFormPage = (input: PdfFormPageInput): PdfFormPageResult =
   const acro = acroFormFields(input.annotations, input.base, width, height)
   const geometry = readVectorGeometry({ operators: input.operators, glyphWidths: input.glyphWidths, ops: input.ops, text: input.text, base: input.base, width, height })
   const guessed = detectFields(geometry, 'vector')
-  const merged = mergeFormFields([acro, guessed])
+  const exercises = geometry.overflow ? [] : exerciseFields(geometry, geometry.spans)
+  const merged = mergeFormFields([acro, guessed, exercises])
   return {
     fields: finishAll(merged, { page: input.page, quarter: input.quarter, width, height, em: geometry.textHeight }),
     wantsRaster: geometry.scanLike && guessed.length === 0,
