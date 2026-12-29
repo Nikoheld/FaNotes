@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Maximize2 } from 'lucide-react'
 import { TabletRenderer, warmGpu, type Vec3 } from '../lib/tabletGL'
 import { buildTabletScene, hexToRgb, PART_PREFIX } from '../lib/tabletScene'
+import { controlShapes, outlinePath, rectOutline } from '../lib/tabletShapes'
 import type { PenModel, TabletModel } from '../lib/tabletCatalog'
 
 export type StageLabel = {
@@ -45,6 +46,9 @@ const stagePalette = () => {
     : { sky: [0.85, 0.89, 0.96] as Vec3, ground: [0.42, 0.44, 0.48] as Vec3, keyColor: [1, 0.98, 0.94] as Vec3, accent }
 }
 
+/** Camera distance of the first view, in radii of the scene: leaves room for the callouts on both sides. */
+const HOME_DISTANCE = 3.8
+
 type Placed = { control: string; x: number; y: number }
 
 /** Spreads callout chips into two columns beside the model so they never overlap. */
@@ -78,6 +82,7 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
   const sceneRef = useRef<ReturnType<typeof buildTabletScene> | null>(null)
   const goalRef = useRef({ yaw: -0.5, pitch: 0.62, distance: 600 })
   const frameRef = useRef(0)
+  const drawnAtRef = useRef(0)
   const sizeRef = useRef({ w: 1, h: 1 })
   const labelsRef = useRef(labels)
   labelsRef.current = labels
@@ -136,7 +141,10 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
     if (!renderer) return
     const camera = renderer.camera
     const goal = goalRef.current
-    const ease = reducedMotion() ? 1 : 0.2
+    // By time, not by frame: on slow graphics the model comes to rest just as soon, with fewer pictures on the way.
+    const now = performance.now()
+    const ease = reducedMotion() ? 1 : 1 - Math.exp(-0.0134 * Math.min(120, now - drawnAtRef.current))
+    drawnAtRef.current = now
     const dYaw = goal.yaw - camera.yaw
     const dPitch = goal.pitch - camera.pitch
     const dDist = goal.distance - camera.distance
@@ -149,7 +157,10 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
   }, [layoutChips])
 
   const invalidate = useCallback(() => {
-    if (!frameRef.current) frameRef.current = requestAnimationFrame(draw)
+    if (frameRef.current) return
+    // The first step after a rest counts as one ordinary frame.
+    drawnAtRef.current = performance.now() - 16
+    frameRef.current = requestAnimationFrame(draw)
   }, [draw])
 
   // Renderer lifetime: created once WebGL works, otherwise the flat view takes over.
@@ -171,7 +182,8 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
     }
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null
     if (stage) observer?.observe(stage)
-    const fallBack = () => { setFlat(true); onRendererState?.('2d') }
+    // Without its renderer a turn still under way ends, instead of placing the callouts for the 3D view.
+    const fallBack = () => { rendererRef.current = null; setFlat(true); onRendererState?.('2d') }
     // The context and the shader compile are each a heavy step: warm the GPU in a worker first, then create the
     // context and compile in separate tasks, so the dialog never freezes while it opens.
     void warmGpu().then(() => {
@@ -219,7 +231,7 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
     if (!renderer) return
     renderer.setScene(scene.parts)
     renderer.camera.target = scene.center
-    const distance = scene.radius * 4.2
+    const distance = scene.radius * HOME_DISTANCE
     const goal = { yaw: -0.3, pitch: 0.78, distance }
     goalRef.current = goal
     if (reducedMotion()) Object.assign(renderer.camera, goal)
@@ -331,7 +343,8 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
     canvas.addEventListener('pointermove', onMove)
     canvas.addEventListener('pointerup', onUp)
     canvas.addEventListener('pointercancel', onUp)
-    canvas.addEventListener('pointerleave', onLeave)
+    // Not pointerleave: that comes after React's pointerenter and would clear the hover of the row the pointer went to.
+    canvas.addEventListener('pointerout', onLeave)
     canvas.addEventListener('wheel', onWheel, { passive: false })
     canvas.addEventListener('keydown', onKey)
     return () => {
@@ -339,7 +352,7 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
       canvas.removeEventListener('pointermove', onMove)
       canvas.removeEventListener('pointerup', onUp)
       canvas.removeEventListener('pointercancel', onUp)
-      canvas.removeEventListener('pointerleave', onLeave)
+      canvas.removeEventListener('pointerout', onLeave)
       canvas.removeEventListener('wheel', onWheel)
       canvas.removeEventListener('keydown', onKey)
     }
@@ -349,7 +362,7 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
     const goal = goalRef.current
     goal.yaw = -0.3
     goal.pitch = 0.78
-    goal.distance = (sceneRef.current?.radius ?? 200) * 4.2
+    goal.distance = (sceneRef.current?.radius ?? 200) * HOME_DISTANCE
     const renderer = rendererRef.current
     if (renderer && reducedMotion()) Object.assign(renderer.camera, goal)
     invalidate()
@@ -377,12 +390,7 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
       const ox = rect.width / 2 - (flatView.box.x + flatView.box.w / 2) * scale
       const oy = rect.height / 2 - (flatView.box.y + flatView.box.h / 2) * scale
       const anchors: Record<string, { x: number; y: number }> = {}
-      for (const key of model.keys) anchors[key.id] = { x: ox + key.x * scale, y: oy + key.y * scale }
-      for (const ring of model.rings) {
-        anchors[ring.up] = { x: ox + (ring.x + (ring.kind === 'ring' ? 0 : ring.r * 0.55)) * scale, y: oy + (ring.y + (ring.kind === 'ring' ? -ring.r * 0.78 : 0)) * scale }
-        anchors[ring.down] = { x: ox + (ring.x - (ring.kind === 'ring' ? 0 : ring.r * 0.55)) * scale, y: oy + (ring.y + (ring.kind === 'ring' ? ring.r * 0.78 : 0)) * scale }
-        if (ring.button) anchors[ring.button] = { x: ox + ring.x * scale, y: oy + ring.y * scale }
-      }
+      for (const { id, anchor } of controlShapes(model)) anchors[id] = { x: ox + anchor.x * scale, y: oy + anchor.y * scale }
       const penLeft = -flatView.penLen / 2
       pen.buttons.forEach((button) => { anchors[button.control] = { x: ox + (penLeft + button.at * flatView.penLen) * scale, y: oy + flatView.penY * scale } })
       if (pen.eraserEnd) anchors['pen-eraser'] = { x: ox + (penLeft + flatView.penLen - 7) * scale, y: oy + flatView.penY * scale }
@@ -400,30 +408,19 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
     const penLen = flatView.penLen
     return (
       <svg className="pen-flat" viewBox={`${flatView.box.x} ${flatView.box.y} ${flatView.box.w} ${flatView.box.h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={`${model.brand} ${model.name}`}>
-        <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={model.body.radius + 4} className="pen-flat-body" style={{ fill: model.color }} />
-        {model.area.w > 0 && <rect x={model.area.x - model.area.w / 2} y={model.area.y - model.area.h / 2} width={model.area.w} height={model.area.h} rx={3} className={`pen-flat-area ${model.kind}`} />}
-        {model.keys.map((key) => (
-          <g key={key.id} className={`pen-flat-key ${selected === key.id ? 'is-selected' : ''} ${hovered === key.id ? 'is-hover' : ''}`} data-control={key.id} onClick={() => onSelect(key.id)} onPointerEnter={() => onHover(key.id)} onPointerLeave={() => onHover(null)}>
-            {key.shape === 'round' ? <circle cx={key.x} cy={key.y} r={key.w / 2} /> : <rect x={key.x - key.w / 2} y={key.y - key.h / 2} width={key.w} height={key.h} rx={2} />}
-          </g>
-        ))}
-        {model.rings.map((ring) => (
-          <g key={`${ring.up}${ring.down}`}>
-            {([[ring.up, true], [ring.down, false]] as const).map(([id, upper]) => (
-              <path
-                key={id}
-                className={`pen-flat-ring ${selected === id ? 'is-selected' : ''} ${hovered === id ? 'is-hover' : ''}`}
-                data-control={id}
-                d={ring.kind === 'ring'
-                  ? `M${ring.x - ring.r},${ring.y} A${ring.r},${ring.r} 0 0 ${upper ? 1 : 0} ${ring.x + ring.r},${ring.y} L${ring.x + ring.r * 0.56},${ring.y} A${ring.r * 0.56},${ring.r * 0.56} 0 0 ${upper ? 0 : 1} ${ring.x - ring.r * 0.56},${ring.y} Z`
-                  : `M${ring.x},${ring.y - ring.r} A${ring.r},${ring.r} 0 0 ${upper ? 1 : 0} ${ring.x},${ring.y + ring.r} Z`}
-                onClick={() => onSelect(id)}
-                onPointerEnter={() => onHover(id)}
-                onPointerLeave={() => onHover(null)}
-              />
-            ))}
-            {ring.button && <circle className={`pen-flat-key ${selected === ring.button ? 'is-selected' : ''}`} data-control={ring.button} cx={ring.x} cy={ring.y} r={ring.r * 0.38} onClick={() => onSelect(ring.button!)} />}
-          </g>
+        <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={model.body.radius} className="pen-flat-body" style={{ fill: model.color }} />
+        {(model.look.plates ?? []).map((plate, i) => <path key={i} d={outlinePath(rectOutline(plate.w, plate.h, plate.r), plate.x, plate.y)} style={{ fill: plate.color }} />)}
+        {model.area.w > 0 && <rect x={model.area.x - model.area.w / 2} y={model.area.y - model.area.h / 2} width={model.area.w} height={model.area.h} rx={1.5} className={`pen-flat-area ${model.kind}`} />}
+        {controlShapes(model).map(({ id, x, y, outline, part }) => (
+          <path
+            key={id}
+            className={`${part === 'ring' ? 'pen-flat-ring' : 'pen-flat-key'} ${selected === id ? 'is-selected' : ''} ${hovered === id ? 'is-hover' : ''}`}
+            data-control={id}
+            d={outlinePath(outline, x, y)}
+            onClick={() => onSelect(id)}
+            onPointerEnter={() => onHover(id)}
+            onPointerLeave={() => onHover(null)}
+          />
         ))}
         <g transform={`translate(${-penLen / 2} ${flatView.penY})`}>
           <rect x={0} y={-6.5} width={penLen} height={13} rx={6.5} className="pen-flat-pen" style={{ fill: pen.color }} />

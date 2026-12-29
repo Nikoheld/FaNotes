@@ -1,7 +1,7 @@
 /**
- * A very small WebGL renderer for the tablet configurator: procedural meshes, one lit shader with a fake studio
- * environment, an orbit camera, ray picking against oriented boxes and render-on-demand. No dependencies and no assets;
- * it is only ever imported by the lazily loaded configurator dialog.
+ * A very small WebGL renderer for the tablet configurator: one lit shader with a fake studio environment, an orbit
+ * camera, ray picking and render-on-demand. The meshes come from lib/tabletShapes.ts. No dependencies and no assets; it
+ * is only ever imported by the lazily loaded configurator dialog.
  */
 
 export type Vec3 = [number, number, number]
@@ -46,6 +46,13 @@ export const mat4RotateY = (angle: number): Mat4 => {
   const m = mat4Identity()
   const c = Math.cos(angle); const s = Math.sin(angle)
   m[0] = c; m[2] = -s; m[8] = s; m[10] = c
+  return m
+}
+
+export const mat4RotateZ = (angle: number): Mat4 => {
+  const m = mat4Identity()
+  const c = Math.cos(angle); const s = Math.sin(angle)
+  m[0] = c; m[1] = s; m[4] = -s; m[5] = c
   return m
 }
 
@@ -110,134 +117,30 @@ const transformPoint = (m: Mat4, p: Vec3): [number, number, number, number] => [
   m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15],
 ]
 
-// ---- Geometry -------------------------------------------------------------------------------------------------
+// ---- Scene ----------------------------------------------------------------------------------------------------
 
 export type Geometry = { positions: number[]; normals: number[]; indices: number[] }
 
-const axisCoords = (half: number, radius: number, segments: number): number[] => {
-  const inner = Math.max(0, half - radius)
-  const arc = Array.from({ length: segments + 1 }, (_, k) => inner + radius * Math.tan((k / segments) * (Math.PI / 4)))
-  const negative = arc.slice().reverse().map((value) => -value)
-  return inner < 1e-6 ? [...negative, ...arc.slice(1)] : [...negative, ...arc]
-}
-
-/** A box with rounded edges and corners, centred on the origin. `radius` is clamped to half the smallest side. */
-export const roundedBox = (w: number, h: number, d: number, radius: number, segments = 3): Geometry => {
-  const half: Vec3 = [w / 2, h / 2, d / 2]
-  const r = Math.max(0, Math.min(radius, half[0], half[1], half[2]))
-  const inner: Vec3 = [half[0] - r, half[1] - r, half[2] - r]
-  const coords = half.map((value) => axisCoords(value, r, r > 0 ? segments : 1)) as [number[], number[], number[]]
-  const geometry: Geometry = { positions: [], normals: [], indices: [] }
-  for (let axis = 0; axis < 3; axis += 1) {
-    for (const sign of [1, -1]) {
-      const u = (axis + 1) % 3
-      const v = (axis + 2) % 3
-      const base = geometry.positions.length / 3
-      const cu = coords[u]; const cv = coords[v]
-      for (let j = 0; j < cv.length; j += 1) {
-        for (let i = 0; i < cu.length; i += 1) {
-          const q: Vec3 = [0, 0, 0]
-          q[axis] = sign * half[axis]; q[u] = cu[i]; q[v] = cv[j]
-          const c: Vec3 = [Math.max(-inner[0], Math.min(inner[0], q[0])), Math.max(-inner[1], Math.min(inner[1], q[1])), Math.max(-inner[2], Math.min(inner[2], q[2]))]
-          let n = normalize(sub(q, c))
-          if (r === 0) { n = [0, 0, 0]; n[axis] = sign }
-          geometry.positions.push(c[0] + n[0] * r, c[1] + n[1] * r, c[2] + n[2] * r)
-          geometry.normals.push(n[0], n[1], n[2])
-        }
-      }
-      const columns = cu.length
-      const first: Vec3 = [geometry.positions[base * 3], geometry.positions[base * 3 + 1], geometry.positions[base * 3 + 2]]
-      const second = base + 1; const third = base + columns
-      const e1 = sub([geometry.positions[second * 3], geometry.positions[second * 3 + 1], geometry.positions[second * 3 + 2]], first)
-      const e2 = sub([geometry.positions[third * 3], geometry.positions[third * 3 + 1], geometry.positions[third * 3 + 2]], first)
-      const faceNormal: Vec3 = [0, 0, 0]; faceNormal[axis] = sign
-      const flip = dot(cross(e1, e2), faceNormal) < 0
-      for (let j = 0; j < cv.length - 1; j += 1) {
-        for (let i = 0; i < cu.length - 1; i += 1) {
-          const a = base + j * columns + i; const b = a + 1; const c2 = a + columns; const d2 = c2 + 1
-          if (flip) geometry.indices.push(a, c2, b, b, c2, d2)
-          else geometry.indices.push(a, b, c2, b, d2, c2)
-        }
-      }
-    }
-  }
-  return geometry
-}
-
-/**
- * Surface of revolution around the y axis. `profile` is a list of [radius, y] points; repeat a point to keep a sharp
- * edge there. `from`/`to` limit the sweep (radians), for half rings.
- */
-export const lathe = (profile: Array<[number, number]>, segments = 40, from = 0, to = Math.PI * 2): Geometry => {
-  const geometry: Geometry = { positions: [], normals: [], indices: [] }
-  const count = profile.length
-  const segNormal = (i: number): [number, number] | null => {
-    if (i < 0 || i >= count - 1) return null
-    const dr = profile[i + 1][0] - profile[i][0]
-    const dy = profile[i + 1][1] - profile[i][1]
-    const length = Math.hypot(dr, dy)
-    return length < 1e-6 ? null : [dy / length, -dr / length]
-  }
-  const vertexNormals = profile.map((_, i) => {
-    const a = segNormal(i - 1); const b = segNormal(i)
-    const nr = (a?.[0] ?? 0) + (b?.[0] ?? 0); const ny = (a?.[1] ?? 0) + (b?.[1] ?? 0)
-    const length = Math.hypot(nr, ny) || 1
-    return [nr / length, ny / length] as [number, number]
-  })
-  for (let s = 0; s <= segments; s += 1) {
-    const angle = from + ((to - from) * s) / segments
-    const cos = Math.cos(angle); const sin = Math.sin(angle)
-    for (let i = 0; i < count; i += 1) {
-      geometry.positions.push(profile[i][0] * cos, profile[i][1], profile[i][0] * sin)
-      geometry.normals.push(vertexNormals[i][0] * cos, vertexNormals[i][1], vertexNormals[i][0] * sin)
-    }
-  }
-  for (let s = 0; s < segments; s += 1) {
-    for (let i = 0; i < count - 1; i += 1) {
-      const a = s * count + i; const b = a + 1; const c = a + count; const d = c + 1
-      geometry.indices.push(a, c, b, b, c, d)
-    }
-  }
-  return geometry
-}
-
-/** A flat cylinder (a round key), with a small bevel. */
-export const roundKey = (radius: number, height: number, segments = 28): Geometry => {
-  const bevel = Math.min(height * 0.35, radius * 0.25)
-  return lathe([[0, 0], [radius, 0], [radius, height - bevel], [radius - bevel, height], [0, height]], segments)
-}
-
-/** A flat annulus; with `from`/`to` only a part of it. */
-export const ringBand = (outer: number, inner: number, height: number, from = 0, to = Math.PI * 2, segments = 40): Geometry => {
-  const bevel = Math.min(height * 0.4, (outer - inner) * 0.2)
-  return lathe([
-    [outer, 0], [outer, height - bevel], [outer - bevel, height], [inner + bevel, height], [inner, height - bevel], [inner, 0],
-  ], segments, from, to)
-}
-
-/** A flat quad in the xz plane spanning [-1, 1], for the soft ground shadow. */
-export const unitPlane = (): Geometry => ({
-  positions: [-1, 0, -1, 1, 0, -1, 1, 0, 1, -1, 0, 1],
-  normals: [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0],
-  indices: [0, 2, 1, 0, 3, 2],
-})
-
-// ---- Scene ----------------------------------------------------------------------------------------------------
+/** How a surface takes the light: highlight (exponent, strength), clear reflections of glass, metal, fine grain. */
+export type Material = { shine: number; spec: number; gloss?: number; metal?: number; grain?: number }
 
 export type ScenePart = {
   id: string
   geometry: Geometry
   transform: Mat4
   color: Vec3
-  /** Specular exponent and strength. */
-  shine?: number
-  spec?: number
+  material: Material
   emissive?: Vec3
+  /** Half width and height of a lit screen: its light falls off softly towards the lower edge. */
+  screen?: [number, number]
   opacity?: number
-  /** Soft ground shadow instead of a lit surface. */
-  shadow?: boolean
-  /** Half extents of the oriented box (in the part's own space) a click or hover hits; omit to make it unpickable. */
-  pick?: { center?: Vec3; half: Vec3 }
+  /** Soft shadow of a rounded rectangle on the desk instead of a lit surface. */
+  shadow?: { half: [number, number]; radius: number; blur: number }
+  /**
+   * What a click or hover hits: half extents of the oriented box in the part's own space, narrowed by `inside` on its
+   * upper face for shapes that are no box. Omit to make the part unpickable.
+   */
+  pick?: { center?: Vec3; half: Vec3; inside?: (x: number, z: number) => boolean }
 }
 
 export type RenderPalette = {
@@ -268,36 +171,52 @@ void main() {
 }`
 
 const FRAGMENT = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 varying vec3 vN; varying vec3 vW; varying vec3 vL;
 uniform vec3 uCam; uniform vec3 uColor; uniform vec3 uEmissive; uniform vec3 uSky; uniform vec3 uGround; uniform vec3 uKeyCol; uniform vec3 uAccent;
-uniform float uShine; uniform float uSpec; uniform float uHover; uniform float uMode; uniform float uOpacity;
+uniform vec4 uMaterial; uniform vec4 uShadow; uniform vec2 uScreen;
+uniform float uGrain; uniform float uHover; uniform float uOpacity;
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 void main() {
-  if (uMode > 0.5) {
-    float d = length(vL.xz);
-    float a = clamp(1.0 - d, 0.0, 1.0);
-    gl_FragColor = vec4(0.0, 0.0, 0.0, a * a * uOpacity);
+  if (uShadow.w > 0.0) {
+    vec2 q = abs(vL.xz) - uShadow.xy + uShadow.z;
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uShadow.z;
+    float soft = 1.0 - smoothstep(-uShadow.w * 0.6, uShadow.w, d);
+    gl_FragColor = vec4(0.0, 0.0, 0.0, soft * soft * uOpacity);
     return;
   }
   vec3 N = normalize(vN);
-  if (!gl_FrontFacing) N = -N;
   vec3 V = normalize(uCam - vW);
-  vec3 amb = mix(uGround, uSky, N.y * 0.5 + 0.5);
-  vec3 L = normalize(vec3(0.45, 0.85, 0.35));
-  float nl = max(dot(N, L), 0.0);
-  vec3 H = normalize(L + V);
-  float sp = pow(max(dot(N, H), 0.0), uShine) * uSpec;
-  vec3 F = normalize(vec3(-0.7, 0.25, 0.55));
-  float nf = max(dot(N, F), 0.0) * 0.22;
+  float shade = 1.0;
+  if (uGrain > 0.0) shade += (hash(floor(vL.xz * 3.0) + floor(vL.y * 3.0) * 17.0) - 0.5) * uGrain;
+  // One big soft light from the upper right, a weak one from the left, and a room that is bright above and dark below.
+  vec3 L = vec3(0.4392, 0.8784, -0.1882);
+  float key = max(dot(N, L), 0.0);
+  float fill = max(dot(N, vec3(-0.7557, 0.2519, 0.6046)), 0.0);
+  vec3 room = mix(uGround, uSky, N.y * 0.5 + 0.5);
+  vec3 diffuse = uColor * shade * (room * 0.7 + uKeyCol * key * 0.62 + uSky * fill * 0.3);
+  float shine = uMaterial.x; float spec = uMaterial.y; float gloss = uMaterial.z; float metal = uMaterial.w;
   vec3 R = reflect(-V, N);
-  float box = smoothstep(0.35, 0.95, dot(R, normalize(vec3(0.25, 0.92, 0.3))));
-  float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-  vec3 col = uColor * (amb * 0.95 + uKeyCol * nl * 0.75 + nf);
-  col += uKeyCol * sp + uSky * box * uSpec * 0.45 * (0.35 + fres) + uSky * fres * 0.16;
+  float facing = 1.0 - max(dot(N, V), 0.0);
+  float fresnel = facing * facing * facing;
+  float spot = pow(max(dot(N, normalize(L + V)), 0.0), shine) * spec;
+  vec3 around = mix(uGround * 0.5, uSky, smoothstep(-0.35, 0.95, R.y));
+  // The soft box over the desk: a clear edge in glass, a wide glow on everything else.
+  float edge = mix(0.4, 0.02, gloss);
+  float box = smoothstep(0.62 - edge, 0.62 + edge, dot(R, vec3(0.6143, 0.4954, -0.6143)));
+  vec3 col = mix(diffuse, uColor * shade * (around * 1.1 + uKeyCol * (key * 0.35 + box * 0.35)), metal);
+  col += uKeyCol * spot + uSky * box * spec * mix(0.12, 0.05, gloss) + around * fresnel * mix(0.13, 0.4, gloss);
+  if (uScreen.x > 0.0) col += uEmissive * (1.0 - 0.32 * vL.z / uScreen.y + 0.12 * vL.x / uScreen.x);
+  else col += uEmissive;
   vec3 glow = clamp(uAccent * 1.5 + vec3(0.18), 0.0, 1.0);
-  col = mix(col, glow, uHover * 0.62);
-  col += uEmissive + glow * uHover * 0.14;
-  gl_FragColor = vec4(col, uOpacity);
+  col = mix(col, glow * (0.72 + 0.4 * key), uHover * 0.72);
+  // Bright bodies keep their shape: highlights roll off instead of clipping to plain white.
+  vec3 over = max(col - 0.72, 0.0);
+  gl_FragColor = vec4(min(col, 0.72) + 0.28 * (1.0 - exp(-over / 0.28)), uOpacity);
 }`
 
 export type Camera = { yaw: number; pitch: number; distance: number; target: Vec3 }
@@ -345,7 +264,7 @@ export class TabletRenderer {
     gl.bindAttribLocation(program, this.attributes.normal, 'aNormal')
     gl.linkProgram(program)
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`Program error: ${gl.getProgramInfoLog(program)}`)
-    for (const name of ['uModel', 'uViewProj', 'uCam', 'uColor', 'uEmissive', 'uSky', 'uGround', 'uKeyCol', 'uAccent', 'uShine', 'uSpec', 'uHover', 'uMode', 'uOpacity']) {
+    for (const name of ['uModel', 'uViewProj', 'uCam', 'uColor', 'uEmissive', 'uSky', 'uGround', 'uKeyCol', 'uAccent', 'uMaterial', 'uShadow', 'uScreen', 'uGrain', 'uHover', 'uOpacity']) {
       this.uniforms[name] = gl.getUniformLocation(program, name)
     }
     canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); this.lost = true })
@@ -395,7 +314,7 @@ export class TabletRenderer {
     ]
     this.eye = eye
     const view = mat4LookAt(eye, target)
-    const projection = mat4Perspective((30 * Math.PI) / 180, this.width / this.height, distance * 0.05, distance * 6)
+    const projection = mat4Perspective((30 * Math.PI) / 180, this.width / this.height, distance * 0.1, distance * 6)
     this.viewProj = mat4Multiply(projection, view)
   }
 
@@ -407,7 +326,7 @@ export class TabletRenderer {
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     gl.enable(gl.DEPTH_TEST)
-    gl.disable(gl.CULL_FACE)
+    gl.enable(gl.CULL_FACE)
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
     gl.useProgram(this.program)
@@ -420,18 +339,22 @@ export class TabletRenderer {
     gl.uniform3fv(u.uAccent, this.palette.accent)
     gl.enableVertexAttribArray(this.attributes.pos)
     gl.enableVertexAttribArray(this.attributes.normal)
-    const ordered = [...this.parts.filter((gpu) => gpu.part.shadow), ...this.parts.filter((gpu) => !gpu.part.shadow)]
-    for (const gpu of ordered) {
-      const part = gpu.part
-      gl.depthMask(!part.shadow)
-      gl.uniformMatrix4fv(u.uModel, false, part.transform)
-      gl.uniform3fv(u.uColor, part.color)
-      gl.uniform3fv(u.uEmissive, part.emissive ?? [0, 0, 0])
-      gl.uniform1f(u.uShine, part.shine ?? 40)
-      gl.uniform1f(u.uSpec, part.spec ?? 0.25)
-      gl.uniform1f(u.uOpacity, part.opacity ?? 1)
-      gl.uniform1f(u.uMode, part.shadow ? 1 : 0)
-      gl.uniform1f(u.uHover, part.id === this.selected ? 0.75 : part.id === this.hover ? 1 : 0)
+    // Grain is finer than a pixel from afar and would only flicker there; it fades in as the camera comes close.
+    const pixel = (2 * Math.tan((15 * Math.PI) / 180) * this.camera.distance) / this.canvas.height
+    const closeness = Math.max(0, Math.min(1, (0.3 - pixel) / 0.18))
+    // The solid parts first (nearest layers first, as the scene lists them), then the shadows where the desk shows.
+    for (const gpu of [...this.parts.filter((entry) => !entry.part.shadow), ...this.parts.filter((entry) => entry.part.shadow)]) {
+      const { id, transform, color, material, emissive, screen, opacity, shadow } = gpu.part
+      gl.depthMask(!shadow)
+      gl.uniformMatrix4fv(u.uModel, false, transform)
+      gl.uniform3fv(u.uColor, color)
+      gl.uniform3fv(u.uEmissive, emissive ?? [0, 0, 0])
+      gl.uniform4f(u.uMaterial, material.shine, material.spec, material.gloss ?? 0, material.metal ?? 0)
+      gl.uniform4f(u.uShadow, shadow?.half[0] ?? 0, shadow?.half[1] ?? 0, shadow?.radius ?? 0, shadow?.blur ?? 0)
+      gl.uniform2f(u.uScreen, screen?.[0] ?? 0, screen?.[1] ?? 0)
+      gl.uniform1f(u.uGrain, (material.grain ?? 0) * 0.16 * closeness)
+      gl.uniform1f(u.uOpacity, opacity ?? 1)
+      gl.uniform1f(u.uHover, id === this.selected ? 0.75 : id === this.hover ? 1 : 0)
       gl.bindBuffer(gl.ARRAY_BUFFER, gpu.position)
       gl.vertexAttribPointer(this.attributes.pos, 3, gl.FLOAT, false, 0, 0)
       gl.bindBuffer(gl.ARRAY_BUFFER, gpu.normal)
@@ -477,6 +400,10 @@ export class TabletRenderer {
           tMin = Math.max(tMin, t1); tMax = Math.min(tMax, t2)
           if (tMin > tMax) { hit = false; break }
         }
+      }
+      if (hit && pick.inside) {
+        const along = (c[1] + pick.half[1] - o[1]) / (d[1] || 1e-9)
+        hit = pick.inside(o[0] + d[0] * along, o[2] + d[2] * along)
       }
       if (hit && tMin < bestT) { bestT = tMin; best = gpu.part.id }
     }
