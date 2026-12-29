@@ -142,6 +142,7 @@ void (async () => {
     ['LICENSE-OFL-1.1.txt', path.join(root, 'packaging', 'LICENSE-OFL-1.1.txt')],
     ['LICENSE-CRISPEMBED-MIT.txt', path.join(root, 'packaging', 'LICENSE-CRISPEMBED-MIT.txt')],
     ['LICENSE-GGML-MIT.txt', path.join(root, 'packaging', 'LICENSE-GGML-MIT.txt')],
+    ['LICENSE-PIX2TEXT-MIT.txt', path.join(root, 'packaging', 'LICENSE-PIX2TEXT-MIT.txt')],
     ['LICENSE-ONNXRUNTIME-MIT.txt', path.join(root, 'packaging', 'LICENSE-ONNXRUNTIME-MIT.txt')],
     ['LICENSE-PYLAIA-MIT.txt', path.join(root, 'packaging', 'LICENSE-PYLAIA-MIT.txt')],
     ['LICENSE-TRANSFORMERS-APACHE-2.0.txt', path.join(root, 'packaging', 'LICENSE-TRANSFORMERS-APACHE-2.0.txt')],

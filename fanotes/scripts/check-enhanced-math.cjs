@@ -38,6 +38,8 @@ assert.match(solverAction, /await solveMathExpressionSafely[^\n]*\n\s*if \(runId
 assert.match(fs.readFileSync(path.resolve(__dirname, '../packaging/LICENSE-CRISPEMBED-MIT.txt'), 'utf8'), /MIT License/u)
 assert.match(fs.readFileSync(path.resolve(__dirname, '../packaging/LICENSE-GGML-MIT.txt'), 'utf8'), /The ggml authors/u)
 assert.match(fs.readFileSync(path.resolve(__dirname, '../public/THIRD_PARTY_NOTICES.txt'), 'utf8'), /PosFormer CROHME Q4_K/u)
+for (const file of ['../packaging/LICENSE-PIX2TEXT-MIT.txt', '../public/licenses/LICENSE-PIX2TEXT-MIT.txt']) assert.match(fs.readFileSync(path.resolve(__dirname, file), 'utf8'), /^MIT License[\s\S]*BreezeDeus/u)
+assert.match(fs.readFileSync(path.resolve(__dirname, './prepare-release.cjs'), 'utf8'), /LICENSE-PIX2TEXT-MIT\.txt/u)
 assert.match(fs.readFileSync(path.resolve(__dirname, './prepare-release.cjs'), 'utf8'), /LICENSE-CRISPEMBED-MIT\.txt/u)
 const runtimeStageSource = fs.readFileSync(path.resolve(__dirname, './stage-enhanced-math-runtime.cjs'), 'utf8')
 assert.match(runtimeStageSource, /FANOTES_NATIVE_TARGET_PLATFORM/u)

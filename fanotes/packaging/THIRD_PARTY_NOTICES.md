@@ -136,8 +136,17 @@ download from their model card. FaNotes starts that download only after the
 user accepts CC BY-NC-SA 3.0, verifies the exact byte count and SHA-256 digest,
 and executes inference locally.
 
-Sources: https://github.com/CrispStrobe/CrispEmbed and
-https://huggingface.co/cstr/posformer-crohme-GGUF
+The pix2text-mfr formula model is not part of FaNotes or its installers either. It is an
+optional download that starts only when the user presses its button. FaNotes fetches one
+pinned revision, verifies the exact byte count and SHA-256 digest of every file, and
+executes inference locally. Its model card states "license: mit"; Pix2Text is Copyright (c)
+2022 BreezeDeus and licensed under the MIT License. The complete license is
+shipped as `LICENSE-PIX2TEXT-MIT.txt`.
+
+Sources: https://github.com/CrispStrobe/CrispEmbed,
+https://huggingface.co/cstr/posformer-crohme-GGUF,
+https://huggingface.co/breezedeus/pix2text-mfr and
+https://github.com/breezedeus/Pix2Text
 
 Optional Qwen3-VL vision recognition (Intel NPU)
 ================================================

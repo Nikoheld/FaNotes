@@ -7,8 +7,8 @@
   "rustTarget": "x86_64-pc-windows-gnu",
   "executable": {
     "file": "fanotes-ocr.exe",
-    "size": 1347072,
-    "sha256": "5d54421c327374c3ba8f21a18819bd437db43a2231e3689ee5e26ce921cf870c"
+    "size": 1360384,
+    "sha256": "3a36751ea07ad6d8fcd029163356ee8c1693d39639a723e17e05637ba8cc47cd"
   },
   "onnxruntime": {
     "version": "1.21.0",

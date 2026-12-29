@@ -11605,6 +11605,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               isCancelled: runCancelled,
               onProgress: reportProgress,
               include,
+              formulaModel: true,
               // Leave cores for the pen, the painting and the rest of the machine.
               threads: Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 4)),
             },

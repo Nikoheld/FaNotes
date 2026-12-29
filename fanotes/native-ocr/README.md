@@ -14,6 +14,10 @@ npm run build:native-ocr               # linux-x64 and win32-x64
 npm run build:native-ocr -- linux-x64
 ```
 
+With `--decoder` the same program runs the optional formula model of the page conversion (pix2text-mfr, encoder and
+decoder): one 384 × 384 picture of a formula row in, its LaTeX tokens out. That model is not shipped; the user downloads
+it in the settings (`electron/formula-row-model.cjs`).
+
 The Windows executable cross-compiles on Linux with the `x86_64-pc-windows-gnu` Rust target and
 mingw-w64. `runtime-manifest.json` records the size and SHA-256 of the executable and of the ONNX Runtime
 library it loads. That library is not committed: packaging copies the CPU-only `libonnxruntime.so.1` or

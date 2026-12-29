@@ -712,6 +712,8 @@ const IPC = Object.freeze({
   recognizeNativeHandwritingLine: 'fanotes:recognize-native-handwriting-line',
   recognizeInkLine: 'fanotes:recognize-ink-line',
   inkPersonalModel: 'fanotes:ink-personal-model',
+  formulaRowModel: 'fanotes:formula-row-model',
+  recognizeFormulaRow: 'fanotes:recognize-formula-row',
   enhancedMathGetState: 'fanotes:enhanced-math-get-state',
   enhancedMathInstall: 'fanotes:enhanced-math-install',
   enhancedMathRecognize: 'fanotes:enhanced-math-recognize',
@@ -1235,6 +1237,7 @@ let nativeOcrIdleTimer = null
 let nativeOcrModelPromise = null
 let inkOcr = null
 let enhancedMathService = null
+let formulaRowModel = null
 let qwenVisionService = null
 
 function enhancedMathRuntimePath() {
@@ -1246,6 +1249,21 @@ function enhancedMathRuntimePath() {
     ? path.join(process.resourcesPath, 'native-math')
     : path.join(app.getAppPath(), 'native-math', `${process.platform}-${process.arch}`)
   return [path.join(directory, optimized), path.join(directory, executable)]
+}
+
+function getFormulaRowModel() {
+  if (!formulaRowModel) {
+    const { createFormulaRowModel } = require('./formula-row-model.cjs')
+    formulaRowModel = createFormulaRowModel({
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
+      packaged: app.isPackaged,
+      userDataPath: app.getPath('userData'),
+      threadsFor: inkOcrThreads,
+      keepAliveMs: () => ocrKeepAliveMs(currentSettings.ocrModelKeepAliveSeconds),
+    })
+  }
+  return formulaRowModel
 }
 
 function getEnhancedMathService() {
@@ -9789,6 +9807,14 @@ function registerIpcHandlers() {
     return service.personalState()
   })
 
+  handle(IPC.formulaRowModel, async (_event, request) => {
+    const action = isPlainObject(request) ? request.action : null
+    if (action === 'install') return getFormulaRowModel().install()
+    if (action === 'remove') return getFormulaRowModel().remove()
+    return getFormulaRowModel().state()
+  })
+  handle(IPC.recognizeFormulaRow, async (_event, request) => getFormulaRowModel().recognize(request))
+
   handle(IPC.enhancedMathGetState, async () => getEnhancedMathService().state())
   handle(IPC.enhancedMathInstall, async (_event, request) => getEnhancedMathService().install(request))
   handle(IPC.enhancedMathRecognize, async (_event, request) => {
@@ -11431,6 +11457,7 @@ app.on('before-quit', (event) => {
   void localMcpHostInstance?.stop()
   stopNativeOcr(new Error('FaNotes wird beendet.'))
   inkOcr?.stop()
+  formulaRowModel?.stop()
   ocrIndexHost?.close()
   updateManager?.stop()
 })

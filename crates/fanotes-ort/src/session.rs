@@ -35,24 +35,10 @@ impl PylaiaSession {
     /// | `intraOpNumThreads: threads`      | `with_intra_threads(threads)`, 1–4     |
     /// | `interOpNumThreads: 1`            | `with_inter_threads(1)`                |
     pub fn new(model: &[u8], threads: usize) -> Result<Self, Error> {
-        if !valid_threads(threads) {
-            return Err(Error::InvalidInput);
-        }
-        let session = Session::builder()?
-            .with_execution_providers([ep::CPU::default().with_arena_allocator(true).build()])
-            .map_err(runtime_error)?
-            .with_parallel_execution(false)
-            .map_err(runtime_error)?
-            .with_optimization_level(GraphOptimizationLevel::All)
-            .map_err(runtime_error)?
-            .with_memory_pattern(true)
-            .map_err(runtime_error)?
-            .with_intra_threads(threads)
-            .map_err(runtime_error)?
-            .with_inter_threads(1)
-            .map_err(runtime_error)?
-            .commit_from_memory(model)?;
-        Ok(Self { session, threads })
+        Ok(Self {
+            session: build_session(model, threads)?,
+            threads,
+        })
     }
 
     pub fn threads(&self) -> usize {
@@ -95,6 +81,28 @@ impl PylaiaSession {
             dims,
         })
     }
+}
+
+/// A CPU session with the options in the table of [`PylaiaSession::new`].
+pub(crate) fn build_session(model: &[u8], threads: usize) -> Result<Session, Error> {
+    if !valid_threads(threads) {
+        return Err(Error::InvalidInput);
+    }
+    Session::builder()?
+        .with_execution_providers([ep::CPU::default().with_arena_allocator(true).build()])
+        .map_err(runtime_error)?
+        .with_parallel_execution(false)
+        .map_err(runtime_error)?
+        .with_optimization_level(GraphOptimizationLevel::All)
+        .map_err(runtime_error)?
+        .with_memory_pattern(true)
+        .map_err(runtime_error)?
+        .with_intra_threads(threads)
+        .map_err(runtime_error)?
+        .with_inter_threads(1)
+        .map_err(runtime_error)?
+        .commit_from_memory(model)
+        .map_err(Error::from)
 }
 
 fn runtime_error(error: impl Display) -> Error {

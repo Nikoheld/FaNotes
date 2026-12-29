@@ -9,6 +9,8 @@ const MANIFEST_FORMAT: &str = "fanotes-neural-handwriting-v3";
 const MODEL_NAME: &str = "PyLaia_IAM_CTC";
 const MODEL_PRECISION: &str = "fp32";
 const MAX_MODEL_BYTES: u64 = 64 * 1024 * 1024;
+/// The encoder of the formula model has 87 MB.
+const MAX_FORMULA_MODEL_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_CHARACTERS_BYTES: u64 = 256 * 1024;
 
 /// The desktop model entry of `public/ocr/manifest.json`: file name, byte size and SHA-256.
@@ -22,7 +24,16 @@ pub struct ModelDescriptor {
 impl ModelDescriptor {
     /// Same bounds `verifiedNativeOcrModelPath` in `electron/main.cjs` applies to the manifest entry.
     pub fn new(file: &str, size: u64, sha256: &str) -> Result<Self, Error> {
-        if !plain_file_name(file) || size == 0 || size > MAX_MODEL_BYTES {
+        Self::up_to(MAX_MODEL_BYTES, file, size, sha256)
+    }
+
+    /// The encoder or decoder of the formula model.
+    pub fn formula(file: &str, size: u64, sha256: &str) -> Result<Self, Error> {
+        Self::up_to(MAX_FORMULA_MODEL_BYTES, file, size, sha256)
+    }
+
+    fn up_to(limit: u64, file: &str, size: u64, sha256: &str) -> Result<Self, Error> {
+        if !plain_file_name(file) || size == 0 || size > limit {
             return Err(Error::UnknownModel);
         }
         let sha256 = parse_sha256(sha256).ok_or(Error::UnknownModel)?;

@@ -75,6 +75,7 @@ import {
 import { PEN_ACTION_GROUPS, PEN_ACTIONS, PALETTE_ACTION_PREFIX } from '../lib/penActions'
 import { activeProfileId, assignControlAction, resolveControlAction } from '../lib/penBindings'
 import { getDetectedTablet, subscribeDetectedTablet } from '../lib/penBindingsRuntime'
+import { FormulaRowModelCard } from './FormulaRowModelCard'
 import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, QwenVisionState, ServerBackupState, UpdateState } from '../types'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { fanoteMigration } from '../lib/fanote/migrationClient'
@@ -259,6 +260,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Formularfelder in PDFs', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'pdf formular ausfüllen arbeitsblatt linie kästchen feld tabelle ankreuzen textfeld form fields fill worksheet' },
   { label: 'GlyphenWerk & Training', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-glyphenwerk', keywords: 'handschrift trainieren import zip symbole mathematik' },
   { label: 'Präzises Formelmodell', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-enhanced-math', keywords: 'mathematik formel latex posformer q4 sequenzmodell lokal download' },
+  { label: 'Formelzeilen beim Konvertieren', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-formula-rows', keywords: 'mathematik formel seite konvertieren pix2text modell lokal download' },
   { label: 'Empfohlen: Qwen3-VL Texterkennung (Intel NPU)', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-qwen-vision', keywords: 'qwen3-vl qwen vision npu intel openvino texterkennung handschrift modell' },
   { label: 'Papier & Stift', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet', keywords: 'tablet karos linien punkte gepunktet häuschen kästchen millimeter farbe breite druck glättung hintergrund kästchengrösse stiftfarbe stiftbreite druckempfindlichkeit nur stift strichglättung zeichnung behalten' },
   { label: 'Stifte- und Tablett-Tasten', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet-buttons', keywords: 'wacom tablett taste barrel radierer expresskey stift knopf mapping handschrift verschönern stärke der verschönerung beautify' },
@@ -1487,6 +1489,21 @@ export function SettingsModal({
                       </span>
                     </div>
                     {enhancedMathError && <div className="settings-inline-error">{enhancedMathError}</div>}
+                  </div>}
+                  {!isWeb && <div id="settings-formula-rows">
+                    <SettingRow
+                      title="Formelzeilen beim Konvertieren"
+                      description="Liest beim Konvertieren einer ganzen Seite die Formelzeilen genauer, braucht dafür aber etwa 1 Sekunde mehr pro Formelzeile. Das Präzise Formelmodell liest eine einzelne Formel."
+                    >
+                      <FormulaRowModelCard />
+                    </SettingRow>
+                    <div className="settings-resource-note">
+                      <ShieldCheck size={14} />
+                      <span>
+                        pix2text-mfr · MIT · nur lokal · SHA-256-geprüft.{' '}
+                        <button type="button" className="settings-link-button" onClick={() => void window.fanotes.openExternal('https://huggingface.co/breezedeus/pix2text-mfr')}>Modellkarte und Lizenz</button>
+                      </span>
+                    </div>
                   </div>}
                   {!isWeb && <div id="settings-qwen-vision">
                     <SettingRow

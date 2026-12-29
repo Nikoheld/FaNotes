@@ -6,6 +6,8 @@
 //! - Request: `{"id","width","height","threads"}`, payload the `128 × width` line as little-endian `f32`.
 //! - Reply: `{"id","dims","engine"}`, payload the probabilities as little-endian `f32`; or
 //!   `{"id","error"}` with an empty payload. Replies come in request order.
+//! - With `--decoder` the payload is the 384 × 384 picture of one row, and the reply is `[1, tokens + 1, 4]`
+//!   (see [`crate::FormulaSession::read`]).
 
 use std::io::{self, Read, Write};
 
@@ -14,7 +16,7 @@ use serde_json::Value;
 
 use crate::{
     valid_height, valid_tensor_name, valid_threads, valid_width, Error, Prediction, ENGINE,
-    INPUT_NAME, OUTPUT_NAME,
+    FORMULA_SIDE, INPUT_NAME, OUTPUT_NAME,
 };
 
 pub const MAX_HEADER_BYTES: usize = 4096;
@@ -136,8 +138,8 @@ impl Request {
             return Err((String::new(), Error::InvalidInput));
         }
         if header.id.encode_utf16().count() > MAX_ID_UNITS
-            || !valid_width(width)
-            || !valid_height(height)
+            || !(valid_width(width) && valid_height(height)
+                || (width, height) == (FORMULA_SIDE, FORMULA_SIDE))
             || !valid_threads(threads)
             || !valid_tensor_name(&header.input_name)
             || !valid_tensor_name(&header.output_name)

@@ -63,6 +63,22 @@ fn a_line_request_round_trips_bit_for_bit() {
 }
 
 #[test]
+fn the_square_picture_of_a_formula_row_is_a_request() {
+    let picture = Request {
+        height: 384,
+        input: vec![1.0; 384 * 384],
+        ..request(384, 2)
+    };
+    assert_eq!(Request::parse(&picture.encode()).unwrap(), picture);
+    let wider = Request {
+        width: 392,
+        input: vec![1.0; 384 * 392],
+        ..picture
+    };
+    assert!(Request::parse(&wider.encode()).is_err());
+}
+
+#[test]
 fn requests_the_worker_refused_are_refused_with_their_id() {
     let payload = |width: usize, height: usize| vec![0u8; width * height * 4];
     let cases = [
