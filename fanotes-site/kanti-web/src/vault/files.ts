@@ -344,9 +344,16 @@ const withBlock = (previous: string | null, marker: string, block: string, fresh
   return `${previous.slice(0, start)}${block}${previous.slice(found.end)}`
 }
 
-/** `null`: the marker is there but does not parse. The file must then stay as it is. */
+/**
+ * What a power cut leaves of a file: nothing but zero bytes, or zeros from some place to its end (as fanotes/src/lib/zeroedFile.ts
+ * and Kotlin famd/ZeroedFile.kt). No empty list: a task written into it would go over the whole one.
+ */
+const isZeroedText = (text: string): boolean => /^\0+$|\0{16}$/u.test(text)
+
+/** `null`: the marker is there but does not parse, or the file is zeros. It must then stay as it is. */
 export const loadHomework = (markdown: string | null): HomeworkDocument | null => {
   if (markdown === null) return { tasks: [], publishedIds: [] }
+  if (isZeroedText(markdown)) return null
   const start = markdown.indexOf(HOMEWORK_START)
   if (start < 0) return { tasks: [], publishedIds: [] }
   const root = blockRoot(markdown, start + HOMEWORK_START.length)?.root
@@ -450,6 +457,7 @@ export const newId = (): string => globalThis.crypto.randomUUID()
 
 export const loadCalendar = (markdown: string | null): CalendarDocument | null => {
   if (markdown === null) return emptyCalendar()
+  if (isZeroedText(markdown)) return null
   const start = markdown.indexOf(CALENDAR_START)
   if (start < 0) return emptyCalendar()
   const root = blockRoot(markdown, start + CALENDAR_START.length)?.root
