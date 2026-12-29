@@ -60,12 +60,12 @@ class BoxSide(val frame: SheetFrame, fields: List<NoteTextField>) {
 }
 
 /** The placed pictures as they lay on one side of a step. */
-class PictureSide(val frame: SheetFrame, val places: Map<String, SheetImagePlacement>) {
+internal class PictureSide(val frame: SheetFrame, val places: Map<String, SheetImagePlacement>) {
     fun place(id: String): BoxPlace? = places[id]?.let { BoxPlace.of(it, frame) }
 }
 
 /** The result of [placeOverStep]. [still]: the top is the one of the step; [stillAcross]: left and width, too. [fold]: folded away there. */
-data class StepPlace(val place: BoxPlace, val still: Boolean, val stillAcross: Boolean, val fold: SectionTurns.Landing? = null)
+internal data class StepPlace(val place: BoxPlace, val still: Boolean, val stillAcross: Boolean, val fold: SectionTurns.Landing? = null)
 
 /**
  * The rule. [now] is the place on the page being left, [was] the one the step gave it there, [there] the one on the other side
@@ -73,7 +73,7 @@ data class StepPlace(val place: BoxPlace, val still: Boolean, val stillAcross: B
  * A fold it lands in has to be one of [folds] (one that held it before), else it stays on show where the user put it. On the sheet [from] it lay inside the page:
  * then it lies inside the page [to], too.
  */
-fun placeOverStep(
+internal fun placeOverStep(
     now: BoxPlace, was: BoxPlace?, there: BoxPlace?, untouched: Boolean, height: Double,
     turns: SectionTurns, back: Boolean, folds: Set<String>, from: SheetFrame, to: SheetFrame,
 ): StepPlace {
@@ -129,10 +129,10 @@ fun boxesOverStep(fields: List<NoteTextField>, left: BoxSide, goal: BoxSide, tur
     return BoxesOverStep(next, folds)
 }
 
-class PicturesOverStep(val places: Map<String, SheetImagePlacement>, val folds: Map<String, SectionTurns.Landing?>)
+internal class PicturesOverStep(val places: Map<String, SheetImagePlacement>, val folds: Map<String, SectionTurns.Landing?>)
 
 /** The same for the placed pictures. */
-fun picturesOverStep(sheets: List<PlacedSheet>, left: PictureSide, goal: PictureSide, turns: SectionTurns, back: Boolean, from: InkDocument, to: InkDocument): PicturesOverStep {
+internal fun picturesOverStep(sheets: List<PlacedSheet>, left: PictureSide, goal: PictureSide, turns: SectionTurns, back: Boolean, from: InkDocument, to: InkDocument): PicturesOverStep {
     val was = SheetFrame(from)
     val frame = SheetFrame(to)
     val hidden = hiddenSectionPictureIds(from)

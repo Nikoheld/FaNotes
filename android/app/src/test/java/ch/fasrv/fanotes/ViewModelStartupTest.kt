@@ -1481,6 +1481,80 @@ class ViewModelStartupTest {
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
+    /**
+     * The tablet does not tell the session of a box or picture that changed while a palm rubs, so the redo comes back with the ink. Every
+     * way the tablet changes one, around the redo and undo of an insert, a fold and an unfold: as without the palm, and nothing is lost.
+     */
+    @Test
+    fun aBoxOrPictureChangedWhileAPalmRubsStaysChangedThroughTheRedoThatComesBack() {
+        sectionNote("A", "sheet1")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        val ink = model.session
+        val note = model.open.value!!; val page = ink.document; val boxes = model.noteTextFields.value
+        val sheet = listOf(BackdropSlice(0f, 100f, 200f, null, worksheetId = "sheet1", placement = ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, 0.8, 0.3), storedAspect = 0.5))
+        fun picture() = model.backdrop.value.single().placement!!
+        fun aspect() = ink.document.sourceHeight / ink.document.sourceWidth
+        fun drag(id: String, top: Double) = model.moveNoteTextField(id, NoteLinkPoint(1, 0.1, top / ink.document.sourceHeight), aspect())
+        /** As a save does it that found the box somewhere else on the disk. */
+        fun merged(way: String) {
+            val sent = model.open.value!!
+            val fields = ch.fasrv.fanotes.desk.patchNoteTextField(model.noteTextFields.value, "low", x = 0.2, y = 100 / ink.document.sourceHeight, sheetAspect = aspect())
+            val saved = sent.copy(payload = writeNoteTextFields(sent.payload, fields))
+            val type = ch.fasrv.fanotes.vault.OpenNote::class.java
+            if (way == "keepNewerTextFields") FaNotesViewModel::class.java.getDeclaredMethod(way, type, type).apply { isAccessible = true }.invoke(model, sent, saved)
+            else { model.open.value = saved; FaNotesViewModel::class.java.getDeclaredMethod(way, type).apply { isAccessible = true }.invoke(model, saved) }
+            assertEquals(100L, tops(model.noteTextFields.value, ink).getValue("low"))
+        }
+        val acts = listOf<Pair<String, () -> Unit>>(
+            "text" to { model.updateNoteTextFieldText("low", "neu") },
+            "style" to { model.styleNoteTextField("low", 24, true, "#aa0000", true) },
+            "wider" to { model.widenNoteTextField("low", 0.45) },
+            "moved in the part that moves" to { drag("low", 1500.0) },
+            "moved to the part that stays" to { drag("low", 20.0) },
+            "new" to { model.storePlacedTextField(NoteTextField("tf-new", 1, 0.1, 1450 / ink.document.sourceHeight, 0.3, "neu", 16, aspect = aspect())) },
+            "deleted" to { model.removeNoteTextField("low") },
+            "picture" to { model.placeWorksheetImage("sheet1", ch.fasrv.fanotes.desk.SheetImagePlacement(0.1, 1.5, 0.3)); settle("the picture is dragged") { picture().x == 0.1 } },
+            "merged into newer boxes" to { merged("keepNewerTextFields") },
+            "merged by a save" to { merged("adoptSavedTextFields") },
+        )
+        val steps = listOf<Pair<String, () -> Unit>>(
+            "insert" to { model.insertSection(0.05) },
+            "fold" to { model.toggleInkSection("one") },
+            "unfold" to { model.toggleInkSection("one"); model.toggleInkSection("one") },
+        )
+        /** Boxes but for their edit time, the picture's px and what is folded away. */
+        fun state() = Triple(model.noteTextFields.value.map { it.copy(updatedAt = null, y = 0.0, aspect = null) } to tops(model.noteTextFields.value, ink), Math.round(picture().x * 900) to Math.round(picture().y * 900), folded(ink))
+        fun around(step: () -> Unit, act: () -> Unit, palm: Boolean): List<Any> {
+            // The loaded note again, with empty histories.
+            ink.replace(page); model.open.value = note; model.noteTextFields.value = boxes; model.backdrop.value = sheet
+            step(); model.undo()
+            val before = state()
+            if (palm) {
+                ink.beginErase()
+                assertTrue(ink.eraseSamples(listOf(ink.document.strokes.last().points[0]), 12.0, "2026-12-01T10:00:01.000Z"))
+                assertTrue(ink.redoSetAside)
+            }
+            act()
+            if (palm) assertTrue(ink.cancelErase("2026-12-01T10:00:02.000Z"))
+            val meant = state()
+            assertFalse("the act does something", before == meant)
+            assertTrue(model.canRedo)
+            model.redo(); val redone = state()
+            assertEquals("text, style, x and width after the redo", meant.first.first, redone.first.first)
+            model.undo()
+            assertEquals("all of it after the undo", meant, state())
+            model.redo(); assertEquals(redone, state())
+            return listOf(meant, redone)
+        }
+        for ((kind, step) in steps) for ((name, act) in acts) {
+            // Folded away with its section: nobody can drag it.
+            if (kind == "unfold" && name == "picture") continue
+            assertEquals("$kind, $name", around(step, act, palm = false), around(step, act, palm = true))
+        }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
     /** The second pane shows no boxes and no pictures; what another place moved in its note meanwhile must stay all the same. */
     @Test
     fun whatMovedInTheSplitNoteAfterASectionStepStaysMoved() {

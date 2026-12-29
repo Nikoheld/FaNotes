@@ -33,11 +33,13 @@ import kotlin.test.assertTrue
 /** Undo and redo of a section step keep what the user has moved since, for text boxes and placed pictures alike. Made-up pages. */
 class SectionStepPlacesTest {
     private val now = "2026-01-01T00:00:00.000Z"
+    /** A margin line: a fold that takes a body away from beside it leaves the page as long as it needs. */
+    private fun margin(from: Double, to: Double) = InkStroke(listOf(StrokePoint(0.1, from, 0.0, 0.5, 0.0, 0.0, "pen"), StrokePoint(0.1, to, 1.0, 0.5, 0.0, 0.0, "pen")), 3.0, false, "#202333")
     private fun line(y: Double) = InkStroke(listOf(StrokePoint(0.2, y, 0.0, 0.5, 0.0, 0.0, "pen"), StrokePoint(0.4, y, 1.0, 0.5, 0.0, 0.0, "pen")), 3.0, false, "#202333")
 
     /** The tablet's undo and redo: the ink session, a box and a picture of every name, each with its history. */
-    private inner class Page(vararg tops: Pair<String, Double>) {
-        val session = InkSession(newInkDocument("Seite", "dots", now).copy(sourceWidth = 900.0, sourceHeight = 1800.0, strokes = listOf(line(0.1), line(0.3), line(0.7))))
+    private inner class Page(vararg tops: Pair<String, Double>, ink: List<InkStroke> = listOf(line(0.1), line(0.3), line(0.7))) {
+        val session = InkSession(newInkDocument("Seite", "dots", now).copy(sourceWidth = 900.0, sourceHeight = 1800.0, strokes = ink))
         var boxes = tops.map { (id, px) -> NoteTextField(id, 1, 0.5, px / 1800.0, 0.3, id, 16, aspect = 2.0) }
         var sheets = tops.map { (id, px) -> PlacedSheet(id, SheetImagePlacement(0.5, px / 900.0, 0.3), 0.2) }
         val boxSteps = SectionTextBoxHistory()
@@ -242,6 +244,32 @@ class SectionStepPlacesTest {
         assertTrue(page.box("low").top > 1700.0)
     }
 
+    /** The fold leaves the page longer than what it took away: what is dragged to its end has no such place on the open page. */
+    @Test fun aFoldBesideAMarginLineKeepsTheRule() {
+        val page = Page("in" to 400.0, "low" to 1300.0, ink = listOf(margin(0.01, 0.9)))
+        val id = page.insert(200.0); page.insert(900.0)
+        val open = page.state
+        val low = page.box("low").top
+        page.toggle(id)
+        assertFalse(page.shown("in"))
+        val folded = page.doc.sourceHeight; val body = low - page.box("low").top
+        assertTrue(body > 300.0 && folded >= page.doc.strokes.single().bounds()[3] * folded + 100.0, "$body, $folded")
+        page.undo(); assertEquals(open, page.state); page.redo()
+        val sheet = page.doc.sourceHeight
+        page.drag("low", folded - 60.0)
+        repeat(2) {
+            page.undo()
+            assertTrue(page.shown("in"))
+            for (at in listOf(page.box("low").top + 32.0, page.picture("low").top + 54.0)) assertTrue(at <= page.doc.sourceHeight + 0.5 && at > page.doc.sourceHeight - 60.0, "$at on ${page.doc.sourceHeight}")
+            page.redo()
+            assertEquals(sheet, page.doc.sourceHeight); page.assertAt("low", 90.0, folded - 60.0, "redo")
+        }
+        // In the part that moves, with room for it: the move is kept and shifted.
+        page.drag("low", 1000.0)
+        page.undo(); page.assertAt("low", 90.0, 1000.0 + body, "undo")
+        page.redo(); page.assertAt("low", 90.0, 1000.0, "redo")
+    }
+
     /** Only the entry of what was moved changes, with the two fields it always had; fields of other programs stay. */
     @Test fun theFoldedBodyInTheFileKeepsItsFormat() {
         val (page, _) = opened()
@@ -260,7 +288,7 @@ class SectionStepPlacesTest {
         val kinds = HashMap<String, Int>()
         for (seed in 1..400) {
             val random = Random(seed)
-            var doc = newInkDocument("Seite", "dots", now).copy(sourceWidth = 900.0, sourceHeight = 2400.0, strokes = List(8) { line(random.nextDouble(0.02, 0.98)) }, originX = 0.0, originY = if (seed % 2 == 0) 0.0 else 200.0)
+            var doc = newInkDocument("Seite", "dots", now).copy(sourceWidth = 900.0, sourceHeight = 2400.0, strokes = List(8) { line(random.nextDouble(0.02, 0.98)) } + if (seed % 3 == 0) listOf(margin(random.nextDouble(0.0, 0.4), random.nextDouble(0.6, 1.0))) else emptyList(), originX = 0.0, originY = if (seed % 2 == 0) 0.0 else 200.0)
             var boxes = List(8) { NoteTextField("b$it", 1, 0.2, random.nextDouble(0.0, 0.95), 0.3, "", 16, aspect = 2400.0 / 900.0) }
             repeat(12) {
                 val spans = sectionTextBoxSpans(boxes, doc.sourceWidth, doc.sourceHeight)
@@ -279,6 +307,8 @@ class SectionStepPlacesTest {
                 if (!edit.changed) return@repeat
                 kinds.merge(kind, 1, Int::plus)
                 val from = SheetFrame(doc); val to = SheetFrame(edit.document)
+                val taken = if (kind == "toggle") sectionsOf(edit.document).find { it.id == id }?.hidden?.heightPx ?: 0.0 else 0.0
+                if (taken > 0 && to.height > from.height - taken + 1) kinds.merge("a fold that leaves the page longer", 1, Int::plus)
                 val next = noteTextFieldsAfterSectionMoves(boxes, edit.textBoxMoves, to.width, to.height)
                 val hidden = hiddenSectionTextBoxIds(doc)
                 for ((old, new) in boxes zip next) {
@@ -299,6 +329,6 @@ class SectionStepPlacesTest {
                 doc = edit.document; boxes = next
             }
         }
-        for (kind in listOf("insert", "sub", "toggle", "resize", "header", "reorder", "remove", "merge")) assertTrue((kinds[kind] ?: 0) > 20, "$kinds")
+        for (kind in listOf("insert", "sub", "toggle", "resize", "header", "reorder", "remove", "merge", "a fold that leaves the page longer")) assertTrue((kinds[kind] ?: 0) > 20, "$kinds")
     }
 }

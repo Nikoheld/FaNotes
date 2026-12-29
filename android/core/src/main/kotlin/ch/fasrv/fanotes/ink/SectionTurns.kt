@@ -21,7 +21,7 @@ class SectionTurns internal constructor(private val turns: List<Turn>) {
     data class Landing(val top: Double, val section: String? = null, val at: Double = 0.0)
 
     /** The place [top] after this step, or before it with [back]. What the step did not move stays, also in the room it made. */
-    fun land(top: Double, back: Boolean): Landing {
+    internal fun land(top: Double, back: Boolean): Landing {
         var y = top
         for (turn in if (back) turns.asReversed() else turns) when (turn) {
             is Shift -> if (!back) { if (reaches(y, turn.from)) y += turn.by } else if (reaches(y, turn.from + turn.by)) y -= turn.by

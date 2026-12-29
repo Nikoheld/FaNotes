@@ -133,9 +133,9 @@ class InkSession(document: InkDocument) {
     val undoStamp: Long get() = if (pendingBefore != null) pendingId else undo.lastOrNull()?.id ?: 0L
 
     /** The page before the newest undo step when that step put another whole page in place (a section edit); right after a redo of it, the page left. */
-    val pageBehind: InkDocument? get() = if (pendingBefore != null) null else undo.lastOrNull()?.swap?.document
+    internal val pageBehind: InkDocument? get() = if (pendingBefore != null) null else undo.lastOrNull()?.swap?.document
     /** Right after an undo of such a step: the page that was left. */
-    val pageAhead: InkDocument? get() = redo.lastOrNull()?.swap?.document
+    internal val pageAhead: InkDocument? get() = redo.lastOrNull()?.swap?.document
 
     /** Undo steps held right now (tests and diagnostics). */
     val undoDepth: Int get() = undo.size + (if (pendingBefore != null) 1 else 0)
