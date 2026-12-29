@@ -217,7 +217,7 @@ import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
 import { UnsavedAtCloseDialog, UnsavedRecoveryDialog } from './components/UnsavedWorkDialogs'
 import { clearNoteTextFieldRescue, foldNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
-import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
+import { chooseRestoredNote, collectNotePaths, localNotePath, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
 import { chooseStartSurface } from './lib/dashboardLayout'
 import {
@@ -5752,6 +5752,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (path === splitPathRef.current) splitEditorRef.current?.flushChanges()
       return noteContentFlushed(path)
     },
+    localPath: (path) => localNotePath(treeRef.current, path),
     resolveLink: (href, source) => {
       const link = parseHyperlink(href)
       const path = link?.kind === 'note' && !isExternalNotePath(source) ? resolveNoteLinkPath(link.target, link.anchor, source, treeRef.current) : null
@@ -7028,7 +7029,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [noteLinkStyle, persistNoteLinks, refreshTree, toast])
 
   const followPlacedNoteLink = useCallback(async (link: NoteLinkRecord) => {
-    const target = activateNoteLink(link)
+    const target = localNotePath(treeRef.current, activateNoteLink(link))
     const source = activePathRef.current
     if (!target || !source) return
     // The visit history records the jump; Zurück (Alt+←) returns to the source.

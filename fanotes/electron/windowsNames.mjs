@@ -45,6 +45,15 @@ export function originalName(name) {
 export const isWindowsAlias = (name) => originalName(name) !== name
 export const hiddenEntry = (name) => name.startsWith('.') && !isWindowsAlias(name)
 export const originalPath = (path) => path.includes('.fnw') ? path.split('/').map(originalName).join('/') : path
+export const windowsPath = (path) => path.split('/').map((name) => windowsName(name)).join('/')
+
+/** Keys are vault paths in either spelling. Shared documents (colours, former names) only ever hold the original one. */
+export class OriginalPathMap extends Map {
+  get(path) { return super.get(originalPath(path)) }
+  has(path) { return super.has(originalPath(path)) }
+  set(path, value) { return super.set(originalPath(path), value) }
+  delete(path) { return super.delete(originalPath(path)) }
+}
 
 // Allocate in memory synchronously before any I/O. Reconstruct from state *and disk*
 // (including after a crash or downgrade). Reserve the stem for the whole note family.
@@ -56,6 +65,10 @@ const foldChar = (char) => {
   return [...upper].length === 1 ? upper.toLowerCase() : char.toLowerCase()
 }
 export const foldName = (value) => [...value.normalize('NFC')].map(foldChar).join('')
+// The empty pages of a PDF lie under the name the PDF has on this disk (main.cjs, pdfSideTarget).
+const SIDE = '.fanotes/pdf-side/'
+const pdfOfSide = (path) => path.startsWith(SIDE) && path.endsWith('.famd') ? path.slice(SIDE.length, -5) : null
+
 export class WindowsNames {
   #paths = new Map()
   #used = new Set()
@@ -63,7 +76,10 @@ export class WindowsNames {
   #stems = new Set()
 
   constructor(paths = []) {
-    for (const path of paths) this.#reserve(path)
+    const all = [...paths]
+    for (const path of all) if (pdfOfSide(path) === null) this.#reserve(path)
+    // After the notes: a PDF on disk decides, its pages only keep the name for one that is still to come.
+    for (const path of all) if (pdfOfSide(path) !== null) this.#reserve(pdfOfSide(path))
   }
 
   #reserve(path) {
@@ -88,6 +104,8 @@ export class WindowsNames {
   }
 
   local(path) {
+    const pdf = pdfOfSide(path)
+    if (pdf !== null) return SIDE + this.local(pdf) + '.famd'
     let local = ''
     let logical = ''
     const parts = path.split('/')

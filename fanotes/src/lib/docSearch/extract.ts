@@ -1,4 +1,4 @@
-import { hiddenEntry } from '../../../electron/windowsNames.mjs'
+import { hiddenEntry, originalName } from '../../../electron/windowsNames.mjs'
 /**
  * Browser-side extraction for the document index: note text, handwriting
  * transcripts, worksheets, PDF annotations, PDF text layers and local OCR of
@@ -44,7 +44,7 @@ const extensionOf = (name: string) => {
   return dot > 0 ? name.slice(dot + 1).toLocaleLowerCase('en-US') : ''
 }
 const stemOf = (path: string) => path.replace(/\.[^./]+$/u, '')
-const titleOf = (path: string) => (path.split('/').pop() ?? path).replace(/\.[^.]+$/u, '')
+const titleOf = (path: string) => originalName(path.split('/').pop() ?? path).replace(/\.[^.]+$/u, '')
 
 /**
  * Searchable documents of the current vault. Dot folders (`.fanotes` data,

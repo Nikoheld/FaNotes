@@ -1,4 +1,4 @@
-import { originalName } from '../../electron/windowsNames.mjs'
+import { originalName, originalPath } from '../../electron/windowsNames.mjs'
 import {
   type CSSProperties,
   type DragEvent,
@@ -132,7 +132,7 @@ export type FileTreeProps = {
   multiSelect?: boolean
   /** Notes pinned to the top of the sidebar; the menu offers to pin or unpin. */
   pinnedPaths?: ReadonlySet<string>
-  /** Per-folder pins are independent of the quick access list. */
+  /** Per-folder pins are independent of the quick access list. Original names, not the local ones Windows needs. */
   folderPins?: ReadonlySet<string>
   onSetFolderPins?: (paths: string[], pinned: boolean) => void
   onTogglePin?: (relativePath: string) => void
@@ -648,7 +648,7 @@ export const FileTree = memo(function FileTree({
       if (cached) return cached
       const top: VaultEntry[] = []
       const rest: VaultEntry[] = []
-      for (const item of sorted) (folderPins.has(item.relativePath) ? top : rest).push(item)
+      for (const item of sorted) (folderPins.has(originalPath(item.relativePath)) ? top : rest).push(item)
       const result = top.length ? top.concat(rest) : sorted
       grouped.set(sorted, result)
       return result
@@ -988,7 +988,7 @@ export const FileTree = memo(function FileTree({
     const paths = topLevelSelection()
     if (!paths.length) return
     const message = paths.length === 1
-      ? uiFormat('„{p1}“ in den Papierkorb verschieben?', 'Move “{p1}” to the trash?', { p1: paths[0].split('/').pop() })
+      ? uiFormat('„{p1}“ in den Papierkorb verschieben?', 'Move “{p1}” to the trash?', { p1: originalName(paths[0].split('/').pop() ?? '') })
       : uiFormat('{p1} ausgewählte Einträge in den Papierkorb verschieben?', 'Move {p1} selected items to the trash?', { p1: paths.length })
     const confirmed = confirmTrash ? await confirmTrash(message) : false
     if (!confirmed) return
@@ -1510,7 +1510,7 @@ export const FileTree = memo(function FileTree({
               isActive={isActive}
               isNew={Boolean(newPaths?.has(entry.relativePath))}
               isDropTarget={dropFolder === entry.relativePath}
-              isPinned={Boolean(folderPins?.has(entry.relativePath))}
+              isPinned={Boolean(folderPins?.has(originalPath(entry.relativePath)))}
               isSelected={selected.has(entry.relativePath)}
               ariaSelected={multiSelect && selected.size ? selected.has(entry.relativePath) : undefined}
               multiSelect={multiSelect}
@@ -1576,7 +1576,7 @@ export const FileTree = memo(function FileTree({
 
   const pinTargets = contextMenu && selected.has(contextMenu.entry.relativePath)
     ? [...selected] : contextMenu ? [contextMenu.entry.relativePath] : []
-  const unpin = pinTargets.length > 0 && pinTargets.every((path) => folderPins?.has(path))
+  const unpin = pinTargets.length > 0 && pinTargets.every((path) => folderPins?.has(originalPath(path)))
   const sortLabel = sortMode === 'name' ? 'Sortierung: Name (A–Z). Klicken für zuletzt geändert zuerst.' : 'Sortierung: zuletzt geändert zuerst. Klicken für Name (A–Z).'
   const sortButton = (
     <button

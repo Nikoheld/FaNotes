@@ -12,6 +12,7 @@
  *   stops there, unfinished: an old file that goes without one would leave its shares behind. The next run goes on with it.
  */
 
+const { originalPath } = require('./windowsNames.mjs')
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
@@ -75,7 +76,8 @@ const replace = async (file, before, data) => {
  * Applies `changes`, each `{ from, to }` (the note of the old path `from` is the archive `to` now) or `{ from, to, drop: true }`
  * (it is not any more: only an alias that still says `to` goes). Returns for each whether `from` leads to `to` now.
  */
-const updateAliases = async (root, changes) => {
+const updateAliases = async (root, requested) => {
+  const changes = requested.map(({ from, to, drop }) => ({ from: originalPath(from), to: originalPath(to), drop }))
   if (!changes.length) return []
   const file = path.join(root, ...ALIASES_PATH.split('/'))
   for (let attempt = 0; attempt < 20; attempt += 1) {

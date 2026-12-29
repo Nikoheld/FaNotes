@@ -6,7 +6,7 @@
 // lookup (fanote-mount.cjs resolve) takes `X.fanote` for `X.md` whatever note that is: right for opening a note the
 // tree shows, wrong for an upload nobody looks at.
 
-const { hiddenEntry } = require('./windowsNames.mjs')
+const { hiddenEntry, originalPath, windowsName } = require('./windowsNames.mjs')
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
@@ -437,7 +437,7 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
   }
   const pastOf = async () => {
     const aliases = (await readInternal(root, ALIASES_FILE))?.aliases
-    const alias = aliases && Object.prototype.hasOwnProperty.call(aliases, logical) ? aliases[logical] : null
+    const alias = aliases && Object.prototype.hasOwnProperty.call(aliases, originalPath(logical)) ? aliases[originalPath(logical)] : null
     const items = (await readInternal(root, JOURNAL_FILE))?.items
     const converted = Array.isArray(items) ? items.filter((item) => item?.mainPath === logical && item.state === 'removed').map((item) => [item.target, item.created]) : []
     return alias || converted.length ? { past: crypto.createHash('sha256').update(JSON.stringify([alias, converted])).digest('hex').slice(0, 16) } : {}
@@ -511,11 +511,13 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
     // An alias (this device's, or one that arrived from another) only says which archive to look at. After "convert, rename, new
     // note with the old name" that is another note, whatever its number, so it is never proof: the text on the server is.
     const aliases = await readInternal(root, ALIASES_FILE)
-    const alias = aliases?.aliases && Object.prototype.hasOwnProperty.call(aliases.aliases, logical) ? aliases.aliases[logical] : undefined
-    if (alias !== undefined && alias !== candidate.archive) {
+    const alias = aliases?.aliases && Object.prototype.hasOwnProperty.call(aliases.aliases, originalPath(logical)) ? aliases.aliases[originalPath(logical)] : undefined
+    if (alias !== undefined && alias !== originalPath(candidate.archive)) {
       // It names an archive beside the old file. One that is gone or something else is no licence to take X.fanote.
-      const beside = typeof alias === 'string' && layout.isFanotePath(alias) && layout.splitPath(alias).dir === layout.splitPath(candidate.archive).dir
-      const found = beside ? await openArchive(alias) : null
+      const beside = typeof alias === 'string' && layout.isFanotePath(alias) && layout.splitPath(alias).dir === layout.splitPath(originalPath(candidate.archive)).dir
+      // The list holds original names; the folder is known by its name on this disk.
+      const name = beside ? alias.slice(alias.lastIndexOf('/') + 1) : ''
+      const found = beside ? await openArchive(candidate.archive.slice(0, candidate.archive.lastIndexOf('/') + 1) + (process.platform === 'win32' ? windowsName(name) : name)) : null
       if (!found) return none('missing')
       if (found.unreadable) return none('unreadable')
       return matching(found) ? await archived(found, { proven: false, ...await pastOf(), ...rivalOf(found) }) : none('missing')

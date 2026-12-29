@@ -100,7 +100,7 @@ const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
 const { replaceRead } = require('./replace-read.cjs')
-const { hiddenEntry, originalName } = require('./windowsNames.mjs')
+const { hiddenEntry, originalName, originalPath, OriginalPathMap, windowsPath } = require('./windowsNames.mjs')
 const windowsEntry = { windows: process.platform === 'win32' || (process.env.FANOTES_TEST_WINDOWS_NAMES === '1' && Boolean(process.env.FANOTES_TEST_DIALOGS)) }
 const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
@@ -1809,14 +1809,28 @@ async function ensureInternalVaultDirectory(root) {
   return realInternalDirectory
 }
 
+// Shared documents under `.fanotes/` name notes and folders as every device does. Only the renderer gets local names.
+const localEntryPath = (value) => windowsEntry.windows && typeof value === 'string' ? windowsPath(value) : value
+const sharedEntryPath = (value) => typeof value === 'string' ? originalPath(value) : value
+const booksWithPaths = (books, name) => books.map((book) => ({ ...book, subjectPath: name(book.subjectPath), bookPath: name(book.bookPath) }))
+const toolbarWithPaths = (doc, name) => isPlainObject(doc?.folders)
+  ? { ...doc, folders: Object.fromEntries(Object.entries(doc.folders).map(([folder, assignment]) => [name(folder), assignment])) } : doc
+const subjectsWithPaths = (doc, name) => isPlainObject(doc?.subjects)
+  ? { ...doc, subjects: Object.fromEntries(Object.entries(doc.subjects).map(([key, entry]) => [key, isPlainObject(entry) ? { ...entry, folder: name(entry.folder) } : entry])) } : doc
+
+/** The key of a colour: checked in the form this device can hold, kept under the original name. */
+const colorPath = (rawPath) => {
+  normalizeRelativePath(localEntryPath(rawPath))
+  return originalPath(rawPath.replace(/^\.\//u, '').replace(/\/$/u, ''))
+}
+
 function cleanFolderColorEntries(candidate) {
-  const colors = new Map()
+  const colors = new OriginalPathMap()
   if (!isPlainObject(candidate)) return colors
   for (const [rawPath, rawColor] of Object.entries(candidate).slice(0, MAX_FOLDER_COLOR_ENTRIES)) {
     if (typeof rawColor !== 'string' || !/^#[\da-f]{6}$/i.test(rawColor)) continue
     try {
-      const normalizedPath = normalizeRelativePath(rawPath).split(path.sep).join('/')
-      colors.set(normalizedPath, rawColor.toLowerCase())
+      colors.set(colorPath(rawPath), rawColor.toLowerCase())
     } catch {
       // Invalid or internal paths are ignored without affecting the vault tree.
     }
@@ -1843,10 +1857,10 @@ async function readFolderColors(root, fileName = 'folder-colors.json') {
     const parsed = JSON.parse(raw)
     return cleanFolderColorEntries(isPlainObject(parsed) && isPlainObject(parsed.colors) ? parsed.colors : parsed)
   } catch (error) {
-    if (error?.code === 'ENOENT') return new Map()
+    if (error?.code === 'ENOENT') return new OriginalPathMap()
     if (error instanceof SyntaxError) {
       console.warn('Ordnerfarben konnten nicht gelesen werden:', error?.message ?? error)
-      return new Map()
+      return new OriginalPathMap()
     }
     throw error
   }
@@ -1858,7 +1872,7 @@ async function writeFolderColors(root, colors, fileName = 'folder-colors.json') 
     .filter(([relativePath, color]) => {
       if (typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color)) return false
       try {
-        return normalizeRelativePath(relativePath).split(path.sep).join('/') === relativePath
+        return colorPath(relativePath) === relativePath
       } catch {
         return false
       }
@@ -1989,7 +2003,7 @@ async function readSubjectBooksFromVault(root) {
 
 async function writeSubjectBooksToVault(root, books) {
   const internalDirectory = await ensureInternalVaultDirectory(root)
-  const list = parseSubjectBooks(books)
+  const list = booksWithPaths(parseSubjectBooks(books), sharedEntryPath)
   const snapshot = `${JSON.stringify({ version: 1, books: list }, null, 2)}\n`
   if (Buffer.byteLength(snapshot, 'utf8') > MAX_SUBJECT_BOOK_BYTES) {
     throw new Error('Zu viele Fachbücher für diesen Vault.')
@@ -2047,7 +2061,9 @@ function mutateFileColors(root, vaultGeneration, mutation) {
 }
 
 /** Moves (or with `to === null` drops) the colour of a path and everything below it. */
-function retargetColorEntries(colors, from, to) {
+function retargetColorEntries(colors, fromPath, toPath) {
+  const from = originalPath(fromPath)
+  const to = toPath === null ? null : originalPath(toPath)
   let changed = false
   for (const [candidate, candidateColor] of [...colors.entries()]) {
     if (candidate !== from && !candidate.startsWith(`${from}/`)) continue
@@ -4610,10 +4626,11 @@ async function copyFolderCompanions(root, fromPath, toPath, generation) {
   await step('Seitentext', () => copySidecars(root, pageTextStore.DIRECTORY, pageTextStore, fromPath, toPath))
   await step('Verlauf', () => require('./note-history.cjs').copyNoteHistory(root, fromPath, toPath, true))
   const copyColors = (colors) => {
+    const from = originalPath(fromPath)
     let changed = false
     for (const [candidate, color] of [...colors.entries()]) {
-      if (candidate !== fromPath && !candidate.startsWith(`${fromPath}/`)) continue
-      const next = `${toPath}${candidate.slice(fromPath.length)}`
+      if (candidate !== from && !candidate.startsWith(`${from}/`)) continue
+      const next = `${originalPath(toPath)}${candidate.slice(from.length)}`
       if (colors.has(next)) continue
       colors.set(next, color)
       changed = true
@@ -7340,16 +7357,7 @@ function registerIpcHandlers() {
         if (renamed !== map) rememberFolderLocationMap(root, renamed)
       }
       try {
-        await mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-          let changed = false
-          for (const [candidate, candidateColor] of [...colors.entries()]) {
-            if (candidate !== oldRelativePath && !candidate.startsWith(`${oldRelativePath}/`)) continue
-            colors.delete(candidate)
-            colors.set(candidate === oldRelativePath ? nextRelativePath : `${nextRelativePath}${candidate.slice(oldRelativePath.length)}`, candidateColor)
-            changed = true
-          }
-          return changed
-        })
+        await mutateFolderColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, oldRelativePath, nextRelativePath))
       } catch (error) {
         console.warn('Ordnerfarben konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
       }
@@ -7359,10 +7367,10 @@ function registerIpcHandlers() {
         console.warn('Dokumentfarben konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
       }
       if (info.isDirectory()) {
-        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Werkzeugleisten-Profile konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
         })
-        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Fächerzuordnung konnte nach dem Umbenennen nicht nachgeführt werden:', error?.message ?? error)
         })
       }
@@ -7525,16 +7533,7 @@ function registerIpcHandlers() {
       }
 
       try {
-        await mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-          let changed = false
-          for (const [candidate, candidateColor] of [...colors.entries()]) {
-            if (candidate !== oldRelativePath && !candidate.startsWith(`${oldRelativePath}/`)) continue
-            colors.delete(candidate)
-            colors.set(candidate === oldRelativePath ? nextRelativePath : `${nextRelativePath}${candidate.slice(oldRelativePath.length)}`, candidateColor)
-            changed = true
-          }
-          return changed
-        })
+        await mutateFolderColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, oldRelativePath, nextRelativePath))
       } catch (error) {
         console.warn('Ordnerfarben konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
       }
@@ -7544,10 +7543,10 @@ function registerIpcHandlers() {
         console.warn('Dokumentfarben konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
       }
       if (info.isDirectory()) {
-        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Werkzeugleisten-Profile konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
         })
-        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Fächerzuordnung konnte nach dem Verschieben nicht nachgeführt werden:', error?.message ?? error)
         })
       }
@@ -7603,7 +7602,8 @@ function registerIpcHandlers() {
       // A linked (external) folder keeps its mapping through undo.
       if (trashedInfo.isDirectory()) undoMeta.folderLocations = folderLocations.entriesWithin(folderLocationMap(root), trashedRelativePath)
       try {
-        const inside = (candidate) => candidate === trashedRelativePath || candidate.startsWith(`${trashedRelativePath}/`)
+        const trashedName = originalPath(trashedRelativePath)
+        const inside = (candidate) => candidate === trashedName || candidate.startsWith(`${trashedName}/`)
         undoMeta.folderColors = [...(await readFolderColors(root)).entries()].filter(([candidate]) => inside(candidate))
         undoMeta.fileColors = [...(await readFileColors(root)).entries()].filter(([candidate]) => inside(candidate))
       } catch { /* colours are cosmetic */ }
@@ -7645,17 +7645,9 @@ function registerIpcHandlers() {
       await cleanup('side pages', async () => { if (!archived) await trashPdfSidePages(root, trashedRelativePath, trashedInfo.isDirectory()) })
       // The version history stays: for the undo, for a note taken back out of the system trash, and in the list of histories
       // without a note. It may also hold versions of an earlier note of that name.
-      await cleanup('folder colours', () => mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-        let changed = false
-        for (const candidate of [...colors.keys()]) {
-          if (candidate !== trashedRelativePath && !candidate.startsWith(`${trashedRelativePath}/`)) continue
-          colors.delete(candidate)
-          changed = true
-        }
-        return changed
-      }))
+      await cleanup('folder colours', () => mutateFolderColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, trashedRelativePath, null)))
       await cleanup('file colours', () => mutateFileColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, trashedRelativePath, null)))
-      await cleanup('subjects', () => mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, trashedRelativePath, null)))
+      await cleanup('subjects', () => mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, originalPath(trashedRelativePath), null)))
       await cleanup('PDF text', () => rewritePdfOcrSidecars(root, trashedRelativePath, null))
       await cleanup('page text', () => rewritePageTextSidecars(root, trashedRelativePath, null))
       return undoToken
@@ -8362,20 +8354,20 @@ function registerIpcHandlers() {
     await ensureBootstrap({ allowOnboarding: true })
     if (currentOnboardingRequired) return []
     const root = await assertCurrentVaultRoot()
-    return readSubjectBooksFromVault(root)
+    return booksWithPaths(await readSubjectBooksFromVault(root), localEntryPath)
   })
 
   handle(IPC.writeSubjectBooks, async (_event, rawBooks) => {
     await ensureBootstrap()
     const root = await assertCurrentVaultRoot()
-    return writeSubjectBooksToVault(root, rawBooks)
+    return booksWithPaths(await writeSubjectBooksToVault(root, rawBooks), localEntryPath)
   })
 
   handle(IPC.readToolbarProfiles, async () => {
     await ensureBootstrap({ allowOnboarding: true })
     if (currentOnboardingRequired) return { version: 1 }
     const root = await assertCurrentVaultRoot()
-    return readToolbarProfilesFromVault(root)
+    return toolbarWithPaths(await readToolbarProfilesFromVault(root), localEntryPath)
   })
 
   handle(IPC.writeToolbarProfiles, async (_event, rawDocument) => {
@@ -8383,14 +8375,14 @@ function registerIpcHandlers() {
     if (typeof rawDocument !== 'object' || rawDocument === null || Array.isArray(rawDocument)) throw new Error('Ungültige Werkzeugleisten-Profile.')
     const requestedVaultGeneration = currentVaultGeneration
     const root = await assertCurrentVaultRoot()
-    const document = { ...rawDocument, version: 1 }
-    return mutateToolbarProfiles(root, requestedVaultGeneration, () => document)
+    const document = toolbarWithPaths({ ...rawDocument, version: 1 }, sharedEntryPath)
+    return toolbarWithPaths(await mutateToolbarProfiles(root, requestedVaultGeneration, () => document), localEntryPath)
   })
 
   handle(IPC.readSchoolSubjects, async () => {
     await ensureBootstrap({ allowOnboarding: true })
     if (currentOnboardingRequired) return schoolSubjects.normalizeSubjects(null)
-    return readSchoolSubjectsFromVault(await assertCurrentVaultRoot())
+    return subjectsWithPaths(await readSchoolSubjectsFromVault(await assertCurrentVaultRoot()), localEntryPath)
   })
 
   // The renderer sends the entries it changed; the file's other entries (other devices, Kanti+) stay as they are.
@@ -8399,13 +8391,13 @@ function registerIpcHandlers() {
     if (typeof rawEntries !== 'object' || rawEntries === null || Array.isArray(rawEntries)) throw new Error('Ungültige Fächerzuordnung.')
     const requestedVaultGeneration = currentVaultGeneration
     const root = await assertCurrentVaultRoot()
-    const incoming = schoolSubjects.normalizeSubjects({ subjects: rawEntries }).subjects
-    return mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => {
+    const incoming = subjectsWithPaths(schoolSubjects.normalizeSubjects({ subjects: rawEntries }), sharedEntryPath).subjects
+    return subjectsWithPaths(await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => {
       if (!Object.keys(incoming).length) return null
       const subjects = { ...doc.subjects }
       for (const [key, entry] of Object.entries(incoming)) subjects[key] = { ...(subjects[key] || {}), ...entry }
       return { ...doc, subjects }
-    })
+    }), localEntryPath)
   })
 
   handle(IPC.importSubjectBook, async (_event, rawSubjectPath) => {

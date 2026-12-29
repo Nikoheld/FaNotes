@@ -247,7 +247,8 @@ export const hyperlinkAt = (line: string, offset: number): HyperlinkAt | null =>
  * The link "copy link to this page" writes. The full vault path keeps it
  * unambiguous; characters a wiki link cannot hold switch to a Markdown link.
  */
-export const pdfPageLinkMarkdown = (relativePath: string, page: number, pageWord = 'S.') => {
+export const pdfPageLinkMarkdown = (path: string, page: number, pageWord = 'S.') => {
+  const relativePath = originalPath(path)
   const title = (relativePath.split('/').pop() ?? relativePath).replace(NOTE_EXTENSION, '')
   const label = `${title.replace(/[[\]|]/gu, ' ').replace(/\s+/gu, ' ').trim() || 'PDF'}, ${pageWord} ${page}`
   if (!/[[\]|#]/u.test(relativePath)) return `[[${relativePath}#page=${page}|${label}]]`

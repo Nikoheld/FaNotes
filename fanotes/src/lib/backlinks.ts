@@ -1,3 +1,4 @@
+import { originalPath } from '../../electron/windowsNames.mjs'
 import { maskMarkdownCode } from './markdownCode'
 
 const WIKILINK = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/gu
@@ -11,7 +12,7 @@ export type Backlink = {
 /** Every ending a note can have on one of the devices (the tablet's list is NoteEndings.kt). */
 const NOTE_EXT = /\.(md|markdown|famd|pdf|fanote)$/iu
 
-const titleFromPath = (path: string) => path.split('/').pop()?.replace(NOTE_EXT, '') ?? path
+const titleFromPath = (path: string) => originalPath(path).split('/').pop()?.replace(NOTE_EXT, '') ?? path
 
 const slashPath = (value: string) => value.replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')
 
@@ -24,7 +25,7 @@ const slashPath = (value: string) => value.replace(/\\/gu, '/').replace(/^\/+|\/
  */
 export const wikiTargetMatchesNote = (target: string, path: string) => {
   const link = slashPath(target.trim())
-  const note = slashPath(path.trim())
+  const note = originalPath(slashPath(path.trim()))
   if (!link || !note) return false
   const linkBare = link.replace(NOTE_EXT, '').toLocaleLowerCase('de-DE')
   const noteBare = note.replace(NOTE_EXT, '').toLocaleLowerCase('de-DE')
