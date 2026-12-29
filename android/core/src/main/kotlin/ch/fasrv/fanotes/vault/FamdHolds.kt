@@ -39,18 +39,21 @@ private const val SIDE_PAGES_KIND = "fanotes-pdf-side-pages"
  * understood to its end, a page number twice, anything a stroke or a point has that differs.
  */
 internal fun famdHoldsAll(older: String, newer: String): Boolean = runCatching {
-    // Text after the payload would not be compared.
-    if (!older.trimEnd().endsWith("}") || !newer.trimEnd().endsWith("}")) return false
+    // A file that never had a payload says its text only. One with the mark of a payload that cannot be read says nothing.
+    val stored = "fanotes-famd:v" in older
+    // Text after a payload would not be compared.
+    if (stored && !older.trimEnd().endsWith("}") || !newer.trimEnd().endsWith("}")) return false
     val before = parseFamd(older)
     val after = parseFamd(newer)
-    val had = before.payload ?: return false
+    val had = before.payload
     val has = after.payload ?: return false
+    if (had == null && stored) return false
     fun typed(text: String) = text.replace(HIDDEN, "").replace("\r\n", "\n").trim()
     fun hidden(text: String) = HIDDEN.findAll(text).map { it.value }.toList()
     val left = hidden(after.markdown).groupingBy { it }.eachCount().toMutableMap()
     typed(before.markdown) == typed(after.markdown) &&
         hidden(before.markdown).all { comment -> (left[comment] ?: 0).also { left[comment] = it - 1 } > 0 } &&
-        holds(had, has, "", Level.FILE)
+        (had == null || holds(had, has, "", Level.FILE))
 }.getOrDefault(false)
 
 private val HIDDEN = Regex("""<!--\s*fanotes-[\s\S]*?-->""")
@@ -75,7 +78,11 @@ private fun holds(older: JsonValue?, newer: JsonValue?, key: String, level: Leve
             }
         is JsonValue.Arr -> {
             if (newer !is JsonValue.Arr) return false
-            val form: (JsonValue) -> String = if (key == "strokes") ::wholeStroke else ::stable
+            // When an item was last touched is no content.
+            fun content(item: JsonValue) = if (item is JsonValue.Obj && "updatedAt" in item.fields) {
+                (item.deepCopy() as JsonValue.Obj).also { it.fields.remove("updatedAt") }
+            } else item
+            val form: (JsonValue) -> String = { item -> if (key == "strokes") wholeStroke(content(item)) else stable(content(item)) }
             val left = newer.items.groupingBy(form).eachCount().toMutableMap()
             older.items.all { item -> form(item).let { (left[it] ?: 0).also { count -> left[it] = count - 1 } > 0 } }
         }

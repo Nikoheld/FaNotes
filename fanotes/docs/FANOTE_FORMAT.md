@@ -1212,13 +1212,17 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      gone) gets the files it has only in the backup back into the vault, and nothing is written over: to their place when
      it is free and the handwriting is known as the note's there, else handwriting as `X (Handschrift).famd` and side
      pages as `.fanotes/pdf-side/X (andere Fassung).pdf.famd` (also copied into the list as a page). The name is listed
-     before the file is written. If that is not possible now, the run stays open. The next plan takes these files from the
-     backup again only while the note is still that note (a PDF with the same bytes; a text with them, or one that the
-     handwriting of then repeats or names), never older handwriting where the note got newer of its own since, and after
-     "convert back" only while the copy still lies there unchanged. A copy goes once the archive has its content, unless
-     it was changed or is open: then it is a page of its own. Android does not ask at all whether a folder is shared (it
-     skips `Mit mir geteilt`), and it has no importer: a run that was cut off goes on from its list, and what comes after
-     a finished run is planned anew by the next one from the files as they are.
+     before the file is written. If that is not possible now, the run stays open. These files are taken from the backup
+     again only while the main file is still that note: a PDF with the same bytes; a text with the same bytes, or that the
+     handwriting it had claims, or that still has at least half of the lines it was planned with (trimmed, empty ones not
+     counted). Else, also in doubt, they are pages of their own under the names above, which stay and are reported, also
+     when the main file is replaced while the note is planned. Older handwriting is never taken where the note got newer of
+     its own since, and after "convert back" only while the copy still lies there unchanged. A copy goes once the archive
+     has its content: its last hash and the delete run while the note is claimed, which makes the app's loads and saves of
+     it wait. One that is open or was saved less than 15 s ago makes the note wait; one that was changed stays as a page
+     of its own. Android does not ask at all whether a folder is shared (it skips `Mit mir geteilt`), and it has no
+     importer: a run that was cut off goes on from its list, and what comes after a finished run is planned anew by the
+     next one from the files as they are.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.

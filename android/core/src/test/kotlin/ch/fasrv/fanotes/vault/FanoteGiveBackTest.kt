@@ -1,6 +1,8 @@
 package ch.fasrv.fanotes.vault
 
+import ch.fasrv.fanotes.famd.crcHex
 import ch.fasrv.fanotes.famd.emptyFamdPayload
+import ch.fasrv.fanotes.famd.encodeV2Document
 import ch.fasrv.fanotes.famd.parseFamd
 import ch.fasrv.fanotes.famd.serializeFamd
 import ch.fasrv.fanotes.fanote.FanoteKind
@@ -72,8 +74,13 @@ class FanoteGiveBackTest {
             Files.write(root.resolve(path), bytes)
         }
 
-        fun mig(vault: VaultIo = io, hooked: MigrationSyncHooks = hooks, inUse: (String) -> Boolean = { false }) =
-            FanoteMigration(vault, work, FanoteTestVault.generator, deviceName = { "T" }, busyWaitMs = 0, hooks = hooked, inUse = inUse)
+        fun mig(
+            vault: VaultIo = io,
+            hooked: MigrationSyncHooks = hooks,
+            inUse: (String) -> Boolean = { false },
+            quietMs: Long = 0,
+            gate: NoteGate = NoteGate(),
+        ) = FanoteMigration(vault, work, FanoteTestVault.generator, deviceName = { "T" }, busyWaitMs = 0, hooks = hooked, inUse = inUse, quietMs = quietMs, gate = gate)
 
         /** [step] is told before and after every change of the vault. */
         fun watched(inner: VaultIo, step: () -> Unit): VaultIo = object : VaultIo by inner {
@@ -155,6 +162,8 @@ class FanoteGiveBackTest {
     fun anotherPdfOfTheNameGetsNoInkOfTheOldOne() {
         val v = givenUp()
         v.put("X.pdf", otherPdf)
+        val report = v.mig().run()
+        assertTrue(report.failed.any { it.first == own && "another note" in it.second }, report.failed.toString())
         v.settle()
         assertTrue(v.pdfNotes().none { "p1" in it }, v.shown())
         assertTrue("p1" in v.visIds(), v.shown())
@@ -459,6 +468,222 @@ class FanoteGiveBackTest {
     }
 
     /** Sides of "holds everything" that must answer no: not sure is no. */
+    /** A typed note with lines of its own and no ink mark, given up with its drawing as a page beside. */
+    private fun linedGivenUp(): V {
+        val lined = "one\ntwo\nthree\nfour\n"
+        val v = V("X.md" to lined.encodeToByteArray(), "X.famd" to famd(lined, "n1"))
+        val dying = object : VaultIo by v.io {
+            override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+                if (path.endsWith(".fanote")) throw Killed()
+                return v.io.createVerified(path, open, size, sha256)
+            }
+        }
+        assertTrue(v.kill { v.mig(dying).run() })
+        v.put("X.pdf", pdf)
+        v.put("X.famd", famd("", "p7"))
+        v.mig(v.refusing()).run()
+        assertTrue("n1" in v.visIds(), v.shown())
+        return v
+    }
+
+    @Test
+    fun halfOfTheLinesStillMakeItTheSameNote() {
+        val v = linedGivenUp()
+        v.put("X.md", "  two  \n\nnew\nfour\nmore\n".encodeToByteArray())
+        v.settle()
+        assertTrue(v.vis().any { it.kind == FanoteKind.MARKDOWN && "n1" in it.ids }, v.shown())
+        assertTrue(v.vis().none { "Handschrift" in it.path }, v.shown())
+        v.drop()
+    }
+
+    @Test
+    fun fewerThanHalfOfTheLinesAreAnotherNoteAndTheRunSaysSo() {
+        val v = linedGivenUp()
+        v.put("X.md", "four\nnew\nmore\nstill more\n".encodeToByteArray())
+        val report = v.mig().run()
+        assertTrue(report.failed.any { "Handschrift" in it.first && "another note" in it.second }, report.failed.toString())
+        v.settle()
+        assertTrue(v.typedInk().let { "n1" !in it } || v.vis().any { "Handschrift" in it.path && "n1" in it.ids }, v.shown())
+        assertTrue(v.vis().none { it.path == "X.fanote" && "n1" in it.ids }, v.shown())
+        assertTrue("n1" in v.visIds(), v.shown())
+        v.drop()
+    }
+
+    /** Killed before the archive was written, so the plan already names the old ink, and another document gets the name. */
+    @Test
+    fun anotherPdfBeforeTheArchiveIsWrittenGetsNoInkOfTheOldOne() {
+        val v = twin()
+        v.put("X.pdf", otherPdf)
+        val report = v.mig().run()
+        v.settle()
+        assertTrue(v.pdfNotes().none { "p1" in it }, v.shown())
+        assertTrue(v.vis().any { "Handschrift" in it.path && "p1" in it.ids }, v.shown())
+        assertTrue(report.failed.any { "another note" in it.second }, report.failed.toString())
+        v.drop()
+    }
+
+    @Test
+    fun anotherTextBeforeTheArchiveIsWrittenGetsNoInkOfTheOldOne() {
+        val v = V("X.md" to drawn.encodeToByteArray(), "X.famd" to famd(drawn, "n1"))
+        val dying = object : VaultIo by v.io {
+            override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+                if (path.endsWith(".fanote")) throw Killed()
+                return v.io.createVerified(path, open, size, sha256)
+            }
+        }
+        assertTrue(v.kill { v.mig(dying).run() })
+        v.put("X.pdf", pdf)
+        v.put("X.famd", famd("", "p7"))
+        assertTrue(v.kill { v.mig(dying).run() })
+        v.put("X.md", "# Another text\n<!-- fanotes-ink:ink-other -->\n".encodeToByteArray())
+        val report = v.mig().run()
+        v.settle()
+        assertTrue(v.vis().none { it.path == "X.fanote" && "n1" in it.ids }, v.shown())
+        assertTrue(v.vis().any { "Handschrift" in it.path && "n1" in it.ids }, v.shown())
+        assertTrue(report.failed.any { "another note" in it.second }, report.failed.toString())
+        v.drop()
+    }
+
+    /** The run that puts the old ink aside for another document, cut off after every change. */
+    @Test
+    fun killedAtEveryStepWhileTheOldInkIsPutAside() {
+        var point = 0
+        while (true) {
+            point += 1
+            val v = twin()
+            v.put("X.pdf", otherPdf)
+            var steps = 0
+            val killed = v.kill { v.mig(v.watched(v.io) { if (++steps == point) throw Killed() }).run() }
+            v.settle()
+            val where = "killed after change $point\n${v.shown()}"
+            assertTrue(v.pdfNotes().none { "p1" in it }, where)
+            assertEquals(1, v.vis().count { "p1" in it.ids }, where)
+            assertTrue("n1" in v.typedInk(), where)
+            v.drop()
+            if (!killed) break
+        }
+        assertTrue(point > 5, "only $point changes")
+    }
+
+    @Test
+    fun aCopySavedMomentsAgoMakesTheNoteWait() {
+        val v = givenUp()
+        val old = java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 3_600_000)
+        for (file in v.io.walkFiles().map { it.path }.filter { it != own }) Files.setLastModifiedTime(v.root.resolve(file), old)
+        Files.setLastModifiedTime(v.root.resolve(own), java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()))
+        v.mig(quietMs = MIGRATION_QUIET_MS).run()
+        // Nothing of the note went: it waits as a whole.
+        assertTrue(v.io.exists(own) && v.io.exists("X.pdf"), v.shown())
+        Files.setLastModifiedTime(v.root.resolve(own), old)
+        v.mig(quietMs = MIGRATION_QUIET_MS).run()
+        assertFalse(v.io.exists(own) || v.io.exists("X.pdf"), v.shown())
+        assertEquals(listOf(setOf("p1")), v.pdfNotes(), v.shown())
+        v.drop()
+    }
+
+    /** An editor that opens the copy while it is taken away waits until it is gone: it can save nothing in between. */
+    @Test
+    fun aLoadOfTheCopyWaitsWhileItIsTakenAway() {
+        val v = givenUp()
+        val gate = NoteGate()
+        var opener: Thread? = null
+        var waited = false
+        var thereWhenOpened: Boolean? = null
+        val watching = object : MigrationSyncHooks by v.hooks {
+            override fun legacyRemoved(legacy: String, archive: String) {
+                v.hooks.legacyRemoved(legacy, archive)
+                if (legacy != own || opener != null) return
+                opener = kotlin.concurrent.thread { gate.holding(own) { thereWhenOpened = v.io.exists(own) } }
+                opener!!.join(300)
+                waited = opener!!.isAlive
+            }
+        }
+        v.mig(hooked = watching, gate = gate).run()
+        opener!!.join(5_000)
+        assertTrue(waited, v.shown())
+        assertEquals(false, thereWhenOpened, v.shown())
+        v.drop()
+    }
+
+    /** The pairs of the desktop's check: a wrong yes would let a file take the place of one it does not hold. */
+    @Test
+    fun holdsAllSaysNoInDoubtInBothPackings() {
+        val updatedAt = "2026-01-01T00:00:00.000Z"
+        fun payload(drawing: String, extra: String) =
+            """{"schema":"fanotes-famd-v1","updatedAt":"$updatedAt","worksheets":[],"ink":$drawing$extra}"""
+        fun v1(json: String, text: String) = "${if (text.isEmpty()) "" else "$text\n\n"}<!-- fanotes-famd:v1 chars=${json.length} -->\n$json\n"
+        // A stroke that reaches beyond the page stays unpacked in the desktop's v2 (#2333). Android's packing would
+        // flatten it onto the edge, so that file is written here as the desktop stores it.
+        fun v2(json: String, text: String): String {
+            if ("\"x\":1." !in json) return encodeV2Document(text, parseJson(json) as JsonValue.Obj)
+            val stored = json.replace("\"fanotes-famd-v1\"", "\"fanotes-famd-v2\"")
+            return "${if (text.isEmpty()) "" else "$text\n\n"}<!-- fanotes-famd:v2 chars=${stored.length} crc=${crcHex(stored)} -->\n$stored\n"
+        }
+        val packings = mapOf("v1" to ::v1, "v2" to ::v2)
+        fun stroke(id: String, extra: String = "", x: String = "0.2", point: String = "") =
+            """{"id":"$id","color":"#111111"$extra,"points":[{"x":$x,"y":0.2,"t":0$point}]}"""
+        fun sheet(strokes: List<String>, extra: String = "") =
+            """{"version":1,"sourceWidth":900,"sourceHeight":1200$extra,"strokes":[${strokes.joinToString(",")}]}"""
+        fun pages(vararg list: Pair<Int, String>, extra: String = "") =
+            """{"schemaVersion":1,"kind":"fanotes-pdf-side-pages","ink":[${list.joinToString(",") { (page, drawing) -> """{"page":$page,"width":595$extra,"ink":$drawing}""" }}]}"""
+        val a = stroke("s1")
+        val b = stroke("s2")
+        val wrong = ArrayList<String>()
+        for ((oldName, old) in packings) for ((newName, fresh) in packings) {
+            fun was(drawing: String, extra: String = "", text: String = "") = old(payload(drawing, extra), text)
+            fun now(drawing: String, extra: String = "", text: String = "") = fresh(payload(drawing, extra), text)
+            val both = was(sheet(listOf(a, b)))
+            val one = was(sheet(listOf(a)))
+            val next = now(sheet(listOf(a)))
+            val no = linkedMapOf(
+                "older cut off" to (both.dropLast(30) to next),
+                "older damaged in the middle" to (both.replaceFirst("\"ink\"", "\"ink") to next),
+                "older of a newer version" to (both.replace(Regex("fanotes-famd:v\\d"), "fanotes-famd:v9") to next),
+                "older with a schema nobody knows" to (both.replace(Regex("\"fanotes-famd-v\\d\""), "\"fanotes-famd-v7\"") to next),
+                "older is zeros" to ("\u0000".repeat(both.length) to next),
+                "older begins with zeros" to ("\u0000".repeat(80) + both.drop(80) to next),
+                "older without the begin of its header" to (both.drop(10) to next),
+                "older is half a header" to (both.take(40) to next),
+                "older is the begin of a header" to (both.take(12) to next),
+                "newer cut off" to (one to now(sheet(listOf(a, b))).dropLast(30)),
+                "equal stroke twice" to (was(sheet(listOf(a, a))) to next),
+                "moved" to (one to now(sheet(listOf(stroke("s1", x = "0.3"))))),
+                "unknown field of a stroke" to (was(sheet(listOf(stroke("s1", ",\"zz\":1")))) to next),
+                "unknown field of a point" to (was(sheet(listOf(stroke("s1", point = ",\"zz\":1")))) to next),
+                "synthesis" to (was(sheet(listOf(stroke("s1", ",\"synthesis\":{\"text\":\"a\"}")))) to now(sheet(listOf(stroke("s1", ",\"synthesis\":{\"text\":\"b\"}"))))),
+                "beyond the page" to (was(sheet(listOf(stroke("s1", x = "1.5")))) to now(sheet(listOf(stroke("s1", x = "1.2"))))),
+                "origin in the newer one only" to (one to now(sheet(listOf(a), ",\"sourceOriginX\":5"))),
+                "origin in the older one only" to (was(sheet(listOf(a), ",\"sourceOriginX\":5")) to next),
+                "frame in the newer one only" to (one to now(sheet(listOf(a)), ",\"pdfFrame\":2")),
+                "frame in the older one only" to (was(sheet(listOf(a)), ",\"pdfFrame\":2") to next),
+                "typed text" to (was(sheet(listOf(a)), text = "one") to now(sheet(listOf(a)), text = "two")),
+                "empty paragraph" to (was(sheet(listOf(a)), text = "one\n\ntwo") to now(sheet(listOf(a)), text = "one\ntwo")),
+                "name that is not compared, deeper" to (was(sheet(listOf(a), ",\"zz\":{\"pageStats\":{\"a\":1}}")) to now(sheet(listOf(a), ",\"zz\":{}"))),
+                "name that is not compared, in a stroke" to (was(sheet(listOf(stroke("s1", ",\"pageStats\":{\"a\":1}")))) to next),
+                "side page gone" to (was(pages(1 to sheet(listOf(a)), 2 to sheet(listOf(b)))) to now(pages(1 to sheet(listOf(a))))),
+                "side page twice in the older one" to (was(pages(1 to sheet(listOf(a)), 1 to sheet(listOf(a)))) to now(pages(1 to sheet(listOf(a))))),
+                "side page twice in the newer one" to (was(pages(1 to sheet(listOf(a)))) to now(pages(1 to sheet(listOf(a)), 1 to sheet(listOf(a, b))))),
+                "width of a side page" to (was(pages(1 to sheet(listOf(a)))) to now(pages(1 to sheet(listOf(a)), extra = ",\"width\":600"))),
+                "ink on another side page" to (was(pages(1 to sheet(listOf(a)))) to now(pages(2 to sheet(listOf(a))))),
+                "unknown field of a side page" to (was(pages(1 to sheet(listOf(a)), extra = ",\"zz\":1")) to now(pages(1 to sheet(listOf(a))))),
+            )
+            assertEquals(30, no.size)
+            val yes = linkedMapOf(
+                "same" to (one to next),
+                "more" to (one to now(sheet(listOf(a, b)))),
+                "order" to (was(sheet(listOf(b, a))) to now(sheet(listOf(a, b)))),
+                "only what is not compared" to (was(sheet(listOf(a), ",\"searchTranscript\":\"a\",\"inkHistory\":[1]"), ",\"pageStats\":{\"a\":1}") to next),
+                "more side pages" to (was(pages(1 to sheet(listOf(a)))) to now(pages(2 to sheet(listOf(b)), 1 to sheet(listOf(b, a))))),
+                "a box touched since" to (was(sheet(listOf(a)), ",\"textFields\":[{\"id\":\"b1\",\"text\":\"T\",\"updatedAt\":1}]") to
+                    now(sheet(listOf(a)), ",\"textFields\":[{\"id\":\"b1\",\"text\":\"T\",\"updatedAt\":9}]")),
+                "older is empty" to ("" to next),
+            )
+            wrong += no.filterValues { famdHoldsAll(it.first, it.second) }.keys.map { "wrong yes, $oldName against $newName: $it" }
+            wrong += yes.filterValues { !famdHoldsAll(it.first, it.second) }.keys.map { "wrong no, $oldName against $newName: $it" }
+        }
+        assertEquals(emptyList(), wrong)
+    }
+
     @Test
     fun holdsAllSaysNoWhenItIsNotSure() {
         fun file(ink: String, text: String = "") = serializeFamd(text, emptyFamdPayload(now).also { it.fields["ink"] = parseJson(ink) })
@@ -476,7 +701,6 @@ class FanoteGiveBackTest {
             "unknown point field" to (file(ink(stroke("s1", point = ",\"zz\":1"))) to one),
             "synthesis" to (file(ink(stroke("s1", ",\"synthesis\":{\"text\":\"a\"}"))) to file(ink(stroke("s1", ",\"synthesis\":{\"text\":\"b\"}")))),
             "beyond the page" to (file(ink(stroke("s1", x = "1.5"))) to file(ink(stroke("s1", x = "1.2")))),
-            "a not compared name further down" to (file(ink(stroke("s1", ",\"updatedAt\":\"a\""))) to one),
             "a page number twice" to (file(pages(1, 1)) to file(pages(1))),
             "a page gone" to (file(pages(1, 2)) to file(pages(1))),
         )
