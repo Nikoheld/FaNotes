@@ -45,15 +45,45 @@ private fun sameShapes(a: List<DoubleArray>, b: List<DoubleArray>): Boolean {
     }
 }
 
-/** The place of every point of every stroke, in page units. */
-private fun InkDocument.inkPoints(): List<DoubleArray> =
-    strokes.map { s -> DoubleArray(s.pointCount * 2) { if (it % 2 == 0) s.x(it / 2) * sourceWidth else s.y(it / 2) * sourceHeight } }
+// Writing near the top or left edge puts paper in there, and undoing the stroke leaves that paper (`originX`/`originY`
+// count it). So two states of a note are compared on the paper it started with: exactly that growth is taken out.
+
+/** The place of every point of every stroke, in page units from the corner of the first paper. */
+private fun InkDocument.inkPoints(): List<DoubleArray> = strokes.map { s ->
+    DoubleArray(s.pointCount * 2) { if (it % 2 == 0) s.x(it / 2) * sourceWidth - originX else s.y(it / 2) * sourceHeight - originY }
+}
 
 private fun InkDocument.bandPlaces(): List<String> =
-    sectionsOf(this).map { "${it.id} ${px(it.top * sourceHeight)} ${px(it.bodyTop * sourceHeight)} ${it.collapsed}" }.sorted()
+    sectionsOf(this).map { "${it.id} ${px(it.top * sourceHeight - originY)} ${px(it.bodyTop * sourceHeight - originY)} ${it.collapsed}" }.sorted()
+
+/** What the folded bodies keep, by section: the box, its ink, parked bands, pictures and text boxes, in page units. */
+private fun InkDocument.foldedPlaces(): List<Pair<String, DoubleArray>> {
+    fun visit(sections: List<InkSection>): List<Pair<String, DoubleArray>> = sections.sortedBy { it.id }.flatMap { section ->
+        val box = section.hidden ?: return@flatMap emptyList()
+        val places = arrayListOf(box.widthPx - originX, box.heightPx)
+        for (s in box.strokes) for (i in 0 until s.pointCount) { places += s.x(i) * box.widthPx - originX; places += s.y(i) * box.heightPx }
+        for (sub in box.sections) { places += sub.top * box.heightPx; places += sub.bodyTop * box.heightPx }
+        for (p in box.pictures) places += p.y * box.heightPx
+        for (t in box.textBoxes) places += t.y * box.heightPx
+        val what = "${section.id} ${box.strokes.map { it.pointCount }} ${box.sections.map { it.id }} ${box.pictures.map { it.id }} ${box.textBoxes.map { it.id }}"
+        listOf(what to places.toDoubleArray()) + visit(box.sections)
+    }
+    return visit(sectionsOf(this))
+}
+
+private fun sameFolded(a: List<Pair<String, DoubleArray>>, b: List<Pair<String, DoubleArray>>): Boolean =
+    a.size == b.size && a.zip(b).all { (one, other) ->
+        one.first == other.first && one.second.size == other.second.size && one.second.indices.all { abs(one.second[it] - other.second[it]) < 0.01 }
+    }
 
 /** Strokes with a point above or below the page. */
 private fun InkDocument.offPage(): Int = strokes.count { it.bounds()[1] < -1e-9 || it.bounds()[3] > 1.0 + 1e-9 }
+
+/** Section heads that end below the page, as stored: one far enough down is not read any more. */
+private fun InkDocument.headsOffPage(): Int = (extras["sections"] as? ch.fasrv.fanotes.json.JsonValue.Arr)?.items.orEmpty().count {
+    val bodyTop = (it as ch.fasrv.fanotes.json.JsonValue.Obj)["bodyTop"] as ch.fasrv.fanotes.json.JsonValue.Num
+    bodyTop.value * sourceHeight > sourceHeight + 1e-3
+}
 
 private fun InkDocument.lowestPx(): Double = (strokes.maxOfOrNull { it.bounds()[3] } ?: 0.0) * sourceHeight
 
@@ -94,8 +124,10 @@ internal fun foldWalk(seed: Int, rounds: Int = 40, onStep: (Step) -> Unit = {}):
     var at = 0
     var id = 0
     val log = StringBuilder()
-    fun samePlaces(a: InkDocument, b: InkDocument) = sameShapes(a.inkPoints(), b.inkPoints()) && a.bandPlaces() == b.bandPlaces()
-    fun sameSize(a: InkDocument, b: InkDocument) = a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight
+    fun samePlaces(a: InkDocument, b: InkDocument) =
+        sameShapes(a.inkPoints(), b.inkPoints()) && a.bandPlaces() == b.bandPlaces() && sameFolded(a.foldedPlaces(), b.foldedPlaces())
+    fun sameSize(a: InkDocument, b: InkDocument) =
+        a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight && a.originX == b.originX && a.originY == b.originY
     fun push() {
         while (pages.size > at + 1) pages.removeAt(pages.size - 1)
         pages += Triple(session.document, pictures, boxes)
@@ -139,6 +171,7 @@ internal fun foldWalk(seed: Int, rounds: Int = 40, onStep: (Step) -> Unit = {}):
             onStep(Step(before, name, target, number, edit))
             if (!sameShapes(before.document.inkShapes(), edit.document.inkShapes())) return "$name changed a stroke [$log]" to edit.document
             if (before.document.offPage() == 0 && edit.document.offPage() > 0) return "$name left ink off the page, page ${edit.document.sourceHeight}, lowest ${edit.document.lowestPx()} [$log]" to edit.document
+            if (edit.document.headsOffPage() > 0) return "$name left a section head below the page [$log]" to edit.document
             // A body of no height folds into a box of 1 px, which the unfold gives the page (as on the desktop): not checked here.
             val boxed = if (name == "toggle") sectionsOf(edit.document).first { it.id == target }.let { if (it.collapsed) it.hidden?.heightPx else null } else null
             if (boxed != null && boxed > 1.0) {
@@ -161,6 +194,7 @@ internal fun foldWalk(seed: Int, rounds: Int = 40, onStep: (Step) -> Unit = {}):
             push()
         }
         if (session.document.offPage() > 0) return "ink off the page after round $round [$log]" to session.document
+        if (session.document.headsOffPage() > 0) return "a section head below the page after round $round [$log]" to session.document
     }
     return null to session.document
 }
@@ -299,11 +333,12 @@ class SectionFoldKeepsInkTest {
             }
             for (band in sectionsOf(read)) {
                 val next = toggleSection(read, band.id)
+                if (next.headsOffPage() > 0) failures += "seed $seed: the opened page loses a section head"
                 if (next.offPage() > 0) failures += "seed $seed: the opened page loses ink on ${if (band.collapsed) "unfold" else "fold"}"
             }
         }
         root.toFile().deleteRecursively()
-        assertTrue(folds > 1000, "the walks fold ($folds)")
         assertTrue(failures.isEmpty(), "${failures.size} of 600 walks:\n" + failures.take(8).joinToString("\n"))
+        assertTrue(folds > 1000, "the walks fold ($folds)")
     }
 }
