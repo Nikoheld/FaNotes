@@ -529,8 +529,15 @@ const createConverter = (config = {}) => {
       if (item.left || !(item.ownInk || item.ownSide || item.fromBackup) || !['failed', 'excluded', 'reverted', 'superseded'].includes(item.state)) continue
       try {
         if ((await locatorFor(root)).offlineUnder(item.mainPath) || !await exists(path.dirname(await at(root, item.mainPath))) || await isStill(root, item)) continue
+        // Put back at its old place, where nobody touched it since: it would go into the other document, and moves on.
+        const strays = []
+        for (const relative of [item.entries[layout.ENTRY.noteFamd], item.entries[layout.ENTRY.sidePages]]) {
+          if (relative && item.back?.[relative] === relative && await exists(await at(root, item.mainPath)) && await isCopy(root, item, relative, item.legacy[relative])) strays.push(relative)
+        }
+        for (const relative of strays) { item.giving = { ...item.giving, [relative]: relative }; delete item.back[relative] }
+        if (strays.length) await journal.flush()
         // Written back by the undo, or in an archive that was verified: not in the backup only.
-        if (item.state !== 'reverted' && !(item.state === 'failed' && item.failedAt === 'verified')) await giveBackOwn(root, journal, item)
+        if (strays.length || (item.state !== 'reverted' && !(item.state === 'failed' && item.failedAt === 'verified'))) await giveBackOwn(root, journal, item)
         item.left = true
         journal.touch()
       } catch (error) {

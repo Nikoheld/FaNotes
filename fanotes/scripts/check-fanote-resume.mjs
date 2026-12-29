@@ -642,6 +642,7 @@ for (const [what, scene] of Object.entries(GIVEN_UP)) {
   test(`${what} that is in the backup only comes back when the note is not converted after all`, async () => {
     const wrong = []
     let met = 0
+    let home = 0
     await everyKill('conversion', '', async (killed, label) => {
       if (!await scene.other(killed)) return
       // Only where the note takes it from the backup: elsewhere it still has its file, or is an archive already.
@@ -651,6 +652,18 @@ for (const [what, scene] of Object.entries(GIVEN_UP)) {
       const taken = item?.state === 'planned' && Object.entries(item.fromBackup ?? {}).some(([file]) => /\.famd$/u.test(file))
       await fsp.rm(probe, { recursive: true, force: true })
       if (!taken) return
+      // The other note took its handwriting along: the place is free, and its own goes back there.
+      const back = await copyOf(killed)
+      await cannotWrite(scene.kind).convertVault(back)
+      if (!(await converter().status(back)).apart?.length) {
+        home += 1
+        if (!idsOf(await fsp.readFile(path.join(back, placeOf(scene)), 'utf8')).includes(scene.own)) wrong.push(`${label}: not at its place`)
+        await otherDocument(back, scene.main)
+        for (let starts = 0; starts < 2; starts += 1) await start('conversion', back)
+        wrong.push(...await strange(back, scene, `${label}, back at its place`))
+        if ((await converter().status(back)).apart?.length < 1) wrong.push(`${label}, back at its place: not reported`)
+        return
+      }
       met += 1
       for (const [end, act] of Object.entries(ENDS)) {
         const root = await copyOf(killed)
@@ -662,6 +675,7 @@ for (const [what, scene] of Object.entries(GIVEN_UP)) {
     }, async (root) => { for (const [file, data] of Object.entries(scene.files)) await write(root, file, data, 3) })
     assert.deepEqual(wrong, [])
     assert.ok(met > 0, `${met} times from the backup`)
+    if (scene.home === 'pdf') assert.ok(home > 0, `${home} times back at its place`)
   })
 }
 
@@ -823,6 +837,31 @@ for (const [what, scene] of Object.entries(GIVEN_UP)) {
     }, (root) => fsp.cp(made, root, { recursive: true, preserveTimestamps: true }))
     assert.deepEqual(wrong, [])
     assert.ok(kills > 10, `${kills} kills`)
+  })
+  test(`${what}: back at its place, then another document gets the name`, async () => {
+    const wrong = []
+    const made = await waiting(scene)
+    for (const end of ['given up', 'converted back', 'left out']) for (const deleted of [false, true]) {
+      const root = await copyOf(made)
+      await LEFT[end](root, scene)
+      // The user may have deleted it, and then it does not come back.
+      if (deleted) await fsp.rm(path.join(root, scene.kind === 'markdown' ? 'Mix (Handschrift).famd' : placeOf(scene)))
+      await otherDocument(root, scene.main)
+      if (deleted) {
+        for (let starts = 0; starts < 2; starts += 1) await start('conversion', root)
+        if (inAny(await places(root), scene.own, ...VISIBLE)) wrong.push(`${end}: deleted by the user, and there again`)
+        continue
+      }
+      const check = async (vault, label) => {
+        for (let starts = 0; starts < 2; starts += 1) await start('conversion', vault)
+        wrong.push(...await asStranger(vault, scene, label))
+        const at = await places(vault)
+        if (VISIBLE.reduce((sum, where) => sum + at[where].filter((id) => id === scene.own).length, 0) !== 1) wrong.push(`${label}: not once in the vault: ${JSON.stringify(at)}`)
+      }
+      await check(await copyOf(root), end)
+      if (end === 'given up') await everyKill('conversion', '', (vault, label) => check(vault, `${end}, ${label}`), (vault) => fsp.cp(root, vault, { recursive: true, preserveTimestamps: true }))
+    }
+    assert.deepEqual(wrong, [])
   })
   test(`${what}: its place was noted before a kill, then another document gets the name`, async () => {
     const made = await waiting(scene)

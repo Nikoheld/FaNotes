@@ -1508,16 +1508,19 @@ await test('convert back: a picture that is there in another version stays, the 
 })
 
 await test('convert back of a conversion that failed for a note the user edited since: what is there counts', async () => {
-  const root = await empty({ 'A.md': '# A\n', 'A.famd': inkOfText, 'B.md': '# B\n' })
-  const converter = convert.createConverter({ now: () => NOW })
-  await converter.convertVault(root)
-  const journal = JSON.parse(await fsp.readFile(at(root, '.fanotes/fanote-migration.json'), 'utf8'))
-  for (const item of journal.items) if (item.mainPath === 'A.md') Object.assign(item, { state: 'failed', attempts: 9 })
-  await fsp.writeFile(at(root, '.fanotes/fanote-migration.json'), JSON.stringify(journal))
-  await fsp.unlink(at(root, 'A.fanote'))
-  await write(root, 'A.md', '# A neu\n', 1)
-  assert.deepEqual((await undo(root)).failed, [])
-  assert.deepEqual(await notesOf(root), hashes({ 'A.md': '# A neu\n', 'A.famd': inkOfText, 'B.md': '# B\n' }))
+  // Still the note: its handwriting is back at its place. A text with nothing of the old one may be another note: a page of its own (11.3).
+  for (const [text, place] of [['# A\nneu\n', 'A.famd'], ['# A neu\n', 'A (Handschrift).famd']]) {
+    const root = await empty({ 'A.md': '# A\n', 'A.famd': inkOfText, 'B.md': '# B\n' })
+    const converter = convert.createConverter({ now: () => NOW })
+    await converter.convertVault(root)
+    const journal = JSON.parse(await fsp.readFile(at(root, '.fanotes/fanote-migration.json'), 'utf8'))
+    for (const item of journal.items) if (item.mainPath === 'A.md') Object.assign(item, { state: 'failed', attempts: 9 })
+    await fsp.writeFile(at(root, '.fanotes/fanote-migration.json'), JSON.stringify(journal))
+    await fsp.unlink(at(root, 'A.fanote'))
+    await write(root, 'A.md', text, 1)
+    assert.deepEqual((await undo(root)).failed, [])
+    assert.deepEqual(await notesOf(root), hashes({ 'A.md': text, [place]: inkOfText, 'B.md': '# B\n' }))
+  }
 })
 
 await test('convert back while the drive does not answer: an edited archive is not taken for a damaged one', async () => {
