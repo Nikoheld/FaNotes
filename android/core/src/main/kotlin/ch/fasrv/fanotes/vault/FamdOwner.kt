@@ -87,7 +87,7 @@ private const val PDF_MARKS_COMMENT = "<!-- fanotes-pdf-marks-"
 
 private fun plain(text: String) = text.replace("\r\n", "\n").trim { it.isWhitespace() || it == '\uFEFF' }
 private fun typedText(text: String) = plain(text.replace(HIDDEN_COMMENT, ""))
-private fun inkLines(text: String) = INK_LINES.findAll(text).map { it.groupValues[1] }.toList()
+internal fun inkLines(text: String) = INK_LINES.findAll(text).map { it.groupValues[1] }.toList()
 
 /** What the rule needs of a `.famd`. */
 private class FamdFacts(val text: String, val ids: List<String>, val pdfFrame: Boolean, val pdfLayout: Boolean, val marks: Boolean)

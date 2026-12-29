@@ -1302,9 +1302,7 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      byte for byte the one written under the new name, goes, but only when no other PDF has the old name and no text
      claims it.
      What still differs from rule 4 and from the desktop: the copy at the old place moves only when a document of the
-     same kind has the name again; a new text where the PDF was, or the other way round, takes it. Where the plan
-     decides which of the two an `X.famd` belongs to, Android takes a text's claim from the mirror alone, not from its
-     ink line, so a drawn `X.md` beside `X.pdf` to which another program added a line gives its ink to the PDF. A run
+     same kind has the name again; a new text where the PDF was, or the other way round, takes it. A run
      cut off after a note's archive was written, with another document of the name there before the next run, still
      takes the handwriting that lay beside the old one. And storage that shows the folder of the earlier lists as empty
      is believed. Android has no importer: a run that was cut off goes on from its list, and what comes after a finished
