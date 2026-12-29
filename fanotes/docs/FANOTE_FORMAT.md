@@ -1196,15 +1196,19 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
       archive, a note is what its files are now, and what was written over stays in the backup of the run that was cut short.
       When such a note is not converted after all (given up after 3 tries, converted back before its archive was written, left
       out because it is in a share by now, or its main file is gone), its own files go from the backup back into the vault, and nothing is
-      written over: to their place when it is free and the handwriting is known as the note's there, else handwriting as a
+      written over: to their place when it is free, the handwriting is known as the note's there and no other document has the
+      name by now (below), else handwriting as a
       page of its own, `X (Handschrift).famd`, and side pages as `.fanotes/pdf-side/X (andere Fassung).pdf.famd`. Settings lists them.
       If that is not possible now, the run stays open. In a folder that is read-only by now they wait in the backup.
 
       The next plan of the note takes its own files again, but only while the main file is **still that note**: a PDF by its
       hash. A typed note may have been edited: it claims the handwriting (step 3 above), or at least half of its lines of the
-      time it was planned (trimmed, without empty ones) are still there. Otherwise another document has the name by now and
+      time it was planned are still there. Lines are compared trimmed and whole, and only those count that have a letter or a
+      digit behind a list mark at their start (`^(?:[-*+]|\d+[.)])(?:\s+|$)(?:\[[ xX]\](?:\s+|$))?`): `- [ ]`, `1.` and `---` are
+      in any two texts. When no planned line counts, the answer is no. Otherwise another document has the name by now and
       gets nothing of it: what was in the backup only goes into the vault as above, a copy that lies there stays, becomes a
-      page of its own, and Settings goes on listing it. The same when the main file is replaced before the note is planned again.
+      page of its own, and Settings goes on listing it. A copy the run put back at the old place, and nobody changed since, moves
+      to such a name first. The same when the main file is replaced before the note is planned again.
 
       A copy nobody changed goes once the archive has it. Not while it is open in any column or window, or was saved less than
       15 s ago: the note waits then. The conversion holds the lock of the copy, and compares its hash and deletes it in one step
