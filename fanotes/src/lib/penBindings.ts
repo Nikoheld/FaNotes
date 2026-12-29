@@ -117,6 +117,13 @@ export const activeProfileId = (bindings: PenBindings | undefined, detectedModel
   return isTabletModelId(device) ? device : null
 }
 
+/** The saved profile of a tablet; one that got its own entry in the catalogue later starts with the bindings of the entry it was shown as before. */
+export const profileOf = (bindings: PenBindings | undefined, id: string | null): PenProfile | undefined => {
+  if (!id || !bindings) return undefined
+  const before = tabletModelById(id)?.splitFrom
+  return bindings.profiles[id] ?? (before ? bindings.profiles[before] : undefined)
+}
+
 /** The action of one control: the active profile first, then the shared pen bindings, then nothing. */
 export const resolveControlAction = (
   tabletButtons: unknown,
@@ -125,7 +132,7 @@ export const resolveControlAction = (
   control: string,
 ): string => {
   // The tip always writes on the ink path (see effectiveTabletButtons), so a profile entry for it never applies.
-  const own = profileId && control !== 'pen-tip' ? bindings?.profiles[profileId]?.actions[control] : undefined
+  const own = control !== 'pen-tip' ? profileOf(bindings, profileId)?.actions[control] : undefined
   if (own) return own
   const shared = sanitizeTabletButtonMap(tabletButtons) as Record<string, string>
   return shared[control] ?? 'none'
@@ -144,7 +151,7 @@ export const assignControlAction = (
 ): { tabletButtons: TabletButtonMap; penBindings: PenBindings } => {
   const shared = sanitizeTabletButtonMap(tabletButtons)
   const clean = sanitizePenBindings(bindings)
-  const profile = profileId ? clean.profiles[profileId] : undefined
+  const profile = profileOf(clean, profileId)
   if (profile && control !== 'pen-tip' && profile.actions[control]) {
     clean.profiles[profileId!] = { ...profile, actions: { ...profile.actions, [control]: action } }
     return { tabletButtons: shared, penBindings: clean }
@@ -159,7 +166,7 @@ export const effectiveTabletButtons = (
   profileId: string | null,
 ): TabletButtonMap => {
   const base = sanitizeTabletButtonMap(tabletButtons)
-  const overrides = profileId ? bindings?.profiles[profileId]?.actions : undefined
+  const overrides = profileOf(bindings, profileId)?.actions
   if (!overrides) return base
   const next: TabletButtonMap = { ...base }
   for (const control of Object.keys(DEFAULT_TABLET_BUTTON_ACTIONS)) {
@@ -229,7 +236,7 @@ export const buildTriggerIndex = (
   const index = new Map<string, TriggerEntry>()
   if (!bindings) return index
   for (const id of [profileId, genericId]) {
-    const profile = id ? bindings.profiles[id] : undefined
+    const profile = profileOf(bindings, id)
     if (!profile) continue
     for (const [control, trigger] of Object.entries(profile.triggers)) {
       const key = triggerKey(trigger)
