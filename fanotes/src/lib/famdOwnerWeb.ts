@@ -14,6 +14,8 @@ export type WebOwnerStores = {
   assets: ReadonlyMap<string, Blob>
   /** `note.md` of a typed archive, null for an archive of another kind; throws when it cannot be read. */
   archiveText: (archivePath: string) => Promise<string | null>
+  /** Whether it is the archive of a PDF; throws when it cannot be read. */
+  pdfArchive: (archivePath: string) => Promise<boolean>
   /** Creates the file; throws an error with the code EEXIST when it is there. */
   createFile: (path: string, content: string) => Promise<void>
 }
@@ -45,7 +47,7 @@ const saysOf = ({ row, file, entry, answer }: AskedOwner): FamdOwnerInfo['says']
   return answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
 }
 
-export function createWebFamdOwners({ files, assets, archiveText, createFile }: WebOwnerStores) {
+export function createWebFamdOwners({ files, assets, archiveText, pdfArchive, createFile }: WebOwnerStores) {
   /** Files the sync is still bringing whose name a PDF and a text note share (sync/arriving.ts). */
   let arriving: readonly string[] = []
   const versions = new WeakMap<object, number>()
@@ -75,6 +77,7 @@ export function createWebFamdOwners({ files, assets, archiveText, createFile }: 
     readText: async (path) => textOf(path),
     readBytes: async (path) => encoder.encode(textOf(path)),
     archiveText,
+    pdfArchive,
     writeNew: async (path, bytes) => createFile(path, new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)),
     pendingIn: (dir) => below(dir, arriving),
     parseFamd,

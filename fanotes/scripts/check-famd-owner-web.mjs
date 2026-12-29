@@ -56,6 +56,7 @@ for (const kind of ['kaputt', 'allein']) for (const what of ['schreiben', 'umben
   files[`${name}.famd`] = files[`${name}.famd`].slice(0, -40)
   if (kind === 'allein') pdfs.splice(pdfs.indexOf(`${name}.pdf`), 1)
 }
+for (const whose of WHOSE) make(`statistik-${whose}`, whose)
 files['Kopie.md'] = files['Kopie 2.md'] = '# Kopie\n'
 const original = { ...files }
 const stored = () => page.evaluate(async () => {
@@ -135,6 +136,18 @@ try {
       const again = await stored()
       ok(`undo, ${whose}: everything is back as it was`, !back.error && again.pdfs.includes(`${name}.pdf`) && again.files[`${name}.famd`] === original[`${name}.famd`], back.error)
     }
+  }
+  // The statistics of a note that is only looked at stay in this browser, by the name both share.
+  for (const whose of WHOSE) {
+    const name = `statistik-${whose}`
+    const stats = { ...emptyFamdPayload(), pageStats: { schemaVersion: 1, dwellMs: 61_000, updatedAt: AT } }
+    const looked = await call('writeFile', `${name}.md`, serializeFamd(original[`${name}.md`], stats))
+    const time = async (file) => Number((await call('readNotePageStats', file)).value?.dwellMs ?? 0)
+    const mine = whose === 'pdf' ? 0 : 61_000
+    const before = [await time(`${name}.md`), await time(`${name}.pdf`)]
+    const renamed = await call('renameEntry', `${name}.pdf`, `${name}-neu.pdf`)
+    const after = [await time(`${name}.md`), await time(`${name}-neu.pdf`)]
+    ok(`statistics, ${whose}: those of the note are never shown as the PDF's, also after its rename`, !looked.error && !renamed.error && before.join() === `${mine},0` && after.join() === `${mine},0`, looked.error ?? renamed.error ?? `${before} / ${after}`)
   }
   // Read, but damaged: it goes along byte for byte, and nobody writes into it.
   for (const kind of ['kaputt', 'allein']) {

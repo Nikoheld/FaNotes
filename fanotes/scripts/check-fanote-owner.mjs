@@ -247,7 +247,7 @@ test('the importer and the conversion decide the same', async () => {
     if (!entry.famd || entry.pending || entry.unreadable) continue
     const answer = await filled(entry, async (root, loose, archives) => {
       const mains = [...loose.map((note) => note.file), ...(entry.pdf ? [entry.pdf] : [])]
-      const loc = { physical: async (relative) => path.join(root, relative) }
+      const loc = { physical: async (relative) => path.join(root, relative), candidates: (dir) => [path.join(root, dir)] }
       const famd = famdName(entry)
       const index = await companionOwnerOf(loc, mains, famd)
       if (index === UNCLEAR) return 'unclear'

@@ -17,7 +17,7 @@ const TOOL_FILES = Object.freeze([
   'audit/readers/conversions.cjs', 'audit/readers/journal.cjs', 'audit/readers/profile.cjs', 'audit/readers/vault.cjs',
   'diagnostics.cjs', 'entry-names.cjs', 'entry-presence.cjs', 'exclusion-list.cjs', 'exclusive-publish.cjs', 'famd-owner.cjs', 'famd.cjs', 'famdOwner.mjs', 'famdOwners.mjs', 'famdPack.mjs', 'famdV2.mjs', 'fanote-aliases.cjs', 'fanote-companion.cjs', 'fanote-core.bundle.cjs', 'fanote-history.cjs', 'fanote-import.cjs', 'fanote-layout.cjs', 'fanote-store.cjs', 'fanote-zip-pool.cjs',
   'folder-guard.cjs', 'folder-locations.cjs', 'fs-retry.cjs', 'german-search.cjs', 'ink-arrival.cjs', 'inkStrokeMatch.mjs', 'local-mcp.cjs', 'local-mcp-transport.cjs', 'local-mcp-vault.cjs', 'main-lag.cjs', 'note-companions.cjs', 'note-history.cjs', 'noteAnnotation.mjs', 'noteHistoryPolicy.mjs',
-  'officeSource.mjs', 'pen-bindings.cjs', 'replace-read-worker.cjs', 'replace-read.cjs', 'settings-sanitize.cjs', 'tablet-buttons.cjs',
+  'officeSource.mjs', 'pen-bindings.cjs', 'replace-read-worker.cjs', 'replace-read.cjs', 'settings-sanitize.cjs', 'share-source.cjs', 'tablet-buttons.cjs',
 ])
 
 const toolFolder = (userData) => path.join(auditFolder(userData), 'tool')

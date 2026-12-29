@@ -8,6 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'vite'
+import { fixtureLoaded } from './lib/fixture-page.mjs'
 
 const server = await createServer({
   appType: 'custom',
@@ -130,16 +131,12 @@ try {
   })
   const evaluate = async (expression) => {
     const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+    if (result.error) throw new Error(result.error.message)
     if (result.result?.exceptionDetails) throw new Error(JSON.stringify(result.result.exceptionDetails))
     return result.result.result.value
   }
   await call('Page.enable')
-  // The debugger can be there before the page is: until then `window` is the empty document the tab starts with.
-  const until = Date.now() + 10_000
-  while (!await evaluate(`document.readyState === 'complete' && typeof window.__frame === 'function'`)) {
-    if (Date.now() > until) throw new Error('the test page did not load within 10 s')
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
+  await fixtureLoaded(evaluate, `typeof window.__frame === 'function'`)
 
   const cases = [
     [1, 0, 0, 0],

@@ -155,6 +155,8 @@ const stripMachine = (markdown) => {
 }
 
 const parseBlock = (markdown, marker) => {
+  // What a power cut leaves of a file (src/lib/zeroedFile.ts): never an empty list to write into.
+  if (typeof markdown === 'string' && /^\0+$|\0{16}$/u.test(markdown)) return { found: true, value: null, broken: true }
   if (typeof markdown !== 'string' || !markdown.includes(marker)) return { found: false, value: null, broken: false }
   const block = locateEmbeddedJsonComment(markdown, marker)
   if (!block) return { found: true, value: null, broken: true }
@@ -861,7 +863,11 @@ const createVault = ({ root, excluded = [], folders = {}, newNotes = null, versi
     }
   }
 
-  /** The text of one note. Returns null when the path is a story folder. */
+  const archiveSummary = async (file) => {
+    const summary = await fanote()?.store.peekFanote(await resolveReal(file))
+    if (!summary || summary.error || !summary.kind) throw new Error('Cannot read the archive.')
+    return summary
+  }
   /** Whether `X.famd` is the handwriting of this PDF while a typed note has its name too (docs/FANOTE_FORMAT.md 11.3). */
   const famdOwners = require('./famd-owner.cjs').createFamdOwners({
     namesIn: async (dir) => (await Promise.all((await placesOf(dir)).map((place) => fsp.readdir(path.join(place.base, ...place.segments))))).flat(),
@@ -873,12 +879,13 @@ const createVault = ({ root, excluded = [], folders = {}, newNotes = null, versi
     readBytes: async () => { throw new Error('This server keeps no copies.') },
     writeNew: async () => { throw new Error('This server keeps no copies.') },
     archiveText: async (file) => {
-      const summary = await fanote()?.store.peekFanote(await resolveReal(file))
-      if (!summary || summary.error || !summary.kind) throw new Error('Cannot read the archive.')
+      const summary = await archiveSummary(file)
       return summary.kind === 'markdown' ? (await readArchiveText(`${file.replace(/\.fanote$/iu, '')}${summary.legacyExtension || '.md'}`)).text : null
     },
+    pdfArchive: async (file) => (await archiveSummary(file)).kind === 'pdf',
   })
 
+  /** The text of one note. Returns null when the path is a story folder. */
   const noteContent = async (rel) => {
     const kind = kindOfName(rel)
     if (!kind || kind === 'story') throw new McpError('That path is not a note. Use read_story for stories.')

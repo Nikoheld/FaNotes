@@ -3,10 +3,14 @@ import { DEFAULT_SETTINGS } from '../defaults'
 import { getUiLanguage } from '../i18n'
 import type { AppSettings, BootstrapData, DrawingLibraryDocument, FaNotesApi, PaperStyle, ServerBackupState, UpdateState, VaultEntry, WorksheetDocument } from '../types'
 import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, type TrashSnapshot } from './browserTrash'
+import { laterStats, movedNoteStatsKey, noteStatsKey, NOTE_STATS_PREFIX, textSaveOf } from './webNoteSave'
+import type { PageStats } from './pageStats'
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
 import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd, stripFamdPayload } from './famd'
 import { famdWithText } from './webNoteRecord'
 import { createWebFamdOwners } from './famdOwnerWeb'
+import { famdIsDamaged } from '../../electron/famdDamage.mjs'
+import { newerFamd } from '../../electron/famdOwner.mjs'
 import { archivedNoteInk, noteContentLinkedToInk, noteInkMarkerId } from './noteInkLink'
 import {
   PDF_OCR_FORMAT,
@@ -435,6 +439,31 @@ export function createBrowserApi(): FaNotesApi {
 
   const setMeta = (key: string, value: unknown, queueBackup = true) => write('meta', (store) => { store.put({ key, value } satisfies MetaRecord) }, queueBackup)
 
+  // The page statistics of a note that was only looked at stay in this browser: they are no change of the note (webNoteSave.ts).
+  // A PDF and a note of one name share the key: only the one that `X.famd` stands for has them.
+  const holdsStats = (notePath: string) => famdOwners.shows(resolveStored(notePath, true)).catch(() => false)
+  const keepNoteStats = async (notePath: string, stats: unknown) => {
+    if (await holdsStats(notePath)) await write('meta', (store) => { store.put({ key: noteStatsKey(notePath), value: stats } satisfies MetaRecord) }, false)
+  }
+  const readNoteStats = async (notePath: string, inNote: PageStats | null | undefined) => {
+    if (!await holdsStats(notePath)) return inNote ?? null
+    const row = await requestResult(database.transaction('meta', 'readonly').objectStore('meta').get(noteStatsKey(notePath)) as IDBRequest<MetaRecord | undefined>)
+    return laterStats(inNote, row?.value)
+  }
+  /** What there is to say of a note without a `.famd`: its statistics, as on the desktop. */
+  const statisticsAlone = async (notePath: string) => {
+    let inNote: PageStats | undefined
+    try { inNote = parseFamd(files.get(resolveStored(notePath, true))?.content ?? '').payload?.pageStats } catch { /* the ones of this browser */ }
+    const pageStats = await readNoteStats(notePath, inNote)
+    return pageStats ? { ink: null, pageStats, paperStyle: null, noteLinks: [], noteBackups: [], textFields: [], annotations: [] } : null
+  }
+  const moveNoteStats = async (from: string, to: string) => {
+    const rows = await requestResult(database.transaction('meta', 'readonly').objectStore('meta')
+      .getAll(IDBKeyRange.bound(NOTE_STATS_PREFIX, `${NOTE_STATS_PREFIX}\uffff`)) as IDBRequest<MetaRecord[]>)
+    const moves = rows.flatMap((row) => { const key = movedNoteStatsKey(row.key, from, to); return key === null || key === row.key ? [] : [{ row, key }] })
+    if (moves.length) await write('meta', (store) => { for (const { row, key } of moves) { store.delete(row.key); store.put({ ...row, key }) } }, false)
+  }
+
   const retargetPdfOcr = async (from: string, to: string | null) => {
     const moves: Array<{ from: string; doc: PdfOcrCache | null }> = []
     for (const [stored, doc] of pdfOcr) {
@@ -599,14 +628,19 @@ export function createBrowserApi(): FaNotesApi {
   const resolveStored = (logical: string, allowMissing = false) => resolveWebStoredPath(folderLocations, logical, storedExists, allowMissing)
   const persistFolderLocations = () => setMeta('folderLocations', folderLocations)
   // Whose `X.famd` is while a PDF and a text note share a name (famdOwnerWeb.ts).
+  const readableArchive = (archivePath: string) => {
+    const info = archives.list().find((item) => item.archivePath === archivePath)
+    if (!info || info.previewOnly) throw new Error('Das Archiv ist nicht lesbar.')
+    return info
+  }
   const famdOwners = createWebFamdOwners({
     files,
     assets,
     archiveText: async (archivePath) => {
-      const info = archives.list().find((item) => item.archivePath === archivePath)
-      if (!info || info.previewOnly) throw new Error('Das Archiv ist nicht lesbar.')
+      const info = readableArchive(archivePath)
       return info.kind === 'markdown' ? await archives.readText(info.logicalPath) ?? '' : null
     },
+    pdfArchive: async (archivePath) => readableArchive(archivePath).kind === 'pdf',
     createFile: async (path, content) => {
       if (storedExists(path)) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' })
       await rewriteRecord(path, (stored) => {
@@ -785,8 +819,10 @@ export function createBrowserApi(): FaNotesApi {
   }
 
   // Per-note settings follow the note: paper style and tree colour.
-  const remapNotePaper = async (from: string, to: string | null) => {
+  const remapNotePaper = async (from: string, to: string | null, withStats = true) => {
     await remapFileColors(from, to)
+    // Not when it goes to the trash: it may come back. Nor when `X.famd` stays with the other file of the name.
+    if (to !== null && withStats) await moveNoteStats(from, to)
     const next = new Map<string, PaperStyle>()
     let changed = false
     notePaper.forEach((style, path) => {
@@ -1107,7 +1143,9 @@ export function createBrowserApi(): FaNotesApi {
       const logical = resolveStored(normalizePath(rawPath), false)
       const source = (await ownFamd(logical))?.content ?? files.get(logical)?.content
         ?? await archives.readText(companionNotePath(logical, '.famd')) ?? await archives.readText(logical) ?? ''
-      try { return parseFamd(source).payload?.pageStats ?? null } catch { return null }
+      let inNote: PageStats | undefined
+      try { inNote = parseFamd(source).payload?.pageStats } catch { /* the ones of this browser */ }
+      return readNoteStats(normalizePath(rawPath), inNote)
     },
     readAssetDataUrl: async (rawPath) => {
       await ready
@@ -1241,9 +1279,16 @@ export function createBrowserApi(): FaNotesApi {
         }
         noteHistory.set(logical, next)
       }
-      // A `.famd` holds more than the text that is saved here.
-      const saved = await rewriteRecord(path, /\.famd$/iu.test(path) ? (stored = '') => famdWithText(stored, content) : () => content, guard?.expect)
-      return { modifiedAt: saved!.modifiedAt }
+      // A `.famd`, and an older `.md` with its handwriting inside, hold more than the text that is saved here.
+      const saving = rewriteRecord(path, (stored) => {
+        const how = textSaveOf(path, stored, content)
+        return how === 'nothing' ? null : how === 'into' ? famdWithText(stored ?? '', content) : content
+      }, guard?.expect)
+      // Begun beside it, not after: a page that is closing has no time for a second step. A failure costs statistics only.
+      const stats = parseFamd(content).payload?.pageStats
+      const [saved] = await Promise.all([saving, stats ? keepNoteStats(logical, stats).catch(() => undefined) : undefined])
+      // A PDF that was only looked at has no record of its own.
+      return { modifiedAt: saved?.modifiedAt ?? '' }
     },
     listNoteHistory: async (rawPath) => {
       await ready
@@ -1291,6 +1336,8 @@ export function createBrowserApi(): FaNotesApi {
       const logicalPath = [parent, chosen].filter(Boolean).join('/')
       const record = { path, content: `# ${name}\n\n`, modifiedAt: new Date().toISOString() }
       await write('files', (store) => { store.put(record) })
+      // A new note does not go on with the statistics of a deleted one of its name.
+      await write('meta', (store) => { store.delete(noteStatsKey(logicalPath)) }, false).catch(() => undefined)
       files.set(path, record)
       cachedTree = null
       return { relativePath: logicalPath, entry: { name: chosen, relativePath: logicalPath, kind: 'file', extension: 'md', modifiedAt: record.modifiedAt, size: textBytes(record.content) } }
@@ -1523,7 +1570,7 @@ export function createBrowserApi(): FaNotesApi {
           files.set(nextCompanion, { ...companion, path: nextCompanion, modifiedAt: new Date().toISOString() })
         }
         cachedTree = null
-        await remapNotePaper(path, next)
+        await remapNotePaper(path, next, follow)
         return present(next)
       }
       if (files.has(path)) {
@@ -1546,7 +1593,7 @@ export function createBrowserApi(): FaNotesApi {
         files.delete(path); files.set(next, record)
         if (companion && movedCompanion) { files.delete(oldCompanion); files.set(nextCompanion, movedCompanion) }
         cachedTree = null
-        await remapNotePaper(path, next)
+        await remapNotePaper(path, next, follow)
         return present(next)
       }
       if (!folders.has(path)) throw new Error('Der Eintrag wurde nicht gefunden.')
@@ -1652,7 +1699,7 @@ export function createBrowserApi(): FaNotesApi {
           files.set(companionRecord.path, companionRecord)
         }
         cachedTree = null
-        await remapNotePaper(path, next)
+        await remapNotePaper(path, next, follow)
         return shownDest(next)
       }
       if (files.has(path)) {
@@ -1678,7 +1725,7 @@ export function createBrowserApi(): FaNotesApi {
           files.set(companionRecord.path, companionRecord)
         }
         cachedTree = null
-        await remapNotePaper(path, next)
+        await remapNotePaper(path, next, follow)
         return shownDest(next)
       }
       if (!folders.has(path)) throw new Error('Der Eintrag wurde nicht gefunden.')
@@ -1981,19 +2028,24 @@ export function createBrowserApi(): FaNotesApi {
       if (!record) throw new Error('Die Handschriftseite der Notiz wurde nicht gefunden.')
       return clone(record)
     },
-    readNoteCompanion: async (rawPath) => {
+    readNoteCompanion: async (rawPath, whole) => {
       await ready
       const path = normalizePath(rawPath)
       const famdPath = companionNotePath(path, '.famd')
       const record = await ownFamd(path)
       const archivedFamd = record ? null : await archives.readText(famdPath)
+      const alone = !record && archivedFamd === null ? await statisticsAlone(path) : null
+      if (alone) return alone
       if (!record && archivedFamd === null) return null
-      const parsed = parseFamd(record?.content ?? archivedFamd ?? '')
+      const source = record?.content ?? archivedFamd ?? ''
+      const parsed = parseFamd(source)
+      // As on the desktop (shares): what is there but cannot be read is an error, not "none".
+      if (whole === true && !parsed.payload && (newerFamd(source) || famdIsDamaged(source, { parseFamd, companion: famdPath !== path }))) throw new Error('The handwriting of the note is damaged.')
       const payload = parsed.payload
       const inkStyle = payload?.ink && isPaperStyle(payload.ink.paperStyle) ? payload.ink.paperStyle : null
       return {
         ink: null,
-        pageStats: payload?.pageStats ?? null,
+        pageStats: await readNoteStats(path, payload?.pageStats ?? null),
         paperStyle: payload?.paperStyle || inkStyle,
         noteLinks: payload?.noteLinks ?? [],
         noteBackups: payload?.noteBackups ?? [],

@@ -351,6 +351,26 @@ test('a save whose answer is lost and is pressed again changes the same entry, i
   expect((await stored('.fanotes/schulnetz/hypothetical.json')).split('"courseId"').length - 1).toBe(1)
 })
 
+test('notes: an old note with its drawing in the text file shows the drawing and keeps it when the text is changed', async ({ page }) => {
+  const json = JSON.stringify({ schema: 'fanotes-famd-v1', ink: { sourceWidth: 900, sourceHeight: 1273, strokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }], baseWidth: 4 }] } })
+  const drawing = `\n\n<!-- fanotes-famd:v1 chars=${json.length} -->\n${json}\n`
+  const { email, client } = await vaultAccount(base(), { 'E2E Fach/Alt.md': `E2E alter Text${drawing}` })
+  await signIn(page, email)
+  await page.goto(`/notizen?ordner=${encodeURIComponent('E2E Fach')}&notiz=${encodeURIComponent('E2E Fach/Alt.md')}`)
+  await expect(page.locator('article.md')).toHaveText('E2E alter Text')
+  await expect(page.locator('.ink-pages canvas')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Bearbeiten' }).click()
+  const editor = page.locator('textarea.note-editor')
+  await expect(editor).toHaveValue('E2E alter Text')
+  await expect(page.getByRole('button', { name: 'Notiz speichern' })).toBeDisabled()
+  await editor.fill('E2E neuer Text')
+  await page.getByRole('button', { name: 'Notiz speichern' }).click()
+  await expect(page.locator('article.md')).toHaveText('E2E neuer Text')
+  await expect(page.locator('.ink-pages canvas')).toHaveCount(1)
+  await client.sync()
+  expect(new TextDecoder().decode((await client.read('E2E Fach/Alt.md')).bytes!)).toBe(`E2E neuer Text${drawing}`)
+})
+
 test('notes: unsaved text stays when the list no longer has the note, and when another note was looked at', async ({ page }) => {
   const { email, client } = await vaultAccount(base(), { 'E2E Fach/Zweite.md': 'E2E andere Notiz' })
   await signIn(page, email)

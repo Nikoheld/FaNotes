@@ -8,17 +8,20 @@
  *   statOf(relative)         { mtimeMs, size, ino } or null when it is certainly not there; throws otherwise
  *   readText(relative), readBytes(relative)
  *   archiveText(relative)    the text of the typed archive X.fanote, null for one of another kind; throws when unreadable
+ *   pdfArchive(relative)     whether X.fanote is the archive of a PDF; throws when nobody can say now
  *   writeNew(relative, bytes)  creates the file, throws EEXIST when it is there
  *   factsOf(relative, info)  optional: `readFamdFacts` of the file made elsewhere (another thread), null to read it here
  *   pendingIn(dir)           names in this folder with a transfer under way
  * and from the caller's own modules: parseFamd, stripFamdPayload, sha256(bytes) in hex. Desktop: famd-owner.cjs, web: src/lib/famdOwnerWeb.ts.
  */
 
-import { conflictFamdName, extensionOfName, famdOwner, nameKey, ownerAsked, ownPdfName, readFamdFacts, rowOf } from './famdOwner.mjs'
+import { conflictFamdName, extensionOfName, famdOwner, nameKey, ownerAsked, ownPdfName, readFamdFacts, rowOf, typedText } from './famdOwner.mjs'
 
 const TEXT = ['.md', '.markdown']
 const ASKED = [...TEXT, '.pdf', '.famd', '.fanote']
 const MOST_KEPT = 400
+/** What a conversion adds to the name of the PDF of `X.md` (11.3): `X (PDF).fanote`, `X (PDF 2).fanote`, `X (2).fanote`. */
+const PDF_LABEL = /^(?: \((?:pdf(?: \d+)?|\d+)\))?$/u
 const MOST_PLAIN = 20_000
 
 const partsOf = (relative) => {
@@ -30,7 +33,7 @@ export const famdRefusal = (message, says) => Object.assign(new Error(message), 
 
 const sameBytes = (one, other) => one.length === other.length && one.every((byte, at) => byte === other[at])
 
-export function createFamdOwners({ namesIn, statOf, readText, readBytes, archiveText, writeNew, factsOf = async () => null, pendingIn = () => [], parseFamd, stripFamdPayload, sha256 }) {
+export function createFamdOwners({ namesIn, statOf, readText, readBytes, archiveText, pdfArchive = async () => false, writeNew, factsOf = async () => null, pendingIn = () => [], parseFamd, stripFamdPayload, sha256 }) {
   /** relative -> { signature, value }: large handwriting is read once per version. */
   const facts = new Map()
   /** `.famd` -> SHA-256 this app wrote after a copy: what the PDF may have drawn is in that copy. */
@@ -56,7 +59,9 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
   const filesOf = async (relative) => {
     const { dir, name } = partsOf(relative)
     const key = nameKey(name)
-    const names = new Set((await namesIn(dir)).filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other))))
+    const listed = await namesIn(dir)
+    const names = new Set(listed.filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other))))
+    const converted = [...new Set(listed)].filter((other) => extensionOfName(other) === '.fanote' && nameKey(other).startsWith(key) && PDF_LABEL.test(nameKey(other).slice(key.length))).sort()
     const stem = name.slice(0, -extensionOfName(name).length)
     await Promise.all([...TEXT, '.pdf'].map(async (extension) => {
       const usual = `${stem}${extension}`
@@ -64,7 +69,21 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     }))
     const all = [...names].sort()
     const pick = (extension) => (all.includes(`${stem}${extension}`) ? `${stem}${extension}` : all.find((other) => extensionOfName(other) === extension) ?? null)
-    return { dir, name, all, pdf: pick('.pdf'), famd: pick('.famd'), texts: all.filter((other) => TEXT.includes(extensionOfName(other))), archives: all.filter((other) => extensionOfName(other) === '.fanote') }
+    return { dir, name, all, converted, pdf: pick('.pdf'), famd: pick('.famd'), texts: all.filter((other) => TEXT.includes(extensionOfName(other))), archives: all.filter((other) => extensionOfName(other) === '.fanote') }
+  }
+
+  /**
+   * Handwriting beside a text whose PDF is an archive already (11.3, "Handwriting beside a converted PDF", rule 1): without typed text,
+   * and claimed by no note, it is that of the PDF, which waits to go into the archive. 'unreadable' when nobody can say now.
+   */
+  const ofConvertedPdf = async (dir, texts, converted, famd) => {
+    if (!famd?.marks || famd.damaged || famd.pdfFrame || typedText(famd.text)) return null
+    try {
+      const notes = await Promise.all(texts.map(async (file) => ({ file, text: stripFamdPayload(await readText(join(dir, file))) })))
+      if (notes.length && famdOwner({ notes, famd, pdf: null }).step === 3) return null
+      for (const archive of converted) if (await pdfArchive(join(dir, archive))) return 'pdf'
+      return null
+    } catch { return 'unreadable' }
   }
 
   const look = async (relative, operation = false) => {
@@ -83,7 +102,7 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
       if (!there.includes(true) && !pending.length) return null
       return { dir, entry: { notes: isPdf ? [] : [{ file: name, text: '' }], famd: null, pdf: isPdf ? `${stem}.pdf` : null, unreadable: ['.'] } }
     }
-    const { pdf, famd, texts, archives } = files
+    const { pdf, famd, texts, archives, converted } = files
     // Nothing of a second kind: no question, no file is read.
     const mayPdf = pdf !== null || pending.some((other) => extensionOfName(other) === '.pdf')
     if ((!texts.length && !archives.length) || (!mayPdf && !famd)) return null
@@ -92,7 +111,7 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
       try { return await run() } catch { unreadable.push(file); return null }
     }
     const famdPath = famd && join(dir, famd)
-    if (!mayPdf) {
+    if (!mayPdf && !converted.length) {
       const info = await statOf(famdPath).catch(() => null)
       if (info && plain.get(famdPath) === signatureOf(info)) return null
     }
@@ -101,10 +120,14 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
       entry.famd = await attempt(famd, () => kept(famdPath, async (info) => ({ file: famd, ...(await factsOf(famdPath, info) ?? readFamdFacts(await readText(famdPath), { parseFamd, stripFamdPayload })) })))
       // A text beside handwriting without a PDF: only handwriting on a PDF, or a damaged file, raises the question. Nobody can read
       // it: whoever opens the note reads it as ever and says so, and a rename or delete waits.
-      if (!mayPdf && !entry.famd?.pdfFrame && !entry.famd?.damaged && (entry.famd || !operation)) {
+      // Beside an archive with a name of the conversion it can be that of the PDF as well: not readable, nobody can say.
+      const ofPdf = !mayPdf && texts.length && converted.length ? (entry.famd ? await ofConvertedPdf(dir, texts, converted, entry.famd) : 'unreadable') : null
+      if (ofPdf === 'pdf') entry.famd = { ...entry.famd, pdfFrame: true }
+      if (ofPdf === 'unreadable') unreadable.push('.')
+      if (!mayPdf && !unreadable.includes('.') && !entry.famd?.pdfFrame && !entry.famd?.damaged && (entry.famd || !operation)) {
         const known = facts.get(famdPath)
         facts.delete(famdPath)
-        if (known && entry.famd) plain.set(famdPath, known.signature)
+        if (known && entry.famd && !converted.length) plain.set(famdPath, known.signature)
         while (plain.size > MOST_PLAIN) plain.delete(plain.keys().next().value)
         return null
       }

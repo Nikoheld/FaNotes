@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { FileArchive, FolderOpen, LoaderCircle, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
 import { getUiDateLocale, uiFormat, uiText } from '../i18n'
 import { oldNotesImporter } from '../lib/fanote/importClient'
-import { leftReason } from '../lib/fanote/importNotice'
+import { apartLine, leftLine, leftReason, lostLine } from '../lib/fanote/importNotice'
 import { fanoteMigration } from '../lib/fanote/migrationClient'
 import type { AppSettings } from '../types'
 
@@ -20,7 +20,12 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
   const left = useSyncExternalStore(oldNotesImporter.subscribe, oldNotesImporter.getLeft, oldNotesImporter.getLeft)
   const look = [
     ...state.backups.flatMap((backup) => backup.conflicts ?? []).map((path) => ({ path: path.replace(/\.fanote$/iu, ''), text: uiText('Alte Fassung einer Notiz, die es schon gibt. Vergleiche beide und lösche die Fassung, die du nicht brauchst.', 'Old version of a note that already exists. Compare the two and delete the version you do not need.') })),
-    ...left.filter((note) => note.reason !== 'empty').map((note) => ({ path: note.path, text: note.reason === 'same-name' ? leftReason(note.reason, note.path) : uiFormat('Bleibt im alten Format. {p1}', 'Stays in the old format. {p1}', { p1: leftReason(note.reason) }) })),
+    ...(state.status?.lost ?? []).map(lostLine),
+    ...(state.status?.apart ?? []).map(apartLine),
+    ...left.filter((note) => note.reason !== 'empty').map((note) => {
+      const { path, reason } = leftLine(note)
+      return { path, text: note.reason === 'same-name' ? reason : uiFormat('Bleibt im alten Format. {p1}', 'Stays in the old format. {p1}', { p1: reason }) }
+    }),
   ]
   const empty = left.filter((note) => note.reason === 'empty')
   const [armed, setArmed] = useState<string | null>(null)
@@ -102,7 +107,7 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
         <div className="fanote-format-devices">
           <span>Diese Notizen brauchen einen Blick:</span>
           <ul>
-            {look.slice(0, 50).map((note) => <li key={note.path}><b translate="no">{note.path}</b><small>{note.text}</small></li>)}
+            {look.slice(0, 50).map((note, index) => <li key={`${index} ${note.path}`}><b translate="no">{note.path}</b><small>{note.text}</small></li>)}
             {look.length > 50 && <li key="more">… (+{look.length - 50})</li>}
           </ul>
         </div>

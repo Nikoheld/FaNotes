@@ -8,6 +8,7 @@ let scope = ''
 
 /** The vault that is open: what was typed in one never shows up in another. Called while the app renders, before the pages. */
 export const setTypedTextScope = (vault: string) => { scope = vault }
+export const typedTextScope = () => scope
 
 /** `useState` whose value stays while the app runs, also when the page that holds it is closed. */
 export const useKeptState = <T,>(name: string, initial: T): [T, Dispatch<SetStateAction<T>>] => {

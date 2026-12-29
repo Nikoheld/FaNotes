@@ -9,6 +9,7 @@ import ch.fasrv.fanotes.famd.canonicalSyncBytes
 import ch.fasrv.fanotes.famd.identitySyncBytes
 import ch.fasrv.fanotes.famd.isoNow
 import ch.fasrv.fanotes.famd.isFamdSyncPath
+import ch.fasrv.fanotes.famd.isOnlyZeros
 import ch.fasrv.fanotes.famd.noteSyncKind
 import ch.fasrv.fanotes.famd.withLocalPageStats
 import ch.fasrv.fanotes.json.JsonValue
@@ -2406,7 +2407,7 @@ class SyncEngine(
                 val expectedSha = if (local != null && changedLocal == null && remoteKind == NoteSyncKind.BLANK && local.kind == NoteSyncKind.PRESENT) null else local?.let { sha256Hex(it.bytes) }
                 var conflictToRecord: SyncConflict? = null
                 var copyWritten: String? = null
-                if (local != null && !storyAdopt && changedLocal != null) {
+                if (local != null && !storyAdopt && changedLocal != null && !isOnlyZeros(local.bytes)) {
                     val at = java.time.Instant.ofEpochMilli(options.now())
                     val copyPath = freeConflictCopyPath(path, at, currentHost)
                     currentHost.write(copyPath, local.bytes, at.toEpochMilli())
@@ -3063,14 +3064,26 @@ class SyncEngine(
         val edits = editCounts[path]
         val goneSeen = goneCounts[path]
         // One pass over the file for its hash (the plain bytes are the sync bytes here).
+        var zeros = false
         val (hash, size) = try {
-            plain.open().use { ch.fasrv.fanotes.vault.streamSha256(it) }
+            ch.fasrv.fanotes.famd.ZeroWatch(plain.open()).use { watch -> ch.fasrv.fanotes.vault.streamSha256(watch).also { zeros = watch.onlyZeros } }
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (_: Exception) {
             return "skipped"
         }
         if (size != entry.size) return "skipped" // Changed while it was read: the next scan takes it.
+        if (zeros) {
+            // What a power cut left. A large file comes back in the background; without that, [uploadPath] restores it.
+            val cipherBytes = (base?.size ?: 0L) + SYNC_ENCRYPTION_OVERHEAD_BYTES
+            val back = base != null && !base.blank && path !in table.replaced
+            if (back && !takesBackgroundDownload(path, cipherBytes, currentHost)) return null
+            log("warn", "“$path” could not be read, so it was not uploaded.", "unreadable", path)
+            uploadProblem(entry, FileSyncProblem.UNREADABLE, DAMAGED_NOTE_MESSAGE)
+            if (back) queueBackgroundDownload(BackgroundDownload(base!!.id, base.revision, cipherBytes, path, base.sha256, null, restore = true))
+            else damagedHere += path
+            return "skipped"
+        }
         val contentIdentity = identity ?: hash
         if (base != null && ((base.contentSha256 == contentIdentity && !newArchiveAt(path, table)) || base.sha256 == hash)) {
             table.files[path] = base.copy(size = entry.size, mtimeMs = entry.mtimeMs, contentSha256 = contentIdentity, blank = false, created = here)
@@ -3816,7 +3829,8 @@ class SyncEngine(
         // server's. Only when that is not certain are both kept as files, also when most tasks are marked as deleted: the
         // size guard would hold that list back again on every sync, and the other devices would never hear of it.
         // A joined list that is refused all the same is not joined again: the copy below settles it.
-        managedKindOfPath(entry.path)?.takeIf { depth == 0 }?.let { kind ->
+        // A damaged list joins nothing: what is damaged would be in the joined one as well, and it would be put back again without end.
+        managedKindOfPath(entry.path)?.takeIf { depth == 0 && noteSyncKind(entry.path, localBytes) != NoteSyncKind.UNREADABLE }?.let { kind ->
             val stored = loadNoteBase(entry.path, base, syncKeys, currentHost)
             val anew = listWrittenAnew(table, kind, entry.path, base, stored, localBytes)
             // The list both devices had, only shorter: what is missing was deleted from it, as long as the guard lets the result through.
@@ -3827,28 +3841,31 @@ class SyncEngine(
             if (united != null) return restoreListWith(entry, base, localBytes, plain, united, copy, goneSeen, download.revision, table, syncKeys, active, currentHost, depth)
         }
         val at = java.time.Instant.ofEpochMilli(options.now())
-        val copyPath = freeConflictCopyPath(entry.path, at, currentHost)
-        currentHost.write(copyPath, localBytes, at.toEpochMilli())
+        // Of a file with nothing but zeros in it there is nothing to keep.
+        val copyPath = if (isOnlyZeros(localBytes)) null else freeConflictCopyPath(entry.path, at, currentHost)
+        if (copyPath != null) currentHost.write(copyPath, localBytes, at.toEpochMilli())
         val stat = currentHost.writeIfUnchanged(entry.path, plain, at.toEpochMilli(), sha256Hex(localBytes))
         if (stat == null) {
-            runCatching { currentHost.remove(copyPath) }
+            if (copyPath != null) runCatching { currentHost.remove(copyPath) }
             return "skipped"
         }
-        val conflict = SyncConflict(entry.path, copyPath, isoNow(at.toEpochMilli()))
-        table.conflicts.add(conflict)
+        val conflict = copyPath?.let { SyncConflict(entry.path, it, isoNow(at.toEpochMilli())) }
+        if (conflict != null) table.conflicts.add(conflict)
         if (table.conflicts.size > 50) table.conflicts.removeAt(0)
-        if (refused) {
+        if (conflict == null) {
+            log("warn", "“${entry.path}” held nothing but zeros here, as after a power cut. The server copy was restored.", "restored", entry.path, "zeros")
+        } else if (refused) {
             log("warn", "The server refused “${entry.path}” because it is empty or much shorter than the copy there. The local copy is now “$copyPath”, and the server copy was restored.", "conflict", entry.path, "refused-short")
         } else {
             log("warn", "“${entry.path}” was empty locally. That copy is now “$copyPath”, and the server copy was kept.", "conflict", entry.path, "was-empty")
         }
-        options.onConflict(conflict)
+        if (conflict != null) options.onConflict(conflict)
         publish(state.value.copy(conflicts = table.conflicts.toList()))
         val identity = identitySyncBytes(entry.path, plain)?.let { sha256Hex(it) }.orEmpty()
         // The file now holds the downloaded revision, so that is the base the next upload names.
         table.files[entry.path] = base.copy(revision = download.revision, sha256 = sha256Hex(plain), size = stat.size, mtimeMs = stat.mtimeMs, contentSha256 = identity, blank = false, created = dateHere(entry.path, plain))
         options.onApplied(listOf(entry.path), emptyList())
-        return "conflict"
+        return if (copyPath == null) "resolved" else "conflict"
     }
 
     /** Whether the server's guard refuses a file of [now] bytes over one of [before]: it counts the encrypted sizes (sync-api.mjs). */
@@ -4248,7 +4265,7 @@ class SyncEngine(
                     } == base.contentSha256)
                 )
             if (!unchanged) return "declined"
-        } else if (local != null) {
+        } else if (local != null && currentHost.openStream(item.path)?.use { withContext(Dispatchers.IO) { isOnlyZeros(it) } } != true) {
             // A vanished file that is back: the next scan sees it.
             return "dropped"
         }
@@ -4339,6 +4356,11 @@ class SyncEngine(
                 if (kind == NoteSyncKind.BLANK && local != null) return "declined"
                 fanoteFileIdentity(plain).orEmpty()
             } else {
+                // What a power cut left on another device is no version of the file.
+                if (withContext(Dispatchers.IO) { plain.inputStream().use { isOnlyZeros(it) } }) {
+                    dropPart()
+                    return "failed"
+                }
                 meta.sha256
             }
             val written = cycleLock.withLock {

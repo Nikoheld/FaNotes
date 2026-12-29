@@ -36,6 +36,13 @@ const scannedPdf = () => {
 const pad = (value) => String(value).padStart(2, '0')
 export const todayStem = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` }
 
+export const markdownFixture = (index) => {
+  const folders = ['Biologie', 'Mathe', 'Geschichte', 'Ünï Fächer', 'Inbox']
+  const folder = folders[index % folders.length]
+  const title = index % 7 === 0 ? `Nötiz ${index} äöü – ß` : `Notiz ${String(index).padStart(3, '0')}`
+  return [title, folder]
+}
+
 export const buildVault = (vault, { notes = 250 } = {}) => {
   const random = prng(20261122)
   const write = (relative, content) => {
@@ -44,7 +51,6 @@ export const buildVault = (vault, { notes = 250 } = {}) => {
     fs.writeFileSync(target, content, { mode: 0o600 })
   }
   const at = '2026-11-01T08:00:00.000Z'
-  const folders = ['Biologie', 'Mathe', 'Geschichte', 'Ünï Fächer', 'Inbox']
   let written = 0
   write(`Ünï Fächer/${UNICODE_NOTE}.md`, markdownNote(prng(7), UNICODE_NOTE, 4_000)); written += 1
   write(`Tagesnotizen/${todayStem()}.md`, `# ${todayStem()}\n\n${markdownNote(prng(8), 'Heute', 1_500)}\n`); written += 1
@@ -57,8 +63,7 @@ export const buildVault = (vault, { notes = 250 } = {}) => {
     write(`Handschrift/Hand ${index}.famd`, famdV1(markdownNote(prng(600 + index), `Hand ${index}`, 800), ink, at))
   }
   for (let index = 0; written < notes; index += 1) {
-    const folder = folders[index % folders.length]
-    const title = index % 7 === 0 ? `Nötiz ${index} äöü – ß` : `Notiz ${String(index).padStart(3, '0')}`
+    const [title, folder] = markdownFixture(index)
     write(`${folder}/${title}.md`, markdownNote(prng(1000 + index), title, 300 + ((index * 211) % 6_000)))
     written += 1
   }

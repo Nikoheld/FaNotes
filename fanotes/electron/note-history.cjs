@@ -242,8 +242,9 @@ const recordNoteHistorySnapshot = (vaultRoot, relativePath, content, options = {
 )
 
 /**
- * Whether a version from the sync takes much of the text or ink away that is here: another note took the name, or the other
- * device cut it down. That version is kept at once, not only every 12 hours. Counted: written lines, and the size of the ink.
+ * Whether a version from the sync, or a save of the window, takes much of the text or ink away that is here: another note took
+ * the name, the other device cut it down, or a fault wrote an empty text. What is here is kept at once then, not only every
+ * 12 hours. Counted: written lines (also a single one, when nothing of the text is left), and the size of the ink.
  */
 const losesMuch = (before, after) => {
   const written = (text) => text.split(/\r?\n/u).filter((line) => line.trim() && !/^(?:\{|<!--)/u.test(line))
@@ -251,7 +252,7 @@ const losesMuch = (before, after) => {
   const left = new Set(written(after))
   const lines = written(before)
   const gone = lines.filter((line) => !left.has(line)).length
-  return gone * 4 >= Math.max(lines.length, 8) || (drawn(before) > 1000 && drawn(after) * 2 < drawn(before))
+  return gone * 4 >= Math.max(lines.length, 8) || (lines.length > 0 && left.size === 0) || (drawn(before) > 1000 && drawn(after) * 2 < drawn(before))
 }
 
 /** The entries that are surely another note's than the one made at `noteCreated`: both dates readable and different. */

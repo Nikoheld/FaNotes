@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { mergeShareNotes as desktopMerge } from '../src/lib/sync/shareMerge.mjs'
 import { mergeShareNotes as serverMerge } from '../../fanotes-site/share-edit.mjs'
+import { sanitizeSharePayload } from '../../fanotes-site/share-api.mjs'
 
 let seed = 20261208
 const random = () => {
@@ -56,6 +57,24 @@ for (let round = 0; round < 60; round += 1) {
     assert.deepEqual(merge(note([sec]), renamed, note([]))[0].ink.sections, [{ ...sec, title: 'Neu' }], 'an edit beats a delete')
     assert.deepEqual(merge(note([]), note([]), note([sec]))[0].ink.sections, [sec], 'a new section is kept')
   }
+}
+
+// Handwriting of a section nobody can read is an entry without id and edges. It is the owner's file that keeps it: no share brings
+// it to the server, a record that has one all the same loses nothing else, and no merge puts it there twice.
+{
+  const lost = { hidden: { widthPx: 900, heightPx: 200, strokes: [stroke(1, 1)] } }
+  const sec = { id: 's1', title: 'Sec', top: 0.1, bodyTop: 0.15 }
+  const note = (sections) => [{ path: 'a.md', title: 'A', content: 'x', ink: { width: 900, height: 1273, strokes: [stroke(0, 0)], sections } }]
+  for (const merge of [desktopMerge, serverMerge]) {
+    for (const [base, current, incoming] of [[[lost, sec], [lost, sec], [lost, sec]], [[sec], [lost, sec], [sec]], [[lost, lost, sec], [lost, lost, sec], [sec, lost, lost]]]) {
+      const ink = merge(note(base), note(current), note(incoming))[0].ink
+      assert.deepEqual(ink.sections.filter((entry) => entry.id), [sec], 'the sections of the share stay')
+      assert.ok(ink.sections.length <= Math.max(current.length, incoming.length), 'no entry twice')
+      assert.equal(ink.strokes.length, 1)
+    }
+  }
+  const stored = sanitizeSharePayload({ schemaVersion: 1, id: 'a'.repeat(32), mode: 'edit', kind: 'note', rootPath: 'a.md', title: 'A', notes: note([lost, sec]) }, 'a'.repeat(32))
+  assert.deepEqual(stored.notes[0].ink.sections.map((entry) => entry.id), ['s1'], 'the server stores the readable sections')
 }
 
 const many = (count, offset) => Array.from({ length: count }, (_, index) => stroke(offset + index * 3, 100))

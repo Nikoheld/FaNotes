@@ -1162,15 +1162,16 @@ await test('a text and a PDF of one name are both archives: the loose handwritin
     assert.equal(sha(await fsp.readFile(at(root, other))), was, what)
     assert.deepEqual(await visible(root), ['A (PDF).fanote', 'A.fanote'])
   }
-  // The PDF has other handwriting already: a page of its own, never a drawing of the text.
+  // The PDF has other handwriting already: it stays loose and is listed, never a drawing of the text (11.3).
   const full = await empty({ 'A.md': '# A\n', 'A.pdf': fakePdf(3000, 1) })
   await importAll(full)
   await write(full, 'A.famd', onPdf, 1)
   await importAll(full)
   const kept = await Promise.all(['A.fanote', 'A (PDF).fanote'].map(async (name) => sha(await fsp.readFile(at(full, name)))))
   await write(full, 'A.famd', famdFor('', { ink: ink(8), pdfFrame: 2 }), 1)
-  assert.equal((await importAll(full)).imported, 1)
-  assert.deepEqual(await visible(full), ['A (Handschrift).fanote', 'A (PDF).fanote', 'A.fanote'])
+  const beside = await importAll(full)
+  assert.deepEqual([beside.imported, leftOf(beside)], [0, { 'A.famd': 'unclear' }])
+  assert.deepEqual(await visible(full), ['A (PDF).fanote', 'A.famd', 'A.fanote'])
   assert.deepEqual(await Promise.all(['A.fanote', 'A (PDF).fanote'].map(async (name) => sha(await fsp.readFile(at(full, name))))), kept)
   // The text had to take another name, because a story is X.fanote.
   const root = await empty({ 'A.story/story.json': '{"title":"A"}' })
@@ -1271,7 +1272,7 @@ await test('handwriting that may belong to a note is left alone, also by a devic
   }
 })
 
-await test('side pages without a record, of another PDF or beside other side pages stay where they are', async () => {
+await test('side pages without a record, of another PDF or beside other side pages stay where they are; the last are listed', async () => {
   for (const change of ['forget', 'other pages', 'renamed']) {
     const root = await empty({ 'A.pdf': fakePdf(3000, 1), ...(change === 'other pages' ? { [SIDE]: famdFor('', { ink: ink(5) }) } : {}) })
     const { backup } = await importAll(root)
@@ -1280,15 +1281,19 @@ await test('side pages without a record, of another PDF or beside other side pag
     await write(root, SIDE, famdFor('', { ink: ink(4) }), 1)
     const before = await snapshot(root, () => false)
     const result = await importAll(root)
-    assert.deepEqual([result.imported, result.duplicates, result.left], [0, 0, []], change)
+    assert.deepEqual([result.imported, result.duplicates, result.left], [0, 0, change === 'other pages' ? [{ path: SIDE, reason: 'unclear' }] : []], change)
     assert.deepEqual(await snapshot(root, () => false), before, change)
   }
 })
 
-await test('a page beside a note that has other handwriting is a page of its own, as before', async () => {
+await test('handwriting without text beside a PDF that has other handwriting stays loose and is listed; with text of its own it is a page', async () => {
   const root = await empty({ 'A.pdf': fakePdf(3000, 1), 'A.famd': onPdf })
   await importAll(root)
   await write(root, 'A.famd', famdFor('', { ink: ink(9) }), 1)
+  const result = await importAll(root)
+  assert.deepEqual([result.imported, leftOf(result)], [0, { 'A.famd': 'unclear' }])
+  assert.deepEqual(await visible(root), ['A.famd', 'A.fanote'])
+  await write(root, 'A.famd', famdFor('Eigene Seite\n', { ink: ink(9) }), 1)
   assert.equal((await importAll(root)).imported, 1)
   assert.deepEqual(await visible(root), ['A (Handschrift).fanote', 'A.fanote'])
 })
@@ -1517,16 +1522,19 @@ await test('convert back: a picture that is there in another version stays, the 
 })
 
 await test('convert back of a conversion that failed for a note the user edited since: what is there counts', async () => {
-  const root = await empty({ 'A.md': '# A\n', 'A.famd': inkOfText, 'B.md': '# B\n' })
-  const converter = convert.createConverter({ now: () => NOW })
-  await converter.convertVault(root)
-  const journal = JSON.parse(await fsp.readFile(at(root, '.fanotes/fanote-migration.json'), 'utf8'))
-  for (const item of journal.items) if (item.mainPath === 'A.md') Object.assign(item, { state: 'failed', attempts: 9 })
-  await fsp.writeFile(at(root, '.fanotes/fanote-migration.json'), JSON.stringify(journal))
-  await fsp.unlink(at(root, 'A.fanote'))
-  await write(root, 'A.md', '# A neu\n', 1)
-  assert.deepEqual((await undo(root)).failed, [])
-  assert.deepEqual(await notesOf(root), hashes({ 'A.md': '# A neu\n', 'A.famd': inkOfText, 'B.md': '# B\n' }))
+  // Still the note: its handwriting is back at its place. A text with nothing of the old one may be another note: a page of its own (11.3).
+  for (const [text, place] of [['# A\nneu\n', 'A.famd'], ['# A neu\n', 'A (Handschrift).famd']]) {
+    const root = await empty({ 'A.md': '# A\n', 'A.famd': inkOfText, 'B.md': '# B\n' })
+    const converter = convert.createConverter({ now: () => NOW })
+    await converter.convertVault(root)
+    const journal = JSON.parse(await fsp.readFile(at(root, '.fanotes/fanote-migration.json'), 'utf8'))
+    for (const item of journal.items) if (item.mainPath === 'A.md') Object.assign(item, { state: 'failed', attempts: 9 })
+    await fsp.writeFile(at(root, '.fanotes/fanote-migration.json'), JSON.stringify(journal))
+    await fsp.unlink(at(root, 'A.fanote'))
+    await write(root, 'A.md', text, 1)
+    assert.deepEqual((await undo(root)).failed, [])
+    assert.deepEqual(await notesOf(root), hashes({ 'A.md': text, [place]: inkOfText, 'B.md': '# B\n' }))
+  }
 })
 
 await test('convert back while the drive does not answer: an edited archive is not taken for a damaged one', async () => {
@@ -1933,7 +1941,7 @@ await test('whose handwriting a loose file is, for the app that shows and writes
   const both = { 'A.md': '# A\n', 'A.pdf': PDF_A }
   const foreign = (root) => importerFor().foreignCompanion(root, 'A.famd')
   const kept = async (files, loose) => { const root = await empty(files); await importAll(root); for (const [file, data] of Object.entries(loose)) await write(root, file, data, 1); return root }
-  assert.equal(await foreign(await kept({ 'A.pdf': PDF_A }, { 'A.famd': noSign })), false, 'beside a PDF alone: shown with it as ever')
+  assert.equal(await foreign(await kept({ 'A.pdf': PDF_A }, { 'A.famd': noSign })), true, 'beside the archive of a PDF alone: there is no typed note it could be of')
   assert.equal(await foreign(await kept({ 'A.md': '# A\n' }, { 'A.famd': noSign, 'A.pdf': PDF_A })), true, 'a loose PDF came with its handwriting')
   assert.equal(await foreign(await empty({ 'A.md': '# A\n', 'A.famd': noSign })), false, 'a loose note')
   assert.equal(await foreign(await empty({ 'A.md': '# A\n', 'A.famd': onPdf })), true, 'a loose note, handwriting on a PDF that is not here')
@@ -1996,12 +2004,12 @@ await test('the app asks before it shows or writes loose handwriting: a "yes" ho
   assert.deepEqual([await app.isForeign('A.md'), asked], [false, 2])
   await write(root, 'A.famd', noSign, 3)
   assert.deepEqual([await app.isForeign('A.md'), asked], [true, 3], 'another program wrote it')
-  // Loose notes: read, and the importer is only asked about handwriting on a PDF.
+  // Loose notes: read, and the importer is only asked about handwriting on a PDF or without the text of the note.
   const old = await empty({ 'A.md': '# A\n', 'A.famd': noSign })
   const loose = (value) => createForeignInk({ find: async (relative) => (await has(old, relative) ? { root: old, target: at(old, relative) } : null), statOf: (target) => fsp.stat(target), readText: (target) => fsp.readFile(target, 'utf8'), looseMayWait: () => value, decide: (vault, file) => { asked += 1; return importerFor().foreignCompanion(vault, file) } })
-  assert.deepEqual([await loose(true).isForeign('A.md'), asked], [false, 3])
+  assert.deepEqual([await loose(true).isForeign('A.md'), asked], [false, 4])
   await write(old, 'A.famd', onPdf, 1)
-  assert.deepEqual([await loose(true).isForeign('A.md'), await loose(false).isForeign('A.md'), asked], [true, false, 4])
+  assert.deepEqual([await loose(true).isForeign('A.md'), await loose(false).isForeign('A.md'), asked], [true, false, 5])
 })
 
 await test('page statistics the app just saved do not make a note look edited; anything else written since does', async () => {

@@ -280,6 +280,7 @@ await test('main checks a guarded save on the very text it rewrites (in the famd
     assert.match(refused, /NOTE_STALE/u)
     assert.match(await pool.rewriteText(file, '# Gross\n\nGetippt.', 40 * 1024 * 1024, [held]), /Getippt\./u)
     assert.match(await pool.composeMarkdown('# Alt\n', '# Neu\n', [noteTextFingerprint('# Anders')], file).then(() => 'written', (error) => String(error.message)), /NOTE_STALE/u)
+    assert.match(await pool.composeMarkdown('# Alt\n', '# Anders\n', [noteTextFingerprint('# Anders')], file, true).then(() => 'written', (error) => String(error.message)), /NOTE_STALE/u, 'also a save nobody typed')
     await pool.close()
   } finally {
     removeFolder(folder)
@@ -290,7 +291,7 @@ await test('main checks a guarded save on the very text it rewrites (in the famd
   assert.equal(main.match(/assertHeldVersion\(/gu)?.length, 3, 'both in-thread rewrites (.famd, .md) and every companion write check the text they read')
   assert.equal(main.match(/rewriteAsRead\(\(withBytes\) => famdFileState\(target, withBytes\), /gu)?.length, 4, 'every rewrite of a companion only replaces the file it read')
   assert.match(main, /rewriteFamdTextOffThread\(target, markdownBody, MAX_FAMD_BYTES, guardOf\)/u)
-  assert.match(main, /composeMarkdownOffThread\(existingMd, content, guardOf, target\)/u)
+  assert.match(main, /composeMarkdownOffThread\(existingMd, content, guardOf, target, guard\?\.untouched === true\)/u)
 })
 
 // ── 3. A .fanote note: the sync writes the archive while the editor saves into the open working copy ──
