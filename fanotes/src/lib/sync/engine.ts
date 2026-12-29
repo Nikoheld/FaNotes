@@ -261,6 +261,8 @@ export type SyncEngineOptions = {
   fanoteCapable?: () => boolean
   /** The app version for the capability header and the generator of merged archives. */
   appVersion?: () => string
+  /** An outside move identified by matching the contents of a vanished file and a new one. */
+  onExternalRenames?: (renames: ReadonlyMap<string, string>) => void
   /** Files the engine wrote or removed on behalf of another device – the app refreshes its tree and open tabs. */
   onApplied?: (change: { written: string[]; removed: string[]; /** Names of the other devices that wrote the files (when known). */ from?: string[] }) => void
   onConflict?: (conflict: SyncConflict) => void
@@ -4040,7 +4042,10 @@ export class SyncEngine {
     // Recorded before anything is uploaded, so the two halves of each rename survive a stop between them.
     const sentBefore = new Set((this.state.pendingRenames ?? []).filter((item) => item.sent).map((item) => `${item.from}\n${item.to}`))
     this.state.pendingRenames = [...renames].map(([from, to]) => ({ from, to, ...(sentBefore.has(`${from}\n${to}`) ? { sent: true as const } : {}) }))
-    if (renames.size) await this.persistState()
+    if (renames.size) {
+      await this.persistState()
+      this.options?.onExternalRenames?.(renames)
+    }
     const renameTargets = new Set(renames.values())
     // A rename, move or trash is running: its marks come at its end, and the next cycle looks again.
     if (this.leavingNow.size) vanished = []
