@@ -1,7 +1,7 @@
 // The handwriting recognition benchmark: whole pages through the app's own page conversion path.
 //
 //   npm run bench:recognition                          both sets, every number
-//   npm run bench:recognition -- --set tune            one set (tune | held | fixtures)
+//   npm run bench:recognition -- --set tune            one set (tune | held | fixtures | school-tune | school-held)
 //   npm run bench:recognition -- --grouping            line grouping only, no model (seconds)
 //   npm run bench:recognition -- --source ../other/fanotes --out before.json     another checkout, for before/after runs
 //   npm run bench:recognition -- --check               fails when a limit in recognition-bench-limits.json is broken
@@ -11,6 +11,8 @@
 // `tune` may be used while changing the engine. `held` shares no writer, sentence or traced line with it: measure, do not tune.
 // A crossed-out word belongs to its line, whether it is read or left out. Lines with one are also scored apart from the others:
 // `CER% no strikes` counts only the lines without, so a cautious strike rule cannot hide a line that reads worse.
+// `school-tune` and `school-held` are pages of text and maths with columns, boxes and figures (see school-bench-pages.mjs).
+// Spaces beside the signs of a formula do not count there: `x+1` and `x + 1` are the same reading.
 // Character errors are counted per page against the reading order; text read out of a drawing counts as errors.
 // Time is only comparable between runs taken in turn on one machine; model runs and model columns do not depend on its load.
 import fs from 'node:fs'
@@ -18,6 +20,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { editDistance, startInkRecognition } from './lib/ink-recognition-runtime.mjs'
 import { benchPages } from './lib/recognition-bench-pages.mjs'
+import { schoolPages } from './lib/school-bench-pages.mjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
@@ -29,14 +32,14 @@ const fixture = (name) => JSON.parse(fs.readFileSync(path.join(appRoot, 'scripts
 
 const traced = fixture('ink-recognition-cases.json')
 const ink = fixture('recognition-bench-ink.json')
-const sets = (option('set') ?? (groupingOnly ? 'tune,held' : 'tune,held,fixtures')).split(',')
+const sets = (option('set') ?? (groupingOnly ? 'tune,held' : 'tune,held,fixtures,school-tune,school-held')).split(',')
 const fixturePages = () => traced.map((entry) => ({
   id: entry.name, kind: 'fixture', language: entry.language, width: entry.sourceWidth, height: entry.sourceHeight, truth: entry.truth, lines: [entry.truth],
   strokeLines: entry.strokes.map(() => 0),
   strokes: entry.strokes.map((points, index) => ({ id: `f-${index}`, color: '#111', width: 2, points: points.map(([x, y], t) => ({ x, y, t: t * 8 })) })),
 }))
 const only = option('only')
-const pages = sets.flatMap((set) => (set === 'fixtures' ? fixturePages() : benchPages(set, ink, traced)).map((page) => ({ ...page, set })))
+const pages = sets.flatMap((set) => (set === 'fixtures' ? fixturePages() : set.startsWith('school-') ? schoolPages(set.slice(7), ink) : benchPages(set, ink, traced)).map((page) => ({ ...page, set })))
   .filter((page) => !only || page.id.includes(only) || page.kind === only)
 
 const runtime = await startInkRecognition({
@@ -48,6 +51,8 @@ export { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from 
 const { app, stats } = runtime
 
 const flat = (value) => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
+/** Without the spaces beside the signs of a formula. */
+const tight = (value) => flat(value).replace(/ ?([-+=±·×÷/|√()²³]) ?/gu, '$1')
 /** True lines that one recognized line covers exactly, and recognized lines that mix or split true lines. */
 const lineScore = (page, groups) => {
   const size = new Map()
@@ -68,7 +73,7 @@ const lineScore = (page, groups) => {
   return { exact, mixed, total: size.size, groups: groups.length }
 }
 /** Errors of the lines without a crossed-out word and of the lines with one. A recognized line counts for the true line most of its strokes are from. */
-const strikeScore = (page, lines) => {
+const strikeScore = (page, lines, even) => {
   const text = page.lines.map(() => [])
   for (const line of lines) {
     const counts = new Map()
@@ -80,9 +85,9 @@ const strikeScore = (page, lines) => {
   const score = { plainErrors: 0, plainChars: 0, struckErrors: 0, struckChars: 0 }
   page.lines.forEach((truth, index) => {
     const kind = struck.has(index) ? 'struck' : 'plain'
-    const read = flat(text[index].map((line) => line.text).join(' '))
-    score[`${kind}Errors`] += editDistance([...read], [...flat(truth)])
-    score[`${kind}Chars`] += [...flat(truth)].length
+    const read = even(text[index].map((line) => line.text).join(' '))
+    score[`${kind}Errors`] += editDistance([...read], [...even(truth)])
+    score[`${kind}Chars`] += [...even(truth)].length
   })
   return score
 }
@@ -124,13 +129,14 @@ for (const page of pages) {
   const result = await app.recognizeInk(page.strokes, page.language, page.width, page.height, { cooperative: true, threads: 2 })
   const ms = performance.now() - started
   ticking = false
-  const [read, truth] = [flat(result.text), flat(page.truth)]
+  const even = page.set.startsWith('school-') ? tight : flat
+  const [read, truth] = [even(result.text), even(page.truth)]
   rows.push({
     id: page.id, set: page.set, kind: page.kind, truth: page.truth, text: result.text, confidence: result.confidence,
     charErrors: editDistance([...read], [...truth]), chars: [...truth].length,
     wordErrors: editDistance(read.split(' '), truth.split(' ')), words: truth.split(' ').length,
     ...lineScore(page, result.lines.map((line) => line.strokeIndexes)),
-    ...strikeScore(page, result.lines),
+    ...strikeScore(page, result.lines, even),
     runs: stats.runs - before.runs, columns: stats.columns - before.columns, inferenceMs: stats.inferenceMs - before.inferenceMs, ms, block,
   })
   if (flag('verbose')) console.log(`${page.id}\n  true ${JSON.stringify(page.truth)}\n  read ${JSON.stringify(result.text)}`)

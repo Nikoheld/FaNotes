@@ -187,7 +187,8 @@ export const recordInkConversion = async (
     ? result.lines.flatMap((line, index) => {
       const text = confirmed[index]
       const lineInk = lineStrokes(strokes, line.strokeIndexes)
-      if (!text || !lineInk.length) return []
+      // The text of a formula read part by part does not follow its ink from left to right: nothing to learn a line from.
+      if (!text || !lineInk.length || line.formula) return []
       return [{
         id: newId(),
         text,
