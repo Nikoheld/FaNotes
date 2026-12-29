@@ -1,6 +1,8 @@
 // Small daily steps in the school pages: the real app (Electron under Xvfb, a temp profile, made-up events, tasks and a
 // story), with real clicks and keys.
 //   newevent  a new event is on the day that is shown
+//   lastcal   a new event goes into the calendar used last, while that one is there and shown
+//   taskdone  a due task opened in the calendar can be ticked there, with what was typed, and taken back
 //   search    Enter in the calendar's search goes to a match outside the days shown
 //   planner   in the week of the tasks a task opens with a click, and a click on a day leads to the title field
 //   hidden    a done task, and one with another task's form still open that cannot be saved: what opens is always in sight
@@ -28,13 +30,15 @@ const profile = createProfile('school-qol-')
 fs.mkdirSync(path.join(profile.vault, 'Deutsch'))
 fs.writeFileSync(path.join(profile.vault, 'Start.md'), '# Start\n')
 fs.writeFileSync(path.join(profile.vault, 'Kalender.md'), `# Kalender\n\n<!-- fanotes-calendar-v1\n${JSON.stringify({ version: 1,
-  calendars: [{ id: 'personal', name: 'Persönlich', color: '#7f6df2', visible: true }],
-  events: [event('e-1', 'Zahnarzt', day(70), '06:00', '07:00'), event('e-2', 'Zahnarzt', day(-70), '10:00', '11:00'), event('e-3', 'Orchester', day(0), '14:00', '15:00')],
+  calendars: [{ id: 'personal', name: 'Persönlich', color: '#7f6df2', visible: true }, { id: 'work', name: 'Arbeit', color: '#3d8bfd', visible: true }, { id: 'club', name: 'Verein', color: '#2f9e6e', visible: true }, { id: 'homework', name: 'Hausaufgaben', color: '#d9822b', visible: true }],
+  events: [event('e-1', 'Zahnarzt', day(70), '06:00', '07:00'), event('e-2', 'Zahnarzt', day(-70), '10:00', '11:00'), event('e-3', 'Orchester', day(0), '14:00', '15:00'),
+    { ...event('hw:t-5', 'Kuchen backen', day(0), '17:00', '17:45'), calendarId: 'homework', notePath: 'Hausaufgaben.md' }],
 }, null, 2)}\n-->\n`)
 const task = (id, title, extra) => ({ id, title, notes: '', subject: 'Deutsch', dueDate: null, dueTime: null, done: false, kind: 'homework', priority: 'normal', createdAt: '2026-12-01T08:00:00.000Z', updatedAt: '2026-12-01T08:00:00.000Z', ...extra })
 fs.writeFileSync(path.join(profile.vault, 'Hausaufgaben.md'), `# Hausaufgaben\n\n<!-- fanotes-homework-v1\n${JSON.stringify({ version: 1, tasks: [
   task('t-1', 'Aufsatz lesen', { dueDate: day(0) }), task('t-2', 'Gedicht lernen', {}),
   task('t-3', 'Vokabeln', { dueDate: day(0), done: true }), task('t-4', 'Plakat malen', { dueDate: day(0) }),
+  task('t-5', 'Kuchen backen', { dueDate: day(0), dueTime: '17:00' }),
 ] }, null, 2)}\n-->\n`)
 const list = (file, key) => { const text = fs.readFileSync(path.join(profile.vault, file), 'utf8'); return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))[key] }
 
@@ -56,9 +60,10 @@ try {
 
   const today = page.locator('.cal-toolbar .cal-today')
   const openCalendar = async () => { if (await page.locator('.cal-views').count()) return; await page.getByRole('button', { name: 'Kalender öffnen' }).click(); await page.waitForSelector('.cal-views') }
+  const openTasks = async () => { if (await page.locator('.homework-board').count()) return; await page.getByRole('button', { name: /Aufgaben: Hausaufgaben/u }).click(); await page.waitForSelector('.homework-card') }
+  const dialog = page.locator('.cal-editor')
   await part('newevent', async () => {
     await openCalendar()
-    const dialog = page.locator('.cal-editor')
     const startDay = () => dialog.locator('input[type=date]').first().inputValue()
     const cancel = () => dialog.getByRole('button', { name: 'Abbrechen' }).click()
     const next = page.locator('.cal-toolbar').getByRole('button', { name: 'Nächster Zeitraum' })
@@ -82,6 +87,118 @@ try {
     const off = Math.abs(hours * 60 + minutes - clock.getHours() * 60 - clock.getMinutes())
     ok('new event: today it is still now', off <= 9 || off >= 1431, `${await startDay()} ${hours}:${minutes}`)
     await cancel()
+  })
+
+  const view = (name) => page.locator('.cal-views button', { hasText: new RegExp(`^${name}$`, 'u') }).click()
+  await part('lastcal', async () => {
+    await openCalendar()
+    await view('Tag')
+    await today.click()
+    const choice = dialog.locator('select').first()
+    const add = async () => { await page.locator('.cal-primary').click(); await dialog.waitFor(); return choice.inputValue() }
+    const save = async (title) => { await dialog.locator('.cal-editor-title').fill(title); await dialog.getByRole('button', { name: 'Speichern' }).click(); await dialog.waitFor({ state: 'detached' }) }
+    const cancel = () => dialog.getByRole('button', { name: 'Abbrechen' }).click()
+    const saved = (title, calendarId) => settled(`last calendar: "${title}" is in ${calendarId}`, () => { const found = list('Kalender.md', 'events').filter((entry) => entry.title === title).map((entry) => entry.calendarId).join(); return found === calendarId || found })
+    ok('last calendar: nothing used yet: the first one shown', await add() === 'personal', await choice.inputValue())
+    await choice.selectOption('club')
+    await cancel()
+    ok('last calendar: "Abbrechen" remembers nothing', await add() === 'personal', await choice.inputValue())
+    await choice.selectOption('work')
+    await save('Schicht')
+    await saved('Schicht', 'work')
+    ok('last calendar: the next new event has the one used last', await add() === 'work', await choice.inputValue())
+    await save('Teamsitzung')
+    await saved('Teamsitzung', 'work')
+    await page.keyboard.press('n')
+    ok('last calendar: with the key N, too', await choice.inputValue() === 'work', await choice.inputValue())
+    await cancel()
+    await page.locator('.cal-event', { hasText: 'Orchester' }).click()
+    ok('last calendar: an event that exists stays in its own', await choice.inputValue() === 'personal', await choice.inputValue())
+    await save('Orchesterprobe')
+    await saved('Orchesterprobe', 'personal')
+    ok('last calendar: and changing it changes nothing for the next', await add() === 'work', await choice.inputValue())
+    await cancel()
+    const row = page.locator('.cal-list .cal-row').nth(1)
+    await row.getByRole('checkbox', { name: 'Ausblenden' }).click()
+    ok('last calendar: hidden: the first one shown', await add() === 'personal', await choice.inputValue())
+    await cancel()
+    await row.getByRole('checkbox', { name: 'Einblenden' }).click()
+    ok('last calendar: shown again: it is back', await add() === 'work', await choice.inputValue())
+    await choice.selectOption('club')
+    await save('Turnier')
+    await saved('Turnier', 'club')
+    await page.reload()
+    await dismissNotices(page)
+    await openCalendar()
+    ok('last calendar: known after a restart', await add() === 'club', await choice.inputValue())
+    await cancel()
+    ok('last calendar: kept for this notes folder only', await page.evaluate((folder) => Object.keys(localStorage).filter((key) => key.startsWith('fanotes.calendar.last')).join() === `fanotes.calendar.last:${folder}`, profile.vault))
+    await page.locator('.cal-list .cal-row').nth(2).getByRole('button', { name: 'Kalender entfernen' }).click()
+    await settled('last calendar: it is removed', () => !list('Kalender.md', 'calendars').some((entry) => entry.id === 'club'))
+    ok('last calendar: gone: the first one shown', await add() === 'personal', await choice.inputValue())
+    await cancel()
+  })
+
+  await part('taskdone', async () => {
+    await openCalendar()
+    await view('Tag')
+    await today.click()
+    const chip = page.locator('.cal-event', { hasText: 'Kuchen backen' })
+    const button = (name) => dialog.getByRole('button', { name, exact: true })
+    const entry = () => list('Hausaufgaben.md', 'tasks').find(({ id }) => id === 't-5')
+    const others = () => JSON.stringify(list('Hausaufgaben.md', 'tasks').filter(({ id }) => id !== 't-5'))
+    const state = () => { const { done, title, notes, dueDate, dueTime } = entry(); return [done, title, notes, dueDate === day(0), dueTime].join('|') }
+    const is = (name, wanted) => settled(name, () => state() === wanted || state())
+    const before = others()
+    await page.locator('.cal-event', { hasText: /Orchester/u }).click()
+    ok('task: an event has no "Erledigt"', await button('Erledigt').count() === 0 && await button('Wieder öffnen').count() === 0)
+    await button('Abbrechen').click()
+    await chip.click()
+    await dialog.locator('.cal-editor-title').fill('Kuchen backen heute')
+    await dialog.locator('textarea').fill('Mit Nüssen')
+    await shot('task-open')
+    await button('Erledigt').click()
+    await is('task: "Erledigt" ticks it and keeps what was just typed', 'true|Kuchen backen heute|Mit Nüssen|true|17:00')
+    await settled('task: the calendar shows it as done', async () => await chip.count() === 1 && /✓ Kuchen backen heute/u.test(await chip.innerText()))
+    ok('task: the dialog is closed', await dialog.count() === 0)
+    ok('task: no other task is touched', others() === before, others())
+    await page.keyboard.press('Control+z')
+    await is('task: one Ctrl+Z takes all of it back', 'false|Kuchen backen||true|17:00')
+    await settled('task: in the calendar, too', async () => !/✓|heute/u.test(await chip.innerText()) || await chip.innerText())
+    await chip.click()
+    await dialog.locator('textarea').focus()
+    await page.keyboard.press('Tab')
+    ok('task: Tab leads from the notes to "Erledigt"', await page.evaluate(() => document.activeElement?.textContent === 'Erledigt'))
+    await page.keyboard.press('Enter')
+    await is('task: Enter on it ticks the task', 'true|Kuchen backen||true|17:00')
+    await openTasks()
+    await page.locator('.homework-filters button', { hasText: 'Erledigt' }).click()
+    await settled('task: the task list has it under "Erledigt"', async () => await page.locator('.homework-card.is-done', { hasText: 'Kuchen backen' }).count() === 1)
+    await page.locator('.homework-filters button', { hasText: 'Offen' }).click()
+    await openCalendar()
+    await chip.click()
+    ok('task: a done one offers "Wieder öffnen" instead', await button('Wieder öffnen').count() === 1 && await button('Erledigt').count() === 0)
+    ok('task: and shows its title without the check', await dialog.locator('.cal-editor-title').inputValue() === 'Kuchen backen', await dialog.locator('.cal-editor-title').inputValue())
+    await page.setViewportSize({ width: 390, height: 844 })
+    const cut = await dialog.locator('.cal-editor-actions button').evaluateAll((nodes) => { const around = document.querySelector('.cal-editor').getBoundingClientRect(); return nodes.filter((node) => { const box = node.getBoundingClientRect(); return box.left < around.left || box.right > around.right || box.height > 40 || node.scrollWidth > node.clientWidth + 1 }).map((node) => node.textContent).join() })
+    ok('task: at phone width every button of the dialog is whole', cut === '', cut)
+    await shot('task-narrow')
+    await button('Wieder öffnen').click()
+    await is('task: "Wieder öffnen" takes the tick back', 'false|Kuchen backen||true|17:00')
+    await page.setViewportSize({ width: 1400, height: 900 })
+    // A list that cannot be read is never written over: the dialog is back with the typed text.
+    const file = path.join(profile.vault, 'Hausaufgaben.md')
+    const good = fs.readFileSync(file, 'utf8')
+    await chip.click()
+    await dialog.locator('textarea').fill('Mit Mandeln')
+    fs.writeFileSync(file, good.replace('"tasks"', '"tasks'))
+    await button('Erledigt').click()
+    await dialog.locator('.cal-error').waitFor()
+    ok('task: when it cannot be saved the typed text is still there', await dialog.locator('textarea').inputValue() === 'Mit Mandeln' && fs.readFileSync(file, 'utf8') === good.replace('"tasks"', '"tasks'))
+    fs.writeFileSync(file, good)
+    await button('Erledigt').click()
+    await is('task: and the next click saves both', 'true|Kuchen backen|Mit Mandeln|true|17:00')
+    ok('task: still no other task is touched', others() === before, others())
   })
 
   await part('search', async () => {
@@ -115,7 +232,6 @@ try {
     await search.fill('')
   })
 
-  const openTasks = async () => { if (await page.locator('.homework-board').count()) return; await page.getByRole('button', { name: /Aufgaben: Hausaufgaben/u }).click(); await page.waitForSelector('.homework-card') }
   const edit = page.locator('.homework-edit')
   await part('planner', async () => {
     await openTasks()
