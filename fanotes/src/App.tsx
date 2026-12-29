@@ -1,4 +1,4 @@
-import { originalName, hiddenEntry } from '../electron/windowsNames.mjs'
+import { originalName, originalPath, hiddenEntry } from '../electron/windowsNames.mjs'
 import { detachWorksheet } from './lib/detachWorksheet'
 import {
   Archive,
@@ -700,7 +700,7 @@ const NoteTabButton = memo(function NoteTabButton({
     <div
       ref={tabRef}
       className={`note-tab ${active ? 'active' : ''} ${inSplit ? 'in-split' : ''} ${pinned ? 'is-pinned' : ''} ${preview ? 'is-preview' : ''} ${hold ? `is-${hold}` : ''} ${dropSide ? `drop-${dropSide}` : ''} ${isExternalNotePath(path) ? 'is-outside' : ''}`}
-      title={isExternalNotePath(path) ? (externalNoteTooltip(path) || title) : path}
+      title={isExternalNotePath(path) ? (externalNoteTooltip(path) || title) : originalPath(path)}
       role="presentation"
       draggable
       onDragStart={(event) => {
@@ -13169,7 +13169,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 >
                 <header className="split-pane-head">
                   {splitTab.kind === 'pdf' || isPdfNotePath(splitTab.path) ? <File aria-hidden="true" size={13} /> : <Files aria-hidden="true" size={13} />}
-                  <strong data-i18n-ignore="" title={splitTab.path}>{splitTab.title}</strong>
+                  <strong data-i18n-ignore="" title={originalPath(splitTab.path)}>{splitTab.title}</strong>
                   {splitTab.content !== splitTab.savedContent && <i className="dirty-dot" title={uiText('Noch nicht gespeichert', 'Not saved yet')} />}
                   <button type="button" title="Notizen tauschen (Strg+Umschalt+\)" aria-label="Notizen tauschen" onClick={() => void swapSplitPanes()}><ArrowLeftRight size={14} /></button>
                   <button type="button" title={splitLayout.orientation === 'columns' ? 'Untereinander anordnen' : 'Nebeneinander anordnen'} aria-label={splitLayout.orientation === 'columns' ? 'Untereinander anordnen' : 'Nebeneinander anordnen'} onClick={toggleSplitOrientation}>{splitLayout.orientation === 'columns' ? <Rows2 size={14} /> : <Columns2 size={14} />}</button>
