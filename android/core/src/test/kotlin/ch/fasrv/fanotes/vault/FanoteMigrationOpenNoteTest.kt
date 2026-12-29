@@ -29,9 +29,10 @@ class FanoteMigrationOpenNoteTest {
         val inner = DirectoryVault(root)
         var done = false
         return object : VaultIo by inner {
-            override fun writeVerified(path1: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
-                inner.writeVerified(path1, open, size, sha256)
+            override fun createVerified(path1: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+                val written = inner.createVerified(path1, open, size, sha256)
                 if (!done && path1.startsWith(FANOTE_LEGACY_BACKUP_DIR) && path1.endsWith("/$path")) { done = true; action() }
+                return written
             }
         }
     }

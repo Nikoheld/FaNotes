@@ -2,10 +2,14 @@ package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.FAMD_EXTENSION
 import ch.fasrv.fanotes.famd.noteInkId
+import ch.fasrv.fanotes.famd.inkHasMarks
 import ch.fasrv.fanotes.famd.parseFamd
+import ch.fasrv.fanotes.famd.stripFamdPayload
 import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
 import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
+import ch.fasrv.fanotes.fanote.ENTRY_SIDE_PAGES
 import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
 import ch.fasrv.fanotes.fanote.FanoteEntryData
 import ch.fasrv.fanotes.fanote.FanoteEntryRecord
@@ -48,6 +52,23 @@ const val MIGRATION_SYNC_EVERY = 50
 const val MIGRATION_BUSY_RETRIES = 3
 /** A note saved more recently than this waits for a later pass (desktop parity: NOTE_BUSY_MS). */
 const val MIGRATION_QUIET_MS = 15_000L
+private val HIDDEN_COMMENT = Regex("""<!--\s*fanotes-[\s\S]*?-->""")
+private val LINE_END = Regex("\r?\n")
+
+/** What JavaScript's `\s` and `trim` take for a space: the desktop counts the same lines (Java's `\s` is ASCII only). */
+private const val JS_SPACES = "\t\n\u000B\u000C\r \u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF"
+private val LIST_MARKER = Regex("^(?:[-*+]|\\d+[.)])(?:[$JS_SPACES]+|$)(?:\\[[ xX]](?:[$JS_SPACES]+|$))?")
+private val LETTER_OR_NUMBER = Regex("[\\p{L}\\p{N}]")
+
+/** The lines of [text] as they are compared: trimmed. */
+private fun trimmedLines(text: String): List<String> = text.split(LINE_END).map { line -> line.trim { it in JS_SPACES } }
+
+/**
+ * The lines of [text] that say something about which note it is (rule 1): with a letter or a number, beside a list marker
+ * and its box. Empty boxes, rules and bare markers are in every other note too.
+ */
+internal fun linesThatCount(text: String): List<String> = trimmedLines(text).filter { LETTER_OR_NUMBER.containsMatchIn(LIST_MARKER.replaceFirst(it, "")) }
+
 /** How often one note is written again because it changed under the conversion, before it waits for a later pass. */
 private const val MIGRATION_REWRITES = 4
 
@@ -70,9 +91,19 @@ data class MigrationItem(
     val error: String? = null,
     /** "Convert back" writes the note under this other name, because its own is taken. Written before the first file. */
     val revertTo: String? = null,
+    /** Files of the note whose place holds other bytes by now: the planned ones are only at these backup paths. */
+    val fromBackup: Map<String, String> = emptyMap(),
+    /** Where such a file is in the vault again after the note was given up: at its place, or under a name of its own. */
+    val back: Map<String, String> = emptyMap(),
+    /** The name such a file is about to be written under, listed before it is there: after a kill that copy is known. */
+    val giving: Map<String, String> = emptyMap(),
 )
 
 private const val EARLIER_JOURNAL_NAME = "fanote-migration.json"
+
+/** The names for what cannot go back to its place, as the desktop gives them: handwriting and side pages. */
+private const val OWN_PAGE = "Handschrift"
+private const val OWN_SIDE = "andere Fassung"
 
 /** The [MigrationItem.contentHash] of an archive somebody edited before the journal knew it: it is never this conversion's to replace. */
 private const val EDITED_SINCE = "edited"
@@ -84,6 +115,8 @@ data class MigrationJournal(
     val items: List<MigrationItem>,
     val finishedAt: String? = null,
     val reverted: Boolean = false,
+    /** Planned by a version that removes a note itself first and its `.famd` last; an older one took a PDF's `.famd` first. */
+    val famdLast: Boolean = false,
 ) {
     fun toJson(): String {
         val root = JsonValue.Obj()
@@ -93,6 +126,7 @@ data class MigrationJournal(
         root.put("device", jsonString(device))
         root.put("finishedAt", finishedAt?.let { jsonString(it) } ?: JsonValue.Null)
         root.put("reverted", JsonValue.Bool(reverted))
+        if (famdLast) root.put("famdLast", JsonValue.Bool(true))
         root.put("items", JsonValue.Arr(items.map { item ->
             JsonValue.Obj().apply {
                 put("legacy", JsonValue.Obj(LinkedHashMap(item.legacy.toSortedMap().mapValues { jsonString(it.value) })))
@@ -104,6 +138,9 @@ data class MigrationJournal(
                 put("moved", JsonValue.Arr(item.moved.map { jsonString(it) }.toMutableList()))
                 put("error", item.error?.let { jsonString(it) } ?: JsonValue.Null)
                 item.revertTo?.let { put("revertTo", jsonString(it)) }
+                if (item.fromBackup.isNotEmpty()) put("fromBackup", JsonValue.Obj(LinkedHashMap(item.fromBackup.mapValues { jsonString(it.value) })))
+                if (item.back.isNotEmpty()) put("back", JsonValue.Obj(LinkedHashMap(item.back.mapValues { jsonString(it.value) })))
+                if (item.giving.isNotEmpty()) put("giving", JsonValue.Obj(LinkedHashMap(item.giving.mapValues { jsonString(it.value) })))
             }
         }.toMutableList()))
         return root.stringify()
@@ -124,6 +161,9 @@ data class MigrationJournal(
                     moved = obj.array("moved")?.items.orEmpty().map { (it as JsonValue.Str).value },
                     error = obj.string("error"),
                     revertTo = obj.string("revertTo"),
+                    fromBackup = obj.obj("fromBackup")?.fields?.mapValues { (it.value as JsonValue.Str).value }.orEmpty(),
+                    back = obj.obj("back")?.fields?.mapValues { (it.value as JsonValue.Str).value }.orEmpty(),
+                    giving = obj.obj("giving")?.fields?.mapValues { (it.value as JsonValue.Str).value }.orEmpty(),
                 )
             }
             return MigrationJournal(
@@ -133,6 +173,7 @@ data class MigrationJournal(
                 items = items,
                 finishedAt = root.string("finishedAt"),
                 reverted = root.bool("reverted") ?: false,
+                famdLast = root.bool("famdLast") ?: false,
             )
         }
     }
@@ -237,6 +278,14 @@ class FanoteMigration(
      * is touched. The leader reports its size to the server before the first archive is written.
      */
     fun prepare(): MigrationJournal {
+        lost.clear()
+        // Before anything is read or planned: what would go into another document of the name moves on.
+        val movedOn = leaveStrangers()
+        earlierNotes = null
+        return listForRun().also { unplanned.putAll(movedOn) }
+    }
+
+    private fun listForRun(): MigrationJournal {
         val last = journalForSure()?.takeIf { !it.reverted }
         if (last != null && last.finishedAt == null) return withoutUndone(last)
         if (last != null && last.items.any(::isBegun)) return goOn(last)
@@ -246,6 +295,7 @@ class FanoteMigration(
             startedAt = isoMillis(now()),
             device = deviceName(),
             items = items,
+            famdLast = true,
         )
         // Nothing to convert: nothing is written (a converted vault is checked at every start).
         if (items.isEmpty()) return journal.copy(finishedAt = journal.startedAt)
@@ -277,9 +327,12 @@ class FanoteMigration(
      */
     private fun goOn(last: MigrationJournal): MigrationJournal {
         val begun = last.items.filter(::isBegun)
-        val items = last.items.filter { it.state != MigrationItemState.FAILED && it.state != MigrationItemState.REVERTED }.map { it.copy(error = null) }
+        // A note given up stays listed while what lies at its old place has still to move.
+        val items = last.items.filter {
+            it.state != MigrationItemState.REVERTED && (it.state != MigrationItemState.FAILED || strays(last.id, it).isNotEmpty())
+        }.map { if (it.state == MigrationItemState.FAILED) it else it.copy(error = null) }
         val backedUp = HashMap<String, MutableSet<String>>()
-        for (item in items) for (file in item.moved) item.legacy[file]?.let { backedUp.getOrPut(file) { HashSet() }.add(it) }
+        for (item in items.filter { it.state != MigrationItemState.FAILED }) for (file in item.moved) item.legacy[file]?.let { backedUp.getOrPut(file) { HashSet() }.add(it) }
         val (new, waiting) = plan(begun).partition { item -> item.moved.all { backedUp[it]?.contains(item.legacy[it]) != false } }
         for (item in waiting) unplanned[item.main] = "${item.main} waits for ${begun.first().main}"
         unplanned.keys.removeAll(items.filter { it.state != MigrationItemState.REMOVED }.map { it.main }.toSet())
@@ -425,6 +478,14 @@ class FanoteMigration(
     /** Notes the plan left out because the storage did not answer, and why: the run reports them. */
     private val unplanned = LinkedHashMap<String, String>()
 
+    /** Files that are in neither the vault nor the backup any more -> what the run says about them. */
+    private val lost = LinkedHashMap<String, String>()
+
+    /** In doubt a stroke stays. One that is in no file any more cannot: the note goes on without it, and the run names it. */
+    private fun reportLost(item: MigrationItem, file: String) {
+        lost[file] = "$file as ${item.main} had it is in neither the vault nor the backup any more: the note goes on without it."
+    }
+
     /** Loose text or handwriting the plan found byte for byte in the archive of its name: it goes, it is no second note. */
     private val alreadyHeld = ArrayList<MigrationItem>()
 
@@ -437,6 +498,7 @@ class FanoteMigration(
     /** The plan without the files and names of the notes in [begun]. */
     private fun plan(begun: List<MigrationItem>): List<MigrationItem> {
         unplanned.clear()
+        lists = null
         alreadyHeld.clear()
         besideArchive.clear()
         val excluded = excludedRoots().map { it.trim('/') }.filter { it.isNotEmpty() }
@@ -476,7 +538,32 @@ class FanoteMigration(
             val exact = all.groupBy { it.substringBeforeLast('.') }
             if (exact.count { (_, files) -> files.any { !it.endsWith(FAMD_EXTENSION, true) } } > 1) exact.values else listOf(all)
         }
-        for (group in groups) {
+        // What the notes take from the backup again. A copy of that is no page of its own while nobody changed it.
+        val takenAgain = HashMap<String, MigrationItem>()
+        val copies = HashSet<String>()
+        val unknown = HashSet<String>()
+        // Names whose old handwriting could not move just now -> the note that had it.
+        val blocked = HashMap<String, String>()
+        // Lists that gave no answer: handwriting of any name may be an earlier note's there.
+        val silent = ArrayList<String>()
+        for ((main, given) in givenBack(silent)) {
+            if (main.lowercase() !in taken) continue
+            try {
+                val own = ownAgain(given)
+                if (own == null) {
+                    if (strays(given.migrationId, given.item).isNotEmpty()) blocked[main.substringBeforeLast('.').lowercase()] = main
+                    reportStranger(given)
+                    continue
+                }
+                takenAgain[main] = own
+                for ((file, place) in own.back) if (place != file && hashOf(place) == own.legacy[file]) copies.add(place)
+            } catch (_: NoAnswer) {
+                // Not known now: the copy waits like its note.
+                unknown.add(main)
+                copies.addAll(given.item.back.values + given.item.giving.values)
+            }
+        }
+        for (group in groups.map { group -> group.filterNot { it in copies } }.filter { it.isNotEmpty() }) {
             val md = group.firstOrNull { it.endsWith(".md", true) }
             val markdown = group.firstOrNull { it.endsWith(".markdown", true) }
             val pdf = group.firstOrNull { it.endsWith(".pdf", true) }
@@ -489,15 +576,23 @@ class FanoteMigration(
                 continue
             }
             if (name in unsure) { unplanned[group.first()] = "${group.first()} was not in every listing"; continue }
+            if (silent.isNotEmpty() && (famd != null || pdf != null && exists(pdfSidePagesPath(pdf)))) {
+                unplanned[group.first()] = "${group.first()} waits: ${silent.first()} cannot be read right now"
+                continue
+            }
+            if (name in blocked) { unplanned[group.first()] = "${group.first()} waits: handwriting an earlier ${blocked[name]} had is still at its old place"; continue }
             val before = items.size
             try {
                 val mains = ArrayList<Pair<String, Boolean>>()
                 val famdOwner = famd?.let { famdOwner(prose, pdf, it) }
+                if (famd != null && famdOwner == null && staysLoose(prose, famd)) unplanned[famd] = staysLooseBecause(famd)
                 // The note that owns the .famd keeps the plain name; the other one is numbered.
                 for (main in (prose + listOfNotNull(pdf)).sortedBy { if (it == famdOwner) 0 else 1 }) mains.add(main to (main == famdOwner))
                 if (famdOwner == famd && famd != null) mains.add(famd to true)
                 for ((main, ownsFamd) in mains) {
-                    val family = readFamily(main, index, famdOwner = ownsFamd)
+                    if (main in unknown) throw NoAnswer(main)
+                    val own = takenAgain[main]
+                    val family = readFamily(main, index, famdOwner = ownsFamd && own?.fromBackup?.keys.orEmpty().none { it.endsWith(FAMD_EXTENSION, true) && !it.startsWith(".fanotes/") })
                     if (familyEntryProblem(family) != null) continue
                     val legacy = LinkedHashMap<String, String>()
                     for (file in family.files()) legacy[file] = hashOf(file) ?: throw NoAnswer(file)
@@ -515,16 +610,19 @@ class FanoteMigration(
                         if (legacy.keys != setOf(main) || !mergeRefused(item)) continue
                         // The merge refuses exactly these bytes: the old file becomes a note of its own, where it is seen.
                     }
-                    items.add(
-                        MigrationItem(
-                            legacy = legacy,
-                            main = main,
-                            kind = family.kind.id,
-                            target = freeTarget(main, family.kind),
-                            state = MigrationItemState.PLANNED,
-                            moved = family.movedFiles(),
-                        ),
+                    var item = MigrationItem(
+                        legacy = legacy,
+                        main = main,
+                        kind = family.kind.id,
+                        target = freeTarget(main, family.kind),
+                        state = MigrationItemState.PLANNED,
+                        moved = family.movedFiles(),
                     )
+                    if (own != null) item = item.copy(
+                        legacy = LinkedHashMap(legacy).also { all -> own.fromBackup.keys.forEach { all[it] = own.legacy.getValue(it) } },
+                        moved = (item.moved + own.fromBackup.keys).distinct(), fromBackup = own.fromBackup, back = own.back,
+                    )
+                    items.add(item)
                 }
             } catch (error: NoAnswer) {
                 // The notes of one name are decided together: they all wait for the next run.
@@ -541,6 +639,179 @@ class FanoteMigration(
         return items.map { item ->
             item.copy(moved = item.moved.filter { (shown[it] ?: 0) <= 1 && !shownOutside(outside, it, item.legacy.keys) })
         }
+    }
+
+    /** The last item of a note that was given up or converted back with copies in the vault. [reverted]: converted back. */
+    private class Given(val migrationId: String, val item: MigrationItem, val reverted: Boolean)
+
+    private fun givenBack(silent: MutableList<String>? = null): Map<String, Given> {
+        val journals = listOfNotNull(readJournal()) + earlierJournals(null) { path, why ->
+            // A damaged one stays so and is only named; one that gives no answer can give it next time.
+            unplanned[path] = why
+            if (!why.endsWith("is damaged")) silent?.add(path)
+        }
+        return journals.sortedBy { it.startedAt }.flatMap { journal -> journal.items.map { journal to it } }
+            .associate { (journal, item) -> item.main to Given(journal.id, item, journal.reverted || item.state == MigrationItemState.REVERTED) }
+            .filterValues { (it.item.back.isNotEmpty() || it.item.giving.isNotEmpty()) && (it.reverted || it.item.state == MigrationItemState.FAILED) }
+    }
+
+    /**
+     * What the next plan of a note takes from the backup again: its own files that are not at their place. Null: nothing,
+     * and the copies are pages of their own. Nothing is taken unless the note is still the one they belong to (a PDF with
+     * the planned bytes; a text with them, or one the handwriting of then repeats or names), never a file whose note got
+     * newer handwriting of its own since, and after "convert back" only one whose copy still lies there unchanged.
+     */
+    private fun ownAgain(given: Given): MigrationItem? {
+        val last = given.item
+        val hashes = last.legacy
+        val copies = (last.giving + last.back).filter { (file, place) -> hashOf(place) == hashes[file] }
+        // What somebody deleted at its own place stays deleted.
+        val deleted = last.back.filter { (file, place) -> place == file && !exists(file) }.keys
+        for (file in last.fromBackup.keys) {
+            if (file !in copies && file !in deleted && hashOf(file) != hashes[file] && plannedBytes(given.migrationId, last, file) == null) reportLost(last, file)
+        }
+        var again = last.fromBackup.filter { (file, from) -> file !in deleted && copies[file] != file && hashOf(from) == hashes[file] }
+        if (given.reverted) again = again.filter { (file, _) -> copies[file]?.let { hashOf(it) == hashes[file] } == true }
+        // What was put back at its old place stays listed there: another document can get the name yet.
+        val stayed = copies.filter { (file, place) -> place == file }.keys
+        if (again.isEmpty() && stayed.isEmpty() || !isStillThatNote(given.migrationId, last)) return null
+        again = again.filterKeys { !hasNewerInk(last, it) }
+        return last.copy(fromBackup = again, back = copies.filterKeys { it in again || it in stayed }, giving = emptyMap())
+            .takeIf { again.isNotEmpty() || stayed.isNotEmpty() }
+    }
+
+    /**
+     * Whether the main file of [item] is still the note it was planned as, not another one put under its name. A PDF: the
+     * same bytes. A text may have been edited: the handwriting it had claims it (11.3), or at least half of the lines it
+     * was planned with that say something ([linesThatCount]) are still there. In doubt, no.
+     */
+    private fun isStillThatNote(migrationId: String, item: MigrationItem): Boolean {
+        val planned = item.legacy[item.main] ?: return false
+        val now = hashOf(item.main) ?: return false
+        if (now == planned) return true
+        if (item.kind == FanoteKind.PDF.id) return false
+        val famd = ownFamdOf(item)
+        val had = famd?.let { file -> item.legacy[file]?.let { hash -> item.fromBackup[file]?.takeIf { hashOf(it) == hash } ?: backupOf(migrationId, file, hash) ?: file.takeIf { hashOf(it) == hash } } }
+        if (had != null && claimsFile(item.main, had)) return true
+        val before = linesThatCount(textOf(backupOf(migrationId, item.main, planned) ?: return false) ?: return false)
+        val there = trimmedLines(textOf(item.main) ?: return false).toHashSet()
+        return before.isNotEmpty() && before.count { it in there } * 2 >= before.size
+    }
+
+    /**
+     * The files of [item] that were put back at their old place and lie there untouched while another document has the
+     * name by now: they would go into that one (11.3, rule 4).
+     */
+    private fun strays(migrationId: String, item: MigrationItem): Set<String> {
+        val there = (item.giving + item.back).filter { (file, place) -> place == file && hashOf(file) == item.legacy[file] }.keys
+        return if (there.isEmpty() || !exists(item.main) || isStillThatNote(migrationId, item)) emptySet() else there
+    }
+
+    /** [givenBack] as [ofAnEarlierNote] read it, once a run. */
+    private var earlierNotes: Collection<Given>? = null
+
+    /** Whether [file] was put back for an earlier note of the name and the document there now is another one. */
+    private fun ofAnEarlierNote(file: String): Boolean =
+        (earlierNotes ?: givenBack().values.also { earlierNotes = it }).any { file in strays(it.migrationId, it.item) }
+
+    /** Moves the [strays] of notes that are not converted to names of their own. Returns new place -> what to report. */
+    private fun leaveStrangers(): Map<String, String> {
+        val moved = LinkedHashMap<String, String>()
+        for (given in givenBack().values) {
+            val item = given.item
+            try {
+                val there = strays(given.migrationId, item)
+                if (there.isEmpty()) continue
+                // The file itself is the source, whatever became of its backup: into the backup with it first.
+                backup(given.migrationId, item, there.toList())
+                val from = there.mapNotNull { file -> plannedBytes(given.migrationId, item, file)?.let { file to it } }.toMap()
+                giveBack(given.migrationId, item.copy(fromBackup = item.fromBackup + from), { record(given.migrationId, it) }, only = from.keys) { _, place ->
+                    moved[place] = strangerNotice(item, place)
+                }
+            } catch (error: Exception) {
+                // Open, just saved, or not possible now: the plan lets the notes of the name wait, and the rest goes on.
+                if (error is MigrationKilled) throw error
+            } finally {
+                gate.converted()
+            }
+        }
+        return moved
+    }
+
+    /** Writes [next] into the list it came from, this run's or an earlier one. */
+    private fun record(migrationId: String, next: MigrationItem) {
+        val current = readJournal()?.takeIf { it.id == migrationId }
+        val journal = current ?: io.read(earlierJournalPath(migrationId))?.let { MigrationJournal.parse(it.decodeToString()) } ?: return
+        val index = journal.items.indexOfLast { it.main == next.main }
+        if (index < 0) return
+        val updated = journal.copy(items = journal.items.toMutableList().also { it[index] = next })
+        if (current != null) writeJournal(updated) else io.write(earlierJournalPath(migrationId), updated.toJson().encodeToByteArray())
+    }
+
+    /** The copies of a note whose name has another document by now are pages of their own: the run says so while they lie there. */
+    private fun reportStranger(given: Given) {
+        val item = given.item
+        val copies = (item.giving + item.back).filter { (file, place) -> place != file && hashOf(place) == item.legacy[file] }
+        if (copies.isEmpty() || !exists(item.main) || isStillThatNote(given.migrationId, item)) return
+        for (place in copies.values) unplanned[place] = strangerNotice(item, place)
+    }
+
+    private fun strangerNotice(item: MigrationItem, place: String) = "${item.main} is another note now. Handwriting the earlier one had is $place."
+
+    /**
+     * Another document has the name of the note of [item] by now: the handwriting and side pages of the earlier one that are
+     * not at their place (in the backup only, or removed by this conversion) become pages of their own, and [item] no longer
+     * names them. [item] as it is else.
+     */
+    private fun withoutStrangers(migrationId: String, item: MigrationItem, record: (MigrationItem) -> Unit): MigrationItem {
+        // A file that is gone while nothing was removed yet (PLANNED) was deleted by somebody: it does not come back.
+        val away = item.legacy.keys.filter {
+            it != item.main && it.endsWith(FAMD_EXTENSION, true) &&
+                (it in item.fromBackup || item.back[it] == it || item.giving[it] == it || item.state != MigrationItemState.PLANNED && isGone(it))
+        }
+        if (away.isEmpty() || !exists(item.main) || isStillThatNote(migrationId, item)) return item
+        // One that lies at its old place with the planned bytes is its own source.
+        backup(migrationId, item, away.filter { hashOf(it) == item.legacy[it] })
+        val from = away.mapNotNull { file -> plannedBytes(migrationId, item, file)?.let { file to it } }.toMap()
+        val given = giveBack(migrationId, item.copy(fromBackup = item.fromBackup + from), record, stranger = true, only = from.keys) { _, _ -> }
+        val placed = from.keys.filter { liesInVault(given, it) }.toSet()
+        for (file in placed) given.back.getValue(file).let { unplanned[it] = strangerNotice(item, it) }
+        return given.copy(
+            legacy = LinkedHashMap(item.legacy - placed), moved = item.moved - placed,
+            fromBackup = item.fromBackup - placed, back = given.back - placed, giving = given.giving - placed,
+        )
+    }
+
+    /** Whether the own place of [file] holds other handwriting of the note of [item] than the one it was planned with. */
+    private fun hasNewerInk(item: MigrationItem, file: String): Boolean {
+        val now = hashOf(file) ?: return false
+        if (now == item.legacy[file]) return false
+        // Side pages name their PDF by their path.
+        if (file.startsWith(PDF_SIDE_DIR)) return true
+        // A drawing with typed text is never the PDF's; beside a text it may be the text's, and in doubt it counts.
+        return if (item.kind == FanoteKind.PDF.id) hasNoTypedText(file) && textsBeside(file).none { claimsFile(it, file) } && !ofConvertedText(file)
+        else claimsFile(item.main, file) || !hasNoTypedText(file)
+    }
+
+    /** Whether the copy the list names for [file] is really there, with the bytes the note was planned with. */
+    private fun liesInVault(item: MigrationItem, file: String): Boolean = item.back[file]?.let { hashOf(it) == item.legacy[file] } == true
+
+    /**
+     * [item], not written yet, without what it would read from the backup although the note has newer handwriting of its own
+     * by now. The older one gets a page of its own before the list forgets it, also when no copy was ever made.
+     */
+    private fun withNewerInk(migrationId: String, item: MigrationItem, record: (MigrationItem) -> Unit): MigrationItem {
+        if (item.state != MigrationItemState.PLANNED || item.contentHash != null || !exists(item.main)) return item
+        val newer = item.fromBackup.keys.filter { hasNewerInk(item, it) }.toSet()
+        if (newer.isEmpty()) return item
+        val given = giveBack(migrationId, item, record, only = newer) { _, place ->
+            unplanned[place] = "${item.main} has newer handwriting. The earlier one is now $place."
+        }
+        // With no bytes of it left anywhere there is nothing to keep the note waiting for.
+        val done = newer.filter { liesInVault(given, it) || archiveHolds(given, it) || plannedBytes(migrationId, given, it) == null }.toSet()
+        val legacy = LinkedHashMap(given.legacy)
+        for (file in done) legacy[file] = hashOf(file) ?: throw NoAnswer(file)
+        return given.copy(legacy = legacy, fromBackup = given.fromBackup - done, back = given.back - done, giving = given.giving - done)
     }
 
     /** A PDF, a page or a `.markdown` note called like the calendar or the task list in the main folder. */
@@ -744,11 +1015,88 @@ class FanoteMigration(
      * The .famd belongs to the text whose prose it mirrors, else to the PDF, else to the first text (11.3 collisions; the
      * desktop has the same rule in `companionOwnerOf`). Null: it was made on a PDF that is not here (copied before it) and
      * is no drawing of the text beside it, so it stays loose until its PDF comes (desktop: `waitsForPdf`).
+     *
+     * One that a converted note of the other kind holds byte for byte is what is left of that note (a run elsewhere stopped
+     * between its two deletes): it is named as its own owner, and goes as already held.
      */
     private fun famdOwner(prose: List<String>, pdf: String?, famd: String): String? = when {
-        prose.isEmpty() -> pdf ?: famd.takeUnless { madeOnPdf(famd) && besideConvertedText(famd) }
-        pdf == null && prose.size == 1 -> prose.first().takeUnless { madeOnPdf(famd) && !mirrors(it, famd) }
-        else -> prose.firstOrNull { mirrors(it, famd) } ?: pdf ?: prose.first().takeUnless { madeOnPdf(famd) }
+        staysLoose(prose, famd) -> null
+        prose.isEmpty() -> pdf?.takeUnless { isLeftover(famd, ofPdf = false) } ?: famd.takeUnless { madeOnPdf(famd) && besideConvertedText(famd) }
+        pdf == null && prose.size == 1 -> when {
+            mirrors(prose.first(), famd) -> prose.first()
+            isLeftover(famd, ofPdf = true) -> famd
+            else -> prose.first().takeUnless { madeOnPdf(famd) }
+        }
+        else -> prose.firstOrNull { mirrors(it, famd) }
+            ?: pdf?.takeUnless { isLeftover(famd, ofPdf = false) }
+            ?: prose.first().takeUnless { madeOnPdf(famd) }
+    }
+
+    /**
+     * Ink that is no other note's to take, so it stays where it is (FANOTE_FORMAT.md 11.3): beside a converted PDF, one
+     * no note claims, and beside a PDF of the name, one a converted text note claims. What an archive holds byte for byte
+     * is a leftover, not this. Without a PDF, ink saved for a converted note becomes a note of its own, as before.
+     */
+    private fun staysLoose(prose: List<String>, famd: String): Boolean =
+        prose.none { claimsFile(it, famd) } &&
+            (ofConvertedPdf(famd) || ofConvertedText(famd) && (exists(famd.substringBeforeLast('.') + ".pdf") || convertedPdf(famd))) &&
+            !isLeftover(famd, ofPdf = true) && !isLeftover(famd, ofPdf = false)
+
+    private fun staysLooseBecause(famd: String) =
+        "$famd is handwriting of a note that is converted already, or of none that can be told: it stays as it is."
+
+    /** The lists of this and of earlier runs, read once. */
+    private var lists: List<MigrationJournal>? = null
+
+    private fun convertedItems(main: String): List<MigrationItem> =
+        (lists ?: (listOfNotNull(readJournal()?.takeUnless { it.reverted }) + earlierJournals(null) { _, _ -> }).also { lists = it })
+            .flatMap { it.items }.filter { it.main.equals(main, true) && (isBegun(it) || it.state == MigrationItemState.REMOVED) }
+
+    /** The archives a conversion gives the name of [file]: `X.fanote`, `X (PDF).fanote`, `X (2).fanote`, `X (PDF 2).fanote`. */
+    private fun archivesBeside(file: String): List<String> {
+        val stem = file.substringBeforeLast('.')
+        fun numbered(label: String) = generateSequence(2) { it + 1 }.map { "$stem ($label$it)$FANOTE_EXTENSION" }.takeWhile(::exists)
+        return (sequenceOf("$stem$FANOTE_EXTENSION", "$stem (PDF)$FANOTE_EXTENSION").filter(::exists) + numbered("") + numbered("PDF ")).toList()
+    }
+
+    /** Whether [famd] repeats the text of a converted text note of this name, or carries its ink line: then it is that note's. */
+    private fun ofConvertedText(famd: String): Boolean {
+        val stem = famd.substringBeforeLast('.')
+        val listed = (convertedItems("$stem.md") + convertedItems("$stem.markdown")).map { it.target }.filter(::exists)
+        val archives = (archivesBeside(famd) + listed).distinct()
+        if (archives.isEmpty()) return false
+        val text = textOf(famd) ?: return false
+        return archives.any { path -> ofArchive(path) { it.kind == FanoteKind.MARKDOWN && claims(it.read(ENTRY_NOTE_MD).decodeToString(), text) } == true }
+    }
+
+    /** The PDF of the name of [file] is gone and went into an archive: by a list, or by an archive with a name a conversion gives. */
+    private fun convertedPdf(file: String): Boolean {
+        val pdf = file.substringBeforeLast('.') + ".pdf"
+        // An archive that cannot be read may be the PDF's.
+        return !exists(pdf) && (convertedItems(pdf).isNotEmpty() || archivesBeside(file).any { path -> ofArchive(path) { it.kind == FanoteKind.PDF } != false })
+    }
+
+    /** Whether [famd] has no typed text and the PDF of its name is converted. Whether a note claims it is asked apart. */
+    private fun ofConvertedPdf(famd: String): Boolean = hasNoTypedText(famd) && convertedPdf(famd)
+
+    private fun hasNoTypedText(famd: String): Boolean =
+        textOf(famd)?.let { stripFamdPayload(it).replace(HIDDEN_COMMENT, "").isBlank() } == true
+
+    /** The `.famd` text [famd] repeats the note's [prose], or carries its ink line. */
+    private fun claims(prose: String, famd: String): Boolean {
+        if (famdMirrors(prose, famd)) return true
+        val id = noteInkId(prose) ?: return false
+        return noteInkId(stripFamdPayload(famd)) == id || runCatching { parseFamd(famd, unpackPoints = false).payload?.obj("ink")?.string("id") }.getOrNull() == id
+    }
+
+    private fun claimsFile(prosePath: String, famdPath: String): Boolean {
+        return claims(textOf(prosePath) ?: return false, textOf(famdPath) ?: return false)
+    }
+
+    /** Whether a converted note of this name, a PDF or else a text note, holds [famd] byte for byte. */
+    private fun isLeftover(famd: String, ofPdf: Boolean): Boolean {
+        val hash = hashOf(famd) ?: return false
+        return archivesBeside(famd).any { path -> ofArchive(path) { (it.kind == FanoteKind.PDF) == ofPdf && ENTRY_NOTE_FAMD in it.names && it.sha256Of(ENTRY_NOTE_FAMD) == hash } == true }
     }
 
     private fun mirrors(prosePath: String, famdPath: String): Boolean {
@@ -801,9 +1149,14 @@ class FanoteMigration(
             }
         }
         var journal = prepare()
+        olderList = !journal.famdLast
         removeAlreadyHeld(journal.id)
         uniteWithArchives(journal.id)
-        if (journal.items.isEmpty()) return MigrationReport(0, 0, unplanned.toList(), finished = true, aliases = emptyMap())
+        if (journal.items.isEmpty()) {
+            reportLooseSidePages(emptyList())
+            unmarkKept()
+            return MigrationReport(0, 0, unplanned.toList() + lost.toList(), finished = true, aliases = emptyMap())
+        }
         val items = journal.items.toMutableList()
         // Notes a killed run wrote without saving that in the journal, all of them before the first one goes on: whose
         // .famd it is depends on it, also for a note of the same name that gets its turn earlier.
@@ -913,6 +1266,39 @@ class FanoteMigration(
         items.addAll(left)
         dropped.clear()
         var done = !stopped && items.all { it.state == MigrationItemState.REMOVED || it.state == MigrationItemState.FAILED || it.error != null }
+        // A note given up may have handwriting in the backup only: the last thing, and until it is done the run stays open.
+        for ((index, item) in items.withIndex()) {
+            if (item.state != MigrationItemState.FAILED) continue
+            try {
+                val others = items.filterIndexed { other, _ -> other != index }
+                val record = { next: MigrationItem ->
+                    items[index] = next
+                    journal = journal.copy(items = items.toList())
+                    writeJournal(journal)
+                }
+                items[index] = giveBack(journal.id, noteOwn(journal.id, item, others), record) { _, place ->
+                    unplanned[place] = "${item.main} could not be converted. Handwriting it had is now $place."
+                }
+            } catch (error: Exception) {
+                if (error is MigrationKilled) throw error
+                unplanned[item.main] = error.message.orEmpty()
+                done = false
+            } finally {
+                gate.converted()
+            }
+        }
+        // Handwriting and side pages saved after their note was converted stay where they are, and the run says so.
+        for (item in items.filter { it.state == MigrationItemState.REMOVED }) {
+            val famd = item.main.substringBeforeLast('.') + FAMD_EXTENSION
+            if (items.any { it.state != MigrationItemState.REMOVED && famd in it.legacy }) continue
+            try {
+                if (exists(famd) && staysLoose(textsBeside(famd), famd)) unplanned[famd] = staysLooseBecause(famd)
+            } catch (error: NoAnswer) {
+                unplanned[famd] = error.message.orEmpty()
+            }
+        }
+        reportLooseSidePages(items)
+        unmarkKept()
         val aliases = items.filter { it.state == MigrationItemState.REMOVED && it.target != it.main.substringBeforeLast('.') + FANOTE_EXTENSION }
             .associate { it.main to it.target }
         if (done) {
@@ -932,7 +1318,7 @@ class FanoteMigration(
         return MigrationReport(
             converted = items.count { it.state == MigrationItemState.REMOVED },
             skipped = open.size,
-            failed = items.filter { it.state == MigrationItemState.FAILED || it.error != null }.map { it.main to (it.error ?: "") } + unplanned.toList(),
+            failed = items.filter { it.state == MigrationItemState.FAILED || it.error != null }.map { it.main to (it.error ?: "") } + unplanned.toList() + lost.toList(),
             finished = done,
             aliases = aliases,
         )
@@ -952,7 +1338,7 @@ class FanoteMigration(
     /** Every path an editor or a save may hold of the note of [item], also of files that were not there at the plan. */
     private fun namesOf(item: MigrationItem): Set<String> {
         val stem = item.main.substringBeforeLast('.')
-        return NOTE_EXTENSIONS.mapTo(HashSet()) { stem + it } + pdfSidePagesPath(item.main) + item.main + item.target + item.legacy.keys
+        return NOTE_EXTENSIONS.mapTo(HashSet()) { stem + it } + pdfSidePagesPath(item.main) + item.main + item.target + item.legacy.keys + item.back.values + item.giving.values
     }
 
     /**
@@ -964,7 +1350,8 @@ class FanoteMigration(
     }
 
     /** True while the archive of [item] is not written and its files are no longer the ones it was planned with. */
-    private fun changedSince(item: MigrationItem) = item.state == MigrationItemState.PLANNED && item.legacy.any { (file, hash) -> hashOf(file) != hash }
+    /** Not counting what the note reads from the backup: its place in the vault is another note's by now. */
+    private fun changedSince(item: MigrationItem) = item.state == MigrationItemState.PLANNED && item.legacy.any { (file, hash) -> file !in item.fromBackup && hashOf(file) != hash }
 
     /** Files without a time (some providers do not tell it), as they were when their note was left for the next pass. */
     private val timeless = HashMap<String, String>()
@@ -1011,13 +1398,24 @@ class FanoteMigration(
         /** Still the `.famd` of [it]: a converted note has none in the vault, and one made after its text went may be the PDF's. */
         fun holds(it: MigrationItem): Boolean = when {
             famd !in it.legacy || it.main == famd || it.state == MigrationItemState.REMOVED -> false
+            newFamd(migrationId, it) != null -> false
             !isGone(it.main) -> true
             // A killed run may have written its archive already: that note says so itself, when it gets its turn.
             it.state == MigrationItemState.PLANNED -> if (it !== item && exists(it.target)) throw NoAnswer(it.target) else false
-            else -> it.main.endsWith(".pdf", true) || present(".pdf").isEmpty() || hash(famd) == it.legacy[famd] || mirrors(backupPath(migrationId, it.main), famd)
+            else -> it.main.endsWith(".pdf", true) || present(".pdf").isEmpty() || hash(famd) == it.legacy[famd] || mirroredBefore(migrationId, it, famd)
+        }
+        /**
+         * A PDF whose archive has no handwriting yet takes what is made while its conversion is not done (11.6: begun
+         * while the import ran), also when a run that was killed has removed it already.
+         */
+        fun begunMeanwhile() = item.main.takeIf {
+            item.kind == FanoteKind.PDF.id && item.contentHash != null && famd !in item.legacy &&
+                present(".md", ".markdown").none { claimsFile(it, famd) } && !ofConvertedText(famd)
         }
         val owner = if (if (famd in item.legacy) isGone(famd) else !exists(famd)) null else {
-            (others + item).firstOrNull(::holds)?.main ?: famdOwner(present(".md", ".markdown"), present(".pdf").firstOrNull(), famd)
+            // A page on its way that an earlier note had: a document that arrived during the run is another one.
+            (others + item).firstOrNull(::holds)?.main ?: begunMeanwhile() ?: famd.takeIf { item.main == famd && ofAnEarlierNote(famd) }
+                ?: famdOwner(present(".md", ".markdown"), present(".pdf").firstOrNull(), famd)
         }
         // A text arrived beside handwriting that is not its own: that waits for its PDF now.
         if (owner == null && item.main == famd) return null
@@ -1038,7 +1436,14 @@ class FanoteMigration(
         }
         // A worksheet that was kept (shown by several notes) stays kept.
         val keptBefore = item.legacy.keys.filter { it.startsWith(WORKSHEETS_DIR) && it !in item.moved }.toSet()
-        return item.copy(main = main, kind = family.kind.id, legacy = legacy, moved = family.movedFiles().filter { it in legacy && it !in keptBefore })
+        // What is read from the backup is no file of the vault (nothing puts it at its place), and what only that shows is
+        // not found by looking at the vault: both stay as planned.
+        val fromBackup = if (item.fromBackup.isEmpty()) emptyList() else item.legacy.keys.filter {
+            it !in legacy && (it in item.fromBackup && isGone(it) && plannedBytes(migrationId, item, it) != null || it.startsWith(WORKSHEETS_DIR) && hash(it) == item.legacy[it])
+        }
+        for (file in fromBackup) legacy[file] = item.legacy.getValue(file)
+        val moved = family.movedFiles().filter { it in legacy && it !in keptBefore } + fromBackup.filter { it in item.moved }
+        return item.copy(main = main, kind = family.kind.id, legacy = legacy, moved = moved.distinct())
     }
 
     /**
@@ -1047,6 +1452,8 @@ class FanoteMigration(
      * be converted without them. Null when the archive holds all there is.
      */
     private fun replan(migrationId: String, item: MigrationItem, others: List<MigrationItem>): MigrationItem? {
+        newFamd(migrationId, item)?.let { return besideNewFamd(migrationId, item, others, it) }
+        if (newSidePages(item) != null) return null
         val now = current(migrationId, item, others, last = true) ?: return null
         val newer = now.legacy.filter { (file, hash) -> item.legacy[file] != hash }
         if (newer.isEmpty()) return null
@@ -1055,11 +1462,333 @@ class FanoteMigration(
         return current(migrationId, item, others)?.takeIf { it.main in it.legacy }?.copy(state = MigrationItemState.PLANNED)
     }
 
-    /** Writes a removed legacy file again: from the backup, else from the archive. A file somebody wrote there meanwhile stays. */
+    /**
+     * The side pages of [item] when they were saved after its PDF went and do not hold everything the archive has, or the
+     * archive is not the one made here any more: they stay loose (FANOTE_FORMAT.md 11.3), else null.
+     */
+    private fun newSidePages(item: MigrationItem): String? {
+        if (item.kind != FanoteKind.PDF.id || item.state != MigrationItemState.WRITTEN && item.state != MigrationItemState.VERIFIED) return null
+        val side = pdfSidePagesPath(item.main)
+        val hash = hashOf(side) ?: return null
+        if (hash == item.legacy[side] || !isGone(item.main)) return null
+        return side.takeUnless { ownArchive(item) && holdsAll(item, side, ENTRY_SIDE_PAGES) }
+    }
+
+    /**
+     * [item] planned again because another of its files changed, while its `.famd` path holds a file that is not its own:
+     * the note keeps its handwriting, with the bytes it was planned with, and the new file stays loose
+     * (FANOTE_FORMAT.md 11.3). Null when nothing else changed.
+     */
+    private fun besideNewFamd(migrationId: String, item: MigrationItem, others: List<MigrationItem>, famd: String): MigrationItem? {
+        val now = if (exists(item.main)) {
+            for (file in item.moved) if (isGone(file)) putBack(migrationId, item, file)
+            current(migrationId, item, others, last = true)?.takeIf { it.main == item.main && it.main in it.legacy } ?: return null
+        } else {
+            // A PDF that went: its side pages can still be saved, and go into its archive when they hold all it has.
+            if (item.kind != FanoteKind.PDF.id || !ownArchive(item)) return null
+            val side = pdfSidePagesPath(item.main)
+            val hash = hashOf(side) ?: return null
+            if (hash == item.legacy[side] || !holdsAll(item, side, ENTRY_SIDE_PAGES)) return null
+            item.copy(legacy = LinkedHashMap(item.legacy).also { it[side] = hash }, moved = (item.moved + side).distinct())
+                .also { backup(migrationId, it, listOf(side)) }
+        }
+        val changed = now.legacy.filter { (file, hash) -> file != famd && item.legacy[file] != hash }
+        if (changed.isEmpty()) return null
+        waitUnlessSettled(changed)
+        val legacy = LinkedHashMap(now.legacy).also { it[famd] = item.legacy.getValue(famd) }
+        return now.copy(legacy = legacy, moved = (now.moved + famd).distinct(), state = MigrationItemState.PLANNED)
+    }
+
+    /** Set by [run]: the list was planned by a version that did not take the `.famd` last. */
+    private var olderList = false
+
+    /** The archives this run wrote itself. */
+    private val writtenHere = HashSet<String>()
+
+    /**
+     * The `.famd` of [item] when the one in the vault is not the one the note was planned with but a new file, else null
+     * (desktop `newHandwriting`). A run removes the note itself first and its `.famd` last, so without the note its own one
+     * is gone or about to go, and what is there now was made since: by the other note of this name, or by the sync. It is
+     * also new when it repeats the text of the other note. A list of an older version took the `.famd` of a PDF first, with
+     * the PDF still there, so for a note whose archive such a run wrote any other bytes count as new.
+     *
+     * A new one must not get into the archive, which has the note's own (as the backup does), and the archive must not be
+     * made again because of it: the handwriting in it would be in the vault no more. It stays where it is and is converted
+     * as what it is.
+     */
+    private fun newFamd(migrationId: String, item: MigrationItem): String? {
+        val famd = item.legacy.keys.firstOrNull { it.endsWith(FAMD_EXTENSION, true) && !it.startsWith(".fanotes/") && it != item.main } ?: return null
+        val found = hashOf(famd)
+        if (famd in item.fromBackup) return famd.takeIf { found != item.legacy[famd] }
+        if (found == null || found == item.legacy[famd]) return null
+        // Also a note planned again after its archive was written.
+        val written = item.contentHash != null
+        // An older run may have taken the .famd already. While all else is there, only a file that lost nothing is an edit.
+        if (olderList && written && item.target !in writtenHere &&
+            !(item.moved.none(::isGone) && isStillItsFamd(migrationId, item, famd) && ownArchive(item) && holdsAll(item, famd, ENTRY_NOTE_FAMD))
+        ) return famd
+        return famd.takeIf { isGone(item.main) || !isStillItsFamd(migrationId, item, famd) }
+    }
+
+    private fun textsBeside(famd: String): List<String> =
+        listOf(".md", ".markdown").map { famd.substringBeforeLast('.') + it }.filter(::exists)
+
+    /** Whether the changed [famd] beside the note of [item] is still its handwriting, and not that of the other one. */
+    private fun isStillItsFamd(migrationId: String, item: MigrationItem, famd: String): Boolean {
+        val texts = textsBeside(famd)
+        if (item.main.endsWith(".pdf", true)) return hasNoTypedText(famd) && texts.none { claimsFile(it, famd) } && !ofConvertedText(famd)
+        if (item.main in texts && claimsFile(item.main, famd) || mirroredBefore(migrationId, item, famd)) return true
+        // Beside a PDF, or where one went, ink that does not repeat the text is not the text's.
+        return !exists(famd.substringBeforeLast('.') + ".pdf") && !ofConvertedPdf(famd) && texts.none { it != item.main && mirrors(it, famd) }
+    }
+
+    /** Whether [famd] repeats the text [item] had when its files were looked at, or carries its ink line. */
+    private fun mirroredBefore(migrationId: String, item: MigrationItem, famd: String): Boolean {
+        val hash = item.legacy[item.main] ?: return false
+        return backupOf(migrationId, item.main, hash)?.let { claimsFile(it, famd) } == true
+    }
+
+    /**
+     * A file of [item] stays in the vault when a new `.famd` beside it belongs with it, so that both become one note: the
+     * PDF and its side pages with a drawing that no text claims (it was made on them), a text with the drawing that
+     * repeats it. Only an older list leaves such a state.
+     */
+    private fun isStillNeeded(migrationId: String, item: MigrationItem, file: String): Boolean {
+        val pdf = item.kind == FanoteKind.PDF.id
+        if (file != item.main && !(pdf && file.startsWith(PDF_SIDE_DIR))) return false
+        if (isGone(item.main)) return false
+        val famd = newFamd(migrationId, item)?.takeIf(::exists) ?: return false
+        return if (pdf) hasNoTypedText(famd) && textsBeside(famd).none { mirrors(it, famd) } && !ofConvertedText(famd) else mirrors(file, famd)
+    }
+
+    /** The note itself goes first, its `.famd` last (desktop order): without the note, a `.famd` found there is a new one. */
+    private fun removalOrder(item: MigrationItem): List<String> = item.moved.sortedBy {
+        when {
+            it == item.main -> 0
+            it.endsWith(FAMD_EXTENSION, true) && !it.startsWith(".fanotes/") -> 2
+            else -> 1
+        }
+    }
+
+    /**
+     * What the archive of [item] is written from besides the files in the vault, when a new `.famd` lies there: the planned
+     * bytes of it and of the files that went, from the backup (desktop `loadBytes`).
+     */
+    private fun ownFromBackup(migrationId: String, item: MigrationItem): Map<String, String> {
+        val famd = newFamd(migrationId, item) ?: return emptyMap()
+        if (!exists(item.main) && item.contentHash == null) return emptyMap()
+        val kept = item.legacy.filter { (file, hash) -> hashOf(file) != hash }.keys
+        // The new .famd and files a run removed. Anything else that differs is an edit and is looked at again, but beside
+        // a PDF that went: there the planned bytes count, and what was saved since stays loose.
+        if (exists(item.main) && kept.any { it != famd && !isGone(it) }) return emptyMap()
+        return kept.associateWith { plannedBytes(migrationId, item, it) ?: return emptyMap() }
+    }
+
+    /** Where the bytes [file] was planned with are: in the backup, else taken out of the archive written before into it. */
+    private fun plannedBytes(migrationId: String, item: MigrationItem, file: String): String? {
+        val hash = item.legacy[file] ?: return null
+        item.fromBackup[file]?.takeIf { hashOf(it) == hash }?.let { return it }
+        backupOf(migrationId, file, hash)?.let { return it }
+        val name = familyOfItem(item).entryMap().entries.firstOrNull { it.value == file }?.key ?: return null
+        workDir.mkdirs()
+        val temp = File(workDir, "migration-${java.util.UUID.randomUUID()}.tmp")
+        try {
+            if (ofArchive(item.target) { archive -> name in archive.names && FileOutputStream(temp).use { archive.copyTo(name, it) } == hash } != true) return null
+            val path = backupPaths(migrationId, file).first { !exists(it) }
+            return path.takeIf { io.createVerified(it, { FileInputStream(temp) }, temp.length(), hash) }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    /** Whether [file] holds everything the [entry] of the archive of [item] has (also: the archive has no such entry). */
+    private fun holdsAll(item: MigrationItem, file: String, entry: String): Boolean {
+        val now = textOf(file) ?: return false
+        return ofArchive(item.target) { entry !in it.names || famdHoldsAll(it.read(entry).decodeToString(), now) } == true
+    }
+
+    /** What stays in the vault is not to be deleted elsewhere, whatever a cut-off run had announced for its path. */
+    private fun unmarkKept() {
+        for (file in unplanned.keys) if (runCatching { io.exists(file) }.getOrDefault(false)) hooks.legacyRestored(file)
+    }
+
+    /**
+     * Side pages saved for a PDF after it was converted stay where they are (FANOTE_FORMAT.md 11.3). Android shows side
+     * pages nowhere, so they also become a page of handwriting in the list, once, and the run reports them.
+     */
+    private fun reportLooseSidePages(items: List<MigrationItem>) {
+        fun find(folder: String): List<String> = look(folder) { io.list(folder) }.flatMap { if (it.directory) find(it.path) else listOf(it.path) }
+        try {
+            for (side in find(PDF_SIDE_DIR.trimEnd('/')).filter { it.endsWith(".pdf$FAMD_EXTENSION", true) }) {
+                val pdf = side.removePrefix(PDF_SIDE_DIR).removeSuffix(FAMD_EXTENSION)
+                if (items.any { it.state != MigrationItemState.REMOVED && side in it.legacy } || !convertedPdf(pdf)) continue
+                val hash = hashOf(side) ?: continue
+                // The archive has exactly these.
+                if (archivesBeside(pdf).any { path -> ofArchive(path) { ENTRY_SIDE_PAGES in it.names && it.sha256Of(ENTRY_SIDE_PAGES) == hash } == true }) continue
+                unplanned[side] = "Side pages of $pdf were saved after it was converted: they are not in its archive and stay as they are." +
+                    showSidePages(pdf, side, hash)?.let { " A copy to look at is the page $it." }.orEmpty()
+            }
+        } catch (error: NoAnswer) {
+            unplanned[PDF_SIDE_DIR] = error.message.orEmpty()
+        }
+    }
+
+    /** The page made from the side pages [side]; its path is remembered, so one that was renamed or deleted is not made again. */
+    private fun showSidePages(pdf: String, side: String, hash: String): String? {
+        val shown = "$FANOTE_LEGACY_BACKUP_DIR/shown-side-pages/$hash"
+        look(shown) { io.read(shown) }?.let { return it.decodeToString() }
+        val stem = pdf.substringBeforeLast('.')
+        val page = sidePagesAsHandwriting(textOf(side) ?: return null, stem.substringAfterLast('/'))?.encodeToByteArray() ?: return null
+        val sha = streamSha256(page.inputStream()).first
+        val path = "$stem (Konflikt ${sha.take(8)})$FAMD_EXTENSION"
+        if (!exists(path) && !io.createVerified(path, { page.inputStream() }, page.size.toLong(), sha)) return null
+        io.write(shown, path.encodeToByteArray())
+        return path
+    }
+
+    private fun ownFamdOf(item: MigrationItem): String? =
+        item.legacy.keys.firstOrNull { it.endsWith(FAMD_EXTENSION, true) && !it.startsWith(".fanotes/") && it != item.main }
+
+    /** The entry of an archive that holds [file] of a note. */
+    private fun entryOf(file: String) = if (file.startsWith(PDF_SIDE_DIR)) ENTRY_SIDE_PAGES else ENTRY_NOTE_FAMD
+
+    private fun archiveHolds(item: MigrationItem, file: String): Boolean =
+        ofArchive(item.target) { entryOf(file) in it.names && it.sha256Of(entryOf(file)) == item.legacy[file] } == true
+
+    /**
+     * [item] with the handwriting and side pages it has only in the backup by now noted as such: its `.famd` place holds
+     * another note's file, or that note took it, or its side pages were saved over after its PDF went.
+     */
+    private fun noteOwn(migrationId: String, item: MigrationItem, others: List<MigrationItem>): MigrationItem {
+        val taken = ArrayList<String>()
+        ownFamdOf(item)?.let { famd ->
+            val gone = hashOf(famd) == null && others.any { other -> other.legacy[famd]?.let { it != item.legacy[famd] } == true }
+            if (gone || newFamd(migrationId, item) != null) taken.add(famd)
+        }
+        val side = pdfSidePagesPath(item.main)
+        if (side in item.legacy && isGone(item.main) && hashOf(side) != item.legacy[side]) taken.add(side)
+        for (file in (taken + item.fromBackup.keys).distinct()) {
+            if (hashOf(file) != item.legacy[file] && plannedBytes(migrationId, item, file) == null) reportLost(item, file)
+        }
+        val found = taken.filter { it !in item.fromBackup }.mapNotNull { file -> backupOf(migrationId, file, item.legacy.getValue(file))?.let { file to it } }
+        return if (found.isEmpty()) item else item.copy(fromBackup = item.fromBackup + found)
+    }
+
+    /** Whether the handwriting [text] at the note's own place would be taken for the note's, and not for that of the other one. */
+    private fun knownAsOwn(item: MigrationItem, text: String): Boolean {
+        if (item.kind == FanoteKind.PDF.id) return stripFamdPayload(text).replace(HIDDEN_COMMENT, "").isBlank()
+        if (claims(textOf(item.main) ?: "", text)) return true
+        val pdf = item.main.substringBeforeLast('.') + ".pdf"
+        return !exists(pdf) && !convertedPdf(pdf)
+    }
+
+    /** The names a file of [item] can get in the vault, the best one first. */
+    private fun placesFor(item: MigrationItem, file: String, text: String, stranger: Boolean): Sequence<String> = sequence {
+        val side = file.startsWith(PDF_SIDE_DIR)
+        // Beside another document of the name it would be taken for that one's.
+        if (!stranger && (side || knownAsOwn(item, text))) yield(file)
+        val folder = item.main.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+        // Room for the label, also for the name of the archive it becomes.
+        var stem = item.main.substringAfterLast('/').substringBeforeLast('.')
+        while (stem.toByteArray().size > 200) stem = stem.substring(0, stem.offsetByCodePoints(stem.length, -1))
+        for (number in 1..999) {
+            val name = "$folder$stem (${if (side) OWN_SIDE else OWN_PAGE}${if (number == 1) "" else " $number"})"
+            if (side) yield("$PDF_SIDE_DIR$name.pdf$FAMD_EXTENSION")
+            else if ((NOTE_EXTENSIONS - FAMD_EXTENSION + FANOTE_EXTENSION).none { exists(name + it) }) yield(name + FAMD_EXTENSION)
+        }
+    }
+
+    /**
+     * A note that is not converted after all: what it has from the backup only goes back into the vault, to its place, or
+     * under a name of its own when another file is there. Nothing is written over, and what an archive holds or what was
+     * put there once is not put there again. [record] writes the list, with the name before the file is there; [placed] is
+     * told every name that is not the file's own. With another document under the name of the note ([stranger]) no file
+     * goes to its own place, and what the archive holds comes back too: that archive is written anew.
+     */
+    private fun giveBack(
+        migrationId: String,
+        item: MigrationItem,
+        record: (MigrationItem) -> Unit,
+        stranger: Boolean = false,
+        only: Set<String>? = null,
+        placed: (String, String) -> Unit,
+    ): MigrationItem {
+        unmarkCopies(item)
+        var next = item
+        val another by lazy { stranger || exists(item.main) && !isStillThatNote(migrationId, item) }
+        fun settled(file: String, place: String, hash: String) {
+            hooks.legacyRestored(place)
+            next = next.copy(back = next.back + (file to place), giving = next.giving - file)
+            record(next)
+            if (place == file) return
+            // Android shows side pages nowhere.
+            val page = if (file.startsWith(PDF_SIDE_DIR)) showSidePages(item.main, place, hash) else null
+            placed(file, page ?: place)
+        }
+        for ((file, from) in item.fromBackup) {
+            if (only != null && file !in only) continue
+            val hash = item.legacy[file] ?: continue
+            // Put back at its old place, untouched since, and another document has the name by now: it moves on.
+            val stray = (next.back[file] ?: next.giving[file]) == file && hashOf(file) == hash && another
+            if (!stray) {
+                // What was put back at its old place is left as it is there, and stays deleted when the user deletes it.
+                if (next.back[file] == file) continue
+                // A copy counts only while it is there: the list can name one that was taken away since.
+                if (liesInVault(next, file) || !stranger && archiveHolds(item, file)) continue
+                // A run that was killed had put it there: that copy is it.
+                val begun = next.giving[file]
+                if (begun != null && hashOf(begun) == hash) {
+                    settled(file, begun, hash)
+                    continue
+                }
+            }
+            val backup = from.takeIf { hashOf(it) == hash } ?: plannedBytes(migrationId, item, file)
+            if (backup == null) {
+                reportLost(item, file)
+                continue
+            }
+            val text = textOf(backup) ?: throw NoAnswer(backup)
+            for (place in placesFor(next, file, text, another)) {
+                val there = hashOf(place)
+                if (there != null && there != hash) continue
+                if (stray) {
+                    // Not under an editor or a save. The list keeps the old place until it is cleared: a kill leaves both.
+                    claim(item)
+                    waitUnlessSettled(mapOf(file to hash))
+                } else if (next.giving[file] != place) {
+                    next = next.copy(giving = next.giving + (file to place))
+                    record(next)
+                }
+                if (there == null && !io.createVerified(place, { io.openInput(backup) ?: throw NoAnswer(backup) }, io.size(backup), hash)) continue
+                if (stray) clearOldPlace(file, hash, place)
+                settled(file, place, hash)
+                break
+            }
+        }
+        return next
+    }
+
+    /** [file] lies at [place] now: its old place is cleared, with the hash read last before the delete, as everywhere. */
+    private fun clearOldPlace(file: String, hash: String, place: String) {
+        hooks.legacyRemoved(file, place)
+        // Saved meanwhile: that stays, and counts for the document that has the name.
+        if (hashOf(file) != hash) return hooks.legacyRestored(file)
+        deleteProblem(file)?.let {
+            hooks.legacyRestored(file)
+            throw it
+        }
+    }
+
+    /**
+     * Writes a removed legacy file again: from the backup, else from the archive. A file somebody wrote there meanwhile
+     * stays. What the note reads from the backup is never written here: its place was not the note's in this run, and a
+     * run that is cut off would leave it beside whatever takes the name.
+     */
     private fun putBack(migrationId: String, item: MigrationItem, file: String) {
+        if (file in item.fromBackup) return
         val hash = item.legacy[file] ?: return
-        val backup = backupPath(migrationId, file)
-        if (hashOf(backup) == hash) {
+        val backup = backupOf(migrationId, file, hash)
+        if (backup != null) {
             if (!io.createVerified(file, { io.openInput(backup) ?: throw NoAnswer(backup) }, io.size(backup), hash)) return
         } else {
             val name = familyOfItem(item).entryMap().entries.firstOrNull { it.value == file }?.key ?: return
@@ -1100,14 +1829,22 @@ class FanoteMigration(
         var resumed = start.state == MigrationItemState.VERIFIED
         fun step(next: MigrationItem) { item = next; update(next) }
         fun startOver(next: MigrationItem) { resumed = false; step(withFreeTarget(next, others)); save() }
+        fun strangersOut() = withoutStrangers(migrationId, item) { step(it); save() }.let { if (it != item) { step(it); save() } }
         repeat(MIGRATION_REWRITES) {
+            // Before anything else: what is in the backup only by now is noted, so that it can come back.
+            noteOwn(migrationId, item, others).let { if (it != item) { step(it); save() } }
+            strangersOut()
+            withNewerInk(migrationId, item) { step(it); save() }.let { if (it != item) { step(it); save() } }
             if (item.state == MigrationItemState.PLANNED) {
-                val now = current(migrationId, item, others)?.takeIf { it.main in it.legacy }
+                // Other files changed beside a new .famd: they are taken in, the note's own handwriting with them.
+                newFamd(migrationId, item)?.let { famd -> besideNewFamd(migrationId, item, others, famd)?.let { step(it); save() } }
+                val kept = ownFromBackup(migrationId, item)
+                val now = if (kept.isNotEmpty()) item else current(migrationId, item, others)?.takeIf { it.main in it.legacy }
                 // Its files changed since a killed run wrote its archive: that is only known by the files of then.
                 val before = if (now != item) adoptExisting(migrationId, item) else null
                 if (now != null && before == null) {
                     // A note written before was settled when it started over; files put back for it are new on disk.
-                    if (now.contentHash == null) waitUnlessSettled(now.legacy)
+                    if (now.contentHash == null) waitUnlessSettled(now.legacy.filterKeys { it !in now.fromBackup || !isGone(it) })
                     // Saved before the archive is written: after a kill the archive is known by exactly these files.
                     if (now != item) { step(now); save() }
                 }
@@ -1119,10 +1856,22 @@ class FanoteMigration(
                     if (adopted.state == MigrationItemState.VERIFIED) resumed = true
                     step(adopted)
                 } else {
-                    if (now == null) return null
+                    if (now == null) {
+                        // The note is gone: what it had from the backup only is in no file of the vault.
+                        val given = giveBack(migrationId, item, { step(it); save() }) { _, place -> unplanned[place] = "${item.main} is gone. Handwriting it had is now $place." }
+                        // Listed on while something lies at its old place: another document can get the name, and it moves then.
+                        if (given.back.none { (file, place) -> file == place && exists(file) }) return null
+                        step(given.copy(state = MigrationItemState.FAILED, error = "${item.main} is gone"))
+                        return item
+                    }
                     item = withFreeTarget(item, others)
                     backup(migrationId, item)
-                    val (hash, _) = writeArchiveFor(item)
+                    // Also when the note's text was saved since: what is not at its place is still read from the backup.
+                    val from = kept + item.fromBackup.keys.filter { it in item.legacy && it !in kept && isGone(it) }
+                        .mapNotNull { file -> plannedBytes(migrationId, item, file)?.let { file to it } }
+                    val (hash, _) = writeArchiveFor(item, from)
+                    // Written with the .famd from the backup, the one in the vault is as new to it as before.
+                    if (from.isEmpty()) writtenHere.add(item.target) else writtenHere.remove(item.target)
                     step(item.copy(state = MigrationItemState.WRITTEN, contentHash = hash))
                 }
             }
@@ -1137,11 +1886,15 @@ class FanoteMigration(
                 step(item.copy(state = MigrationItemState.VERIFIED))
             }
             claim(item)
+            // Before anything goes: a given-back copy that is open or was just saved makes the whole note wait.
+            waitUnlessSettled(unchangedCopies(item))
+            strangersOut()
             replan(migrationId, item, others)?.let { startOver(it); return@repeat }
             val stillHeld = !resumed || holdsNote(item)
             // An old file only goes while an archive holds it. Without one the old files are the note: it is written again.
             val held = if (stillHeld) null else heldFiles(item)
-            if (held != null && item.moved.any { !it.startsWith(WORKSHEETS_DIR) && it !in held && !isGone(it) }) {
+            val foreign = newFamd(migrationId, item)
+            if (held != null && foreign == null && item.moved.any { !it.startsWith(WORKSHEETS_DIR) && it !in held && !isGone(it) }) {
                 for (file in item.moved) if (isGone(file)) putBack(migrationId, item, file)
                 startOver(item.copy(state = MigrationItemState.PLANNED))
                 return@repeat
@@ -1150,18 +1903,30 @@ class FanoteMigration(
             // the plan may change who still shows a file. The last look has just listed the pictures.
             val readers = if (item.moved.any { it.startsWith(WORKSHEETS_DIR) }) legacyWorksheetReaders(knownPictures()) else null
             var changed = false
-            for (file in item.moved) {
+            // Side pages saved while this run removes the PDF are a late save like any other; only after an earlier run
+            // took the PDF do they stay loose when they do not hold all.
+            val wentBefore = isGone(item.main)
+            /** A `.famd` saved while the files go is the note's, as any late save, unless it is of the other note. */
+            fun leftBeside(file: String) = file != item.main && file.endsWith(FAMD_EXTENSION, true) && !file.startsWith(".fanotes/") &&
+                if (foreign != null) file == newFamd(migrationId, item) else !isStillItsFamd(migrationId, item, file)
+            for (file in removalOrder(item)) {
                 if (held != null && file !in held) continue
                 if (file.startsWith(WORKSHEETS_DIR)) {
-                    if (shownOutside(readers, file, item.legacy.keys)) continue
+                    // A PDF or text that stays for its new .famd still shows its pictures.
+                    if (isStillNeeded(migrationId, item, item.main)) continue
+                    if (shownOutside(readers, file, item.legacy.keys - setOfNotNull(foreign))) continue
                     // Who shows a picture is only known of those in the list.
                     if (!isListed(file)) if (isGone(file)) continue else noAnswerFrom(file)
                 }
                 val hash = hashOf(file) ?: continue
+                if (isStillNeeded(migrationId, item, file)) continue
                 // Only a file still holding the converted bytes is removed; a newer edit is converted first.
                 if (hash != item.legacy[file]) {
+                    if (leftBeside(file) || wentBefore && file == newSidePages(item)) continue
+                    // Beside a new .famd nothing is written anew: what else changed stays in the vault as well.
+                    if (foreign != null) continue
                     // Made for the PDF of the same name since: that note takes it.
-                    if (file.endsWith(FAMD_EXTENSION, true) && !file.startsWith(".fanotes/") && current(migrationId, item, others)?.legacy?.containsKey(file) == false) continue
+                    if (!item.main.endsWith(".pdf", true) && file.endsWith(FAMD_EXTENSION, true) && !file.startsWith(".fanotes/") && current(migrationId, item, others)?.legacy?.containsKey(file) == false) continue
                     changed = true
                     break
                 }
@@ -1170,6 +1935,11 @@ class FanoteMigration(
                 // The old name points to its archive before the old file goes: no crash and no upload in between
                 // ever finds the file gone without knowing where the note went.
                 if (file == item.main) writeAliases(mapOf(file to oldNameTarget(item)))
+                // From here on it is a file the conversion removes, no longer one that was put back.
+                if (item.back[file] == file || item.giving[file] == file) {
+                    step(item.copy(back = item.back - file, giving = item.giving - file))
+                    save()
+                }
                 // The sync learns first: a removed legacy file is a delete of the conversion, never a file to bring back.
                 hooks.legacyRemoved(file, item.target)
                 // Both take time: the file goes only if its archive is still there and it is still the converted one. The
@@ -1178,6 +1948,7 @@ class FanoteMigration(
                 val still = hashOf(file)
                 if (still != null && still != hash) {
                     hooks.legacyRestored(file)
+                    if (leftBeside(file)) continue
                     changed = true
                     break
                 }
@@ -1195,15 +1966,56 @@ class FanoteMigration(
             }
             // Saved while the files went (no lock holds the sync or another app): the note comes back from the backup
             // and takes it in.
+            // What went already comes back first, so that the note is planned with its own files (desktop `putBackRemoved`).
+            if (changed) strangersOut()
+            if (changed && foreign == null) for (file in item.moved) if (isGone(file)) putBack(migrationId, item, file)
             val late = listOfNotNull(item.main.substringBeforeLast('.') + FAMD_EXTENSION, pdfSidePagesPath(item.main).takeIf { item.main.endsWith(".pdf", true) })
             if (!changed && late.any(::exists)) replan(migrationId, item, others)?.let { startOver(it); return@repeat }
             if (!changed) {
-                step(item.copy(state = MigrationItemState.REMOVED))
+                val done = dropCopies(item)
+                // What stays in the vault is not to be deleted elsewhere, whatever a cut-off run had announced.
+                // Not [isGone]: that lists the folder, and a note can have many pictures.
+                for (file in item.moved) if (exists(file)) hooks.legacyRestored(file)
+                step(done.copy(state = MigrationItemState.REMOVED))
                 return item
             }
         }
         // It keeps changing: somebody is working on it.
         throw NoteInUse()
+    }
+
+    /** The given-back copies the archive of [item] has byte for byte and nobody changed: place -> hash. */
+    private fun unchangedCopies(item: MigrationItem): Map<String, String> = (item.giving.entries + item.back.entries).mapNotNull { (file, place) ->
+        val hash = item.legacy[file] ?: return@mapNotNull null
+        (place to hash).takeIf { place != file && archiveHolds(item, file) && hashOf(place) == hash }
+    }.toMap()
+
+    /**
+     * The unchanged copies go. The claim on the note is the lock of the app's loads and saves, and it is held from before
+     * the last hash until after the delete. One that is open or was saved moments ago makes the note wait; one that was
+     * changed stays as a page of its own. The list forgets them either way.
+     */
+    private fun dropCopies(item: MigrationItem): MigrationItem {
+        for ((place, hash) in unchangedCopies(item)) {
+            waitUnlessSettled(mapOf(place to hash))
+            hooks.legacyRemoved(place, item.target)
+            // The last call before the delete, as for every file: a save in between would be lost.
+            if (hashOf(place) != hash) {
+                hooks.legacyRestored(place)
+                continue
+            }
+            deleteProblem(place)?.let {
+                hooks.legacyRestored(place)
+                throw it
+            }
+        }
+        unmarkCopies(item)
+        return item.copy(back = emptyMap(), giving = emptyMap())
+    }
+
+    /** A copy that is there stays: what a cut-off run had announced for its path is taken back. */
+    private fun unmarkCopies(item: MigrationItem) {
+        for (place in item.back.values + item.giving.values) if (exists(place)) hooks.legacyRestored(place)
     }
 
     /**
@@ -1219,14 +2031,31 @@ class FanoteMigration(
 
     private fun backupPath(migrationId: String, file: String) = "$FANOTE_LEGACY_BACKUP_DIR/$migrationId/$file"
 
-    /** Every legacy file that will be removed is copied to the backup first (and checked), 11.3 step 4. */
+    /** The place of the backup of [file], then the places beside it for other bytes under that name (as the desktop names them). */
+    private fun backupPaths(migrationId: String, file: String): Sequence<String> =
+        sequenceOf(backupPath(migrationId, file)) + generateSequence(2) { it + 1 }.map { "$FANOTE_LEGACY_BACKUP_DIR/$migrationId/.alt-$it/$file" }
+
+    /** The backup of [file] that holds [hash]; null when none does. */
+    private fun backupOf(migrationId: String, file: String, hash: String): String? {
+        for (path in backupPaths(migrationId, file)) {
+            val there = hashOf(path) ?: return null
+            if (there == hash) return path
+        }
+        return null
+    }
+
+    /**
+     * Every legacy file that will be removed is copied to the backup first (and checked), 11.3 step 4. A backup is never
+     * written over: other bytes under the same name get a place of their own. It is a copy, never a link to the file.
+     */
     private fun backup(migrationId: String, item: MigrationItem, files: List<String> = item.moved) {
         for (file in files) {
             val hash = item.legacy[file] ?: continue
-            val target = backupPath(migrationId, file)
-            if (io.exists(target) && sha(target) == hash) continue
-            val size = look(file) { io.size(file) }
-            io.writeVerified(target, { io.openInput(file) ?: throw NoAnswer(file) }, size, hash)
+            val target = backupPaths(migrationId, file).first { !exists(it) || look(it) { sha(it) } == hash }
+            if (exists(target)) continue
+            val from = item.fromBackup[file]?.takeIf { hashOf(file) != hash } ?: file
+            val size = look(from) { io.size(from) }
+            if (!io.createVerified(target, { io.openInput(from) ?: throw NoAnswer(from) }, size, hash)) throw NoAnswer(target)
         }
     }
 
@@ -1243,7 +2072,9 @@ class FanoteMigration(
             if (same) archive.actualContentHash() else ""
         }
         if (!content.isNullOrEmpty()) return item.copy(state = MigrationItemState.WRITTEN, contentHash = content)
-        val edited = content != null && isGone(item.main) && aliasesForSure()[item.main] == item.target && hashOf(backupPath(migrationId, item.main)) == item.legacy[item.main]
+        // The archive as this device wrote it is older than the plan, not edited since.
+        val edited = content != null && !ownArchive(item) && isGone(item.main) && aliasesForSure()[item.main] == item.target &&
+            item.legacy[item.main]?.let { backupOf(migrationId, item.main, it) } != null
         return if (edited) item.copy(state = MigrationItemState.VERIFIED, contentHash = EDITED_SINCE) else null
     }
 
@@ -1262,13 +2093,14 @@ class FanoteMigration(
         )
     }
 
-    private fun entriesOf(item: MigrationItem): Triple<LegacyFamily, LinkedHashMap<String, FanoteEntryData>, LinkedHashMap<String, String>> {
+    private fun entriesOf(item: MigrationItem, kept: Map<String, String> = emptyMap()): Triple<LegacyFamily, LinkedHashMap<String, FanoteEntryData>, LinkedHashMap<String, String>> {
         val family = familyOfItem(item)
         val entries = LinkedHashMap<String, FanoteEntryData>()
         val hashes = LinkedHashMap<String, String>()
-        for ((name, path) in family.entryMap()) {
+        for ((name, file) in family.entryMap()) {
+            val path = kept[file] ?: file
             val size = io.size(path)
-            val hash = item.legacy.getValue(path)
+            val hash = item.legacy.getValue(file)
             entries[name] = if (size <= 256 * 1024 && !isStoredByName(name)) {
                 FanoteEntryData.Bytes(io.read(path) ?: throw java.io.IOException("$path is gone"))
             } else {
@@ -1280,9 +2112,9 @@ class FanoteMigration(
     }
 
     /** `created` from the oldest, `modified` from the newest file of the family: a re-run writes the same bytes. */
-    private fun writeArchiveFor(item: MigrationItem): Pair<String, Long> {
-        val (family, entries, hashes) = entriesOf(item)
-        val times = family.files().map { io.mtime(it) }.filter { it > 0 }
+    private fun writeArchiveFor(item: MigrationItem, kept: Map<String, String> = emptyMap()): Pair<String, Long> {
+        val (family, entries, hashes) = entriesOf(item, kept)
+        val times = family.files().map { io.mtime(kept[it] ?: it) }.filter { it > 0 }
         val created = isoMillis(times.minOrNull() ?: now())
         val modified = isoMillis(times.maxOrNull() ?: now())
         val preview: Pair<FanoteEntryData, FanotePreviewInput> = when {
@@ -1322,7 +2154,7 @@ class FanoteMigration(
             val sha = FileInputStream(temp).use { streamSha256(it).first }
             claim(item)
             // Opened, changed or moved away and closed again while it was packed: no archive with the old content appears.
-            if (item.legacy.any { (file, hash) -> hashOf(file) != hash }) throw NoteInUse()
+            if (item.legacy.any { (file, hash) -> hashOf(kept[file] ?: file) != hash }) throw NoteInUse()
             val there = exists(item.target)
             if (there) {
                 // A rerun, or another device took over the lease: an archive with the same bytes is accepted as written.
@@ -1469,13 +2301,18 @@ class FanoteMigration(
         val failed = ArrayList<Pair<String, String>>()
         for (earlier in earlierJournals(current?.id) { path, why -> failed.add(path to why) }) journals.add(earlier to { io.write(earlierJournalPath(it.id), it.toJson().encodeToByteArray()) })
         val names = RevertNames(journals.flatMap { it.first.items })
+        // A note a run gave up and a later one converted: the later list has it, and the earlier one writes nothing for it.
+        val converted = journals.flatMap { (journal, _) -> journal.items.filter { it.contentHash != null }.map { it.main.lowercase() to journal.startedAt } }
         var restored = 0
         var rewritten = 0
         val renamed = LinkedHashMap<String, String>()
         for ((journal, save) in journals) {
             ownJournal = if (journal === current) FANOTE_MIGRATION_JOURNAL else earlierJournalPath(journal.id)
             val report = try {
-                revertJournal(journal, names, save)
+                revertJournal(journal, names, save) { item ->
+                    item.contentHash == null && (item.state == MigrationItemState.PLANNED || item.state == MigrationItemState.FAILED) &&
+                        converted.any { (main, startedAt) -> main == item.main.lowercase() && startedAt > journal.startedAt }
+                }
             } catch (error: Exception) {
                 if (journal === current || error is MigrationKilled) throw error
                 failed.add(ownJournal to (error.message ?: error.javaClass.simpleName))
@@ -1510,7 +2347,7 @@ class FanoteMigration(
     /** One file "convert back" puts into the vault. [shared]: a picture or ink record other notes may show too. */
     private class Back(val path: String, val sha: String, val shared: Boolean, val open: () -> java.io.InputStream, val size: Long)
 
-    private fun revertJournal(journal: MigrationJournal, names: RevertNames, save: (MigrationJournal) -> Unit): RevertReport {
+    private fun revertJournal(journal: MigrationJournal, names: RevertNames, save: (MigrationJournal) -> Unit, superseded: (MigrationItem) -> Boolean): RevertReport {
         var restored = 0
         var rewritten = 0
         val failed = ArrayList<Pair<String, String>>()
@@ -1519,7 +2356,7 @@ class FanoteMigration(
         val moves = LinkedHashMap<String, String>()
         // Unchanged notes first: they take their own names back. Those without an archive come last: a note a killed run
         // was in the middle of writing still has one, and has to go on under its name before others are claimed.
-        val order = items.indices.map { it to revertState(journal.id, items[it]) }.sortedBy {
+        val order = items.indices.map { it to if (superseded(items[it])) RevertState.SKIP else revertState(journal.id, items[it]) }.sortedBy {
             when (it.second) {
                 RevertState.UNCHANGED -> 0
                 RevertState.GONE -> 2
@@ -1528,7 +2365,25 @@ class FanoteMigration(
         }
         for ((index, state) in order) {
             var item = items[index]
-            if (state == RevertState.SKIP) continue
+            if (state == RevertState.SKIP) {
+                // Never converted: what it was planned with and lost its place since comes back as a page, reported as renamed.
+                if ((item.state == MigrationItemState.PLANNED || item.state == MigrationItemState.FAILED) && !superseded(item)) {
+                    try {
+                        val others = items.filterIndexed { other, _ -> other != index }
+                        val record = { next: MigrationItem ->
+                            items[index] = next
+                            save(journal.copy(items = items.toList()))
+                        }
+                        items[index] = giveBack(journal.id, noteOwn(journal.id, item, others), record) { file, place -> renamed[file] = place }
+                    } catch (error: Exception) {
+                        if (error is MigrationKilled) throw error
+                        failed.add(item.main to (error.message ?: error.javaClass.simpleName))
+                    } finally {
+                        gate.converted()
+                    }
+                }
+                continue
+            }
             try {
                 // Its archive goes at the end: not under an editor, and nobody opens it until its old files are back.
                 if (!gate.convert(namesOf(item) + listOfNotNull(item.revertTo), inUse)) throw NoteInUse()
@@ -1578,6 +2433,7 @@ class FanoteMigration(
                     }
                     names.written.addAll(files.map { it.path })
                     there.forEach(hooks::legacyRestored)
+                    dropLeftover(item, files, names)
                 } finally {
                     temps.forEach { it.delete() }
                 }
@@ -1639,7 +2495,7 @@ class FanoteMigration(
         }
         val unchanged = hash != null && ofArchive(item.target) { it.actualContentHash() } == hash
         // The backup must hold every removed file exactly (or the file must still be in the vault as it was).
-        val whole = item.moved.all { file -> hashOf(backupPath(migrationId, file)) == item.legacy[file] || hashOf(file) == item.legacy[file] }
+        val whole = item.moved.all { file -> item.legacy[file]?.let { backupOf(migrationId, file, it) } != null || hashOf(file) == item.legacy[file] }
         return if (unchanged && whole) RevertState.UNCHANGED else RevertState.EDITED
     }
 
@@ -1670,7 +2526,7 @@ class FanoteMigration(
         } else {
             val held = item.moved.mapNotNull { file ->
                 val hash = item.legacy[file] ?: return@mapNotNull null
-                val from = listOf(backupPath(migrationId, file), file).firstOrNull { hashOf(it) == hash }
+                val from = backupOf(migrationId, file, hash) ?: file.takeIf { hashOf(it) == hash }
                     // The archive goes afterwards, so every file must be found; without an archive, what there is comes back.
                     ?: if (state == RevertState.UNCHANGED) throw NoAnswer(file) else return@mapNotNull null
                 Triple(file, hash, from)
@@ -1687,11 +2543,34 @@ class FanoteMigration(
                 }
             }
         }
+        // Handwriting at its place that holds all the note had is its own, continued since (the sync brought it): the note
+        // comes back beside it, and the older one, which is in it, is not written.
+        val kept = files(oldStem).let { all -> all.filter { goesOn(item, it, all) } }.mapTo(HashSet()) { it.path }
+        val written = { stem: String -> files(stem).filterNot { it.path in kept } }
         val tried = listOfNotNull(item.revertTo?.substringBeforeLast('.'), oldStem) + (2..999).map { "$oldStem ($it)" }
-        var stem = tried.firstOrNull { isFree(it, oldStem, files(it), names) }
+        var stem = tried.firstOrNull { isFree(it, oldStem, written(it), names, kept) }
             ?: throw IllegalStateException("No free name for ${item.main}")
-        if (item.revertTo == null && stem != oldStem && isBack(files(oldStem), names)) stem = oldStem
-        return "$stem$ending" to files(stem)
+        if (item.revertTo == null && stem != oldStem && isBack(written(oldStem), names)) stem = oldStem
+        if (stem == oldStem) kept.forEach(hooks::legacyRestored)
+        return "$stem$ending" to written(stem)
+    }
+
+    /**
+     * Whether the `.famd` at the place of [back] holds everything [back] has, strokes included, and more. For a PDF's own
+     * also: no text of the name claims it. For a text's beside an `X.pdf`: it repeats the note's text. Never side pages: a PDF that keeps its name comes to lie beside a text of the
+     * name again, whose handwriting the next run would have to tell from the PDF's.
+     */
+    private fun goesOn(item: MigrationItem, back: Back, all: List<Back>): Boolean {
+        if (back.shared || !back.path.endsWith(FAMD_EXTENSION, true) || back.path.startsWith(PDF_SIDE_DIR)) return false
+        val there = hashOf(back.path) ?: return false
+        if (there == back.sha) return false
+        val older = back.open().use { it.readBytes().decodeToString() }
+        if (!inkHasMarks(runCatching { parseFamd(older).payload }.getOrNull())) return false
+        if (!famdHoldsAll(older, textOf(back.path) ?: return false)) return false
+        if (item.main.endsWith(".pdf", true)) return textsBeside(back.path).none { claimsFile(it, back.path) }
+        if (!exists(back.path.substringBeforeLast('.') + ".pdf")) return true
+        val prose = all.firstOrNull { it.path == item.main }?.open?.invoke()?.use { it.readBytes().decodeToString() } ?: return false
+        return famdMirrors(prose, textOf(back.path) ?: return false)
     }
 
     /**
@@ -1711,7 +2590,7 @@ class FanoteMigration(
      * Whether a note can be written under [stem] without a file of another one being in the way, and without it and
      * another note there reading each other's handwriting (notes of one name share the `.famd` of that name).
      */
-    private fun isFree(stem: String, oldStem: String, files: List<Back>, names: RevertNames): Boolean {
+    private fun isFree(stem: String, oldStem: String, files: List<Back>, names: RevertNames, kept: Set<String>): Boolean {
         val own = files.filterNot { it.shared }
         val listed = look(stem) { io.list(stem.substringBeforeLast('/', "")) }.mapTo(HashSet()) { it.path }
         fun there(path: String) = exists(path) || (path in listed && throw NoAnswer(path))
@@ -1722,7 +2601,7 @@ class FanoteMigration(
         }
         val paths = own.map { it.path.lowercase() }.toSet()
         val famd = "$stem$FAMD_EXTENSION"
-        val others = listOf("$stem.md", "$stem.markdown", "$stem.pdf", famd).filter { it.lowercase() !in paths && there(it) }
+        val others = listOf("$stem.md", "$stem.markdown", "$stem.pdf", famd).filter { it !in kept && it.lowercase() !in paths && there(it) }
         if (!stem.equals(oldStem, true)) {
             // A numbered name is taken only as a whole, and never one that another note had.
             return others.isEmpty() && own.none { it.path.lowercase() in names.before }
@@ -1737,6 +2616,22 @@ class FanoteMigration(
             val before = handwriting.sha in names.before[handwriting.path.lowercase()].orEmpty()
             others.all { other -> before && (other in names.written || asBefore(other)) }
         }
+    }
+
+    /**
+     * "Convert back" gave a PDF another name, and the `.famd` a cut-off removal left at the old one is byte for byte the
+     * one just written under the new name: it is what is left of that note and goes (11.3). Left there it would count for
+     * the text of the name. One that a text claims stays, and one beside another PDF of the old name is that one's.
+     */
+    private fun dropLeftover(item: MigrationItem, written: List<Back>, names: RevertNames) {
+        if (!item.main.endsWith(".pdf", true)) return
+        val old = ownFamdOf(item) ?: return
+        val new = written.firstOrNull { !it.shared && it.path.endsWith(FAMD_EXTENSION, true) && !it.path.startsWith(PDF_SIDE_DIR) } ?: return
+        if (old.equals(new.path, true) || old in names.written || hashOf(old) != new.sha) return
+        if (exists(item.main) || textsBeside(old).any { claimsFile(it, old) }) return
+        hooks.legacyRestored(old)
+        // The hash is the last call before the delete.
+        if (hashOf(old) == new.sha) deleteProblem(old)?.let { throw it }
     }
 
     /** The edited archive goes into the backup, beside (never over) one that is there already. */
@@ -1779,7 +2674,8 @@ fun convertBack(from: VaultIo, archivePath: String, to: VaultIo, folder: String,
         if (archive.readOnly) throw IllegalStateException(FANOTE_NEEDS_UPDATE_MESSAGE)
         for (name in archive.names) {
             val target = legacyPathOf(name, folder, stem, archive.manifest.legacyExtension) ?: continue
-            if (target.startsWith(INK_ASSETS_DIR) && to.exists(target)) continue
+            // Pictures are shared by name: one that is there stays as it is, whatever an older archive holds.
+            if ((target.startsWith(INK_ASSETS_DIR) || target.startsWith(WORKSHEETS_DIR)) && to.exists(target)) continue
             val temp = File.createTempFile("fanote-back", ".tmp")
             try {
                 val sha = FileOutputStream(temp).use { archive.copyTo(name, it) }
