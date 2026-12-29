@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fixtureLoaded } from './lib/fixture-page.mjs'
 
 const outDir = process.argv[2]
 if (!outDir) throw new Error('pass the directory for the screenshot')
@@ -125,6 +126,7 @@ try {
   })
   await send('Runtime.enable')
   await send('Page.enable')
+  await fixtureLoaded(async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.value, `document.querySelector('.app-shell')`)
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })
   await send('Runtime.evaluate', {
     expression: 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(0))))',

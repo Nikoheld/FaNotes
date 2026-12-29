@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { fixtureLoaded } from './lib/fixture-page.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = process.argv[2]
@@ -252,6 +253,7 @@ try {
   })
   await send('Runtime.enable')
   await send('Page.enable')
+  await fixtureLoaded(async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.value, `document.querySelector('.bar-fixture .lw-ink-more')`)
   const measure = async (width) => {
     await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false })
     await send('Runtime.evaluate', {
