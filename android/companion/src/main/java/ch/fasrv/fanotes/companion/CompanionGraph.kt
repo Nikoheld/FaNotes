@@ -1915,12 +1915,17 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             // The check mark of a done task goes with the task.
             if (ofTask) next = next.copy(id = ownId, title = next.title.removePrefix("✓ "))
             // An event of a calendar that is gone would be dropped on the next read.
-            if (current.calendars.none { it.id == next.calendarId }) next = next.copy(calendarId = current.calendars.first().id)
+            if (current.calendars.none { it.id == next.calendarId }) next = next.copy(calendarId = defaultCalendarId(current, lastEventCalendar()))
             val events = if (there != null) current.events.map { if (it.id == there.id) next else it } else current.events + next
             writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = events)))
+            // Only a new event says where the next one should go.
+            if (opened == null) prefs.edit().putString(LAST_EVENT_CALENDAR_PREF, next.calendarId).apply()
             engine.notifyLocalChange()
         }
     }
+
+    /** The calendar the last new event was saved in; a setting of this device, never synced. */
+    fun lastEventCalendar(): String? = prefs.getString(LAST_EVENT_CALENDAR_PREF, null)
     fun deleteCalendarEvent(id: String) {
         // Deleting a due task's event deletes the task, with its mark (MANAGED_NOTES_MERGE.md); the event goes with it.
         if (isHomeworkEventId(id)) homework().tasks.firstOrNull { homeworkEventId(it.id) == id }?.let { deleteHomeworkTask(it.id) }
@@ -2180,6 +2185,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val PLANNER_HOLD_PREF = "hold-planner-upload"
         const val DIAGNOSTIC_MODE_PREF = "diagnostic-mode"
         const val DEMO_PREF = "demo-mode"
+        const val LAST_EVENT_CALENDAR_PREF = "last-event-calendar"
         const val DIAGNOSTIC_SCENARIO_PREF = "diagnostic-scenario"
         val PLANNER_HOLD_PATHS = setOf(CALENDAR_NOTE_PATH, ch.fasrv.fanotes.vault.fanoteTwinOf(CALENDAR_NOTE_PATH), DESK_PATH)
         /** The task and calendar notes, under their legacy and their `.fanote` names: never listed as notes. */

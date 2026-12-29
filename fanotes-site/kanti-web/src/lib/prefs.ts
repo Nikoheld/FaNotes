@@ -14,6 +14,8 @@ export interface Prefs {
   showMensa: boolean
   /** Today's absent teachers from the start page; off by default like the app. */
   showTeacherAbsences: boolean
+  /** The calendar the last new event was saved in, preselected for the next one. */
+  lastCalendar: string
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -28,6 +30,7 @@ export const DEFAULT_PREFS: Prefs = {
   showWeekend: false,
   showMensa: false,
   showTeacherAbsences: false,
+  lastCalendar: '',
 }
 
 const KEY = 'kanti-web:prefs'

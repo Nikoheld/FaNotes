@@ -19,7 +19,7 @@ const PLAIN = [
   'mcpEnabled', 'mcpWriteAccess', 'mcpHttpEnabled', 'osSearchEnabled', 'syncHandwritingModel', 'syncNoteHistory',
   'schoolNotify', 'schoolNotifyGrades', 'schoolNotifyTimetable', 'schoolNotifyExams', 'schoolNotifyShowGrade',
   'syncAttachments', 'shareMode', 'profilePublic', 'marginTranscript', 'showWordCount', 'hideMarkdownKeyButtons',
-  'showFormattingMarks', 'pdfFormFields', 'toolbarPosition', 'showOutline', 'paperStyle', 'paperSquareMm',
+  'showFormattingMarks', 'pdfFormFields', 'pdfFormFieldsMigrated', 'toolbarPosition', 'showOutline', 'paperStyle', 'paperSquareMm',
   'penColor', 'penWidth', 'pressureEnabled', 'penOnly', 'tabletButtons', 'penBindings', 'smoothing',
   'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees',
   'recognitionMode', 'lastRecognitionMode', 'recognitionLanguage', 'keepDrawingAfterInsert',
