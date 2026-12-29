@@ -67,6 +67,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   hideMarkdownKeyButtons: { type: 'boolean' },
   showFormattingMarks: { type: 'boolean' },
   pdfFormFields: { type: 'boolean' },
+  pdfFormFieldsMigrated: { type: 'boolean' },
   toolbarPosition: { type: 'enum', values: ['top', 'side'] },
   showOutline: { type: 'boolean' },
   defaultFolder: { type: 'relative', max: 480 },

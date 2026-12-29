@@ -843,7 +843,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   showWordCount: true,
   hideMarkdownKeyButtons: false,
   showFormattingMarks: false,
-  pdfFormFields: false,
+  pdfFormFields: true,
+  pdfFormFieldsMigrated: true,
   toolbarPosition: 'top',
   showOutline: true,
   defaultFolder: 'Eingang',
@@ -2172,6 +2173,10 @@ function readConfig() {
           if (decodedSettings?.viewZoomMaxMigrated !== true) {
             sanitized = { ...sanitized, viewZoomMax: sanitized.viewZoomMax === 325 ? 800 : sanitized.viewZoomMax, viewZoomMaxMigrated: true }
           }
+          // Older profiles persisted false even when the user never touched the toggle.
+          if (decodedSettings?.pdfFormFieldsMigrated !== true) {
+            sanitized = { ...sanitized, pdfFormFields: true, pdfFormFieldsMigrated: true }
+          }
           currentSettings = migrateBetaToStable(
             diagnostics.migrateDiagnosticsSettings(applyExperimentalHandwritingGate(sanitized)),
             app.getVersion(),
@@ -2198,6 +2203,7 @@ function readConfig() {
           // Migrations are written back only now: persistConfig() snapshots the vault path, the onboarding state and
           // the exclusion lists synchronously, so an earlier call wrote `"vaultPath": null` for the whole session (QA D-1).
           const migrated = decodedSettings?.viewZoomMaxMigrated !== true
+            || decodedSettings?.pdfFormFieldsMigrated !== true
             || currentSettings.experimentalHandwritingToTextSeenVersion !== sanitized.experimentalHandwritingToTextSeenVersion
             || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
             || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt

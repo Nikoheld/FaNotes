@@ -12,6 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { editDistance } from './lib/ink-recognition-runtime.mjs'
 import { BENCH_WRITERS, benchPages, Page } from './lib/recognition-bench-pages.mjs'
+import { schoolPages } from './lib/school-bench-pages.mjs'
 import { startTabletHost } from './lib/tablet-recognition-host.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -28,13 +29,16 @@ const convert = (page, extra = {}) => host.ask('recognize', {
 /** The page as the search reads it. */
 const readPage = (page) => host.ask('readPage', { strokes: page.strokes, width: page.width, height: page.height, language: page.language, neural: true })
 
+/** Spaces beside signs of formulas do not count, as in bench-recognition.mjs. */
+const tight = (value) => flat(value).replace(/ ?([-+=±·×÷/|√()²³]) ?/gu, '$1')
+
 const bench = async () => {
   const traced = fixture('ink-recognition-cases.json')
   const limits = fixture('recognition-bench-limits.json').sets
   const desktop = option('desktop') && new Map(JSON.parse(fs.readFileSync(option('desktop'), 'utf8')).rows.map((row) => [`${row.set}/${row.id}`, row.text]))
   const failures = []
-  for (const set of option('set')?.split(',') ?? ['tune', 'held', 'fixtures']) {
-    const pages = set !== 'fixtures' ? benchPages(set, ink, traced) : traced.map((entry) => ({
+  for (const set of option('set')?.split(',') ?? ['tune', 'held', 'fixtures', 'school-tune', 'school-held']) {
+    const pages = set.startsWith('school-') ? schoolPages(set.slice(7), ink) : set !== 'fixtures' ? benchPages(set, ink, traced) : traced.map((entry) => ({
       id: entry.name, language: entry.language, width: entry.sourceWidth, height: entry.sourceHeight, truth: entry.truth, strokeLines: entry.strokes.map(() => 0),
       strokes: entry.strokes.map((points, index) => ({ id: `f-${index}`, color: '#111', width: 2, points: points.map(([x, y], t) => ({ x, y, t: t * 8 })) })),
     }))
@@ -42,7 +46,8 @@ const bench = async () => {
     for (const page of pages) {
       const { value, engine } = await convert(page)
       assert.equal(engine, 'fanotes-ink', page.id)
-      const [read, truth] = [flat(value), flat(page.truth)]
+      const even = set.startsWith('school-') ? tight : flat
+      const [read, truth] = [even(value), even(page.truth)]
       sum.charErrors += editDistance([...read], [...truth])
       sum.chars += [...truth].length
       sum.wordErrors += editDistance(read.split(' '), truth.split(' '))

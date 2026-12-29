@@ -12,6 +12,7 @@ try {
   const catalog = await server.ssrLoadModule('/src/lib/tabletCatalog.ts')
   const bindings = await server.ssrLoadModule('/src/lib/penBindings.ts')
   const buttons = await server.ssrLoadModule('/src/lib/tabletButtons.ts')
+  const shapes = await server.ssrLoadModule('/src/lib/tabletShapes.ts')
   const scene = await server.ssrLoadModule('/src/lib/tabletScene.ts')
   const { defaultSettingsForPlatform } = await server.ssrLoadModule('/src/defaults.ts')
   const packaged = require('../electron/pen-bindings.cjs')
@@ -87,6 +88,91 @@ try {
   assert.equal(catalog.tabletModelById('wacom-express-remote').keys.length, 17)
   assert.equal(catalog.penModelById('wacom-pro-pen-3').buttons.length, 3)
 
+  // The first catalogue: number of express keys and the controls of the ring. Settings are saved under these ids, so
+  // every tablet, pen and control of it must stay known, shown on the model or listed as one it no longer has.
+  const first = {
+    'wacom-intuos-s': [4, ''],
+    'wacom-intuos-m': [4, ''],
+    'wacom-intuos-pro-s': [6, 'up down button'],
+    'wacom-intuos-pro-m': [8, 'up down button'],
+    'wacom-intuos-pro-l': [8, 'up down button'],
+    'one-by-wacom-s': [0, ''],
+    'one-by-wacom-m': [0, ''],
+    'wacom-express-remote': [17, 'up down button'],
+    'wacom-cintiq-16': [0, ''],
+    'wacom-cintiq-22': [0, ''],
+    'wacom-cintiq-pro-16': [8, 'up down'],
+    'wacom-cintiq-pro-24': [8, 'up down button'],
+    'wacom-mobilestudio-13': [6, 'up down'],
+    'wacom-mobilestudio-16': [8, 'up down'],
+    'wacom-one-13': [0, ''],
+    'xppen-deco-01-v2': [8, ''],
+    'xppen-deco-pro-m': [8, 'up down button'],
+    'xppen-deco-pro-s': [6, 'up down button'],
+    'xppen-artist-12': [6, ''],
+    'xppen-artist-16-pro': [8, 'up down'],
+    'xppen-artist-22': [16, 'up down'],
+    'huion-inspiroy-h640p': [6, ''],
+    'huion-inspiroy-h950p': [8, ''],
+    'huion-inspiroy-dial': [8, 'up down button'],
+    'huion-kamvas-13': [6, ''],
+    'huion-kamvas-16-pro': [8, ''],
+    'huion-kamvas-22': [10, ''],
+    'gaomon-s620': [4, ''],
+    'gaomon-m10k-pro': [10, ''],
+    'gaomon-pd1161': [8, ''],
+    'surface-pro': [0, ''],
+    'lenovo-yoga': [0, ''],
+    'dell-xps-2in1': [0, ''],
+    'samsung-galaxy-book': [0, ''],
+    'generic-slate': [0, ''],
+    'generic': [8, 'up down button'],
+  }
+  for (const [id, [keys, ring]] of Object.entries(first)) {
+    const model = catalog.tabletModelById(id)
+    assert.ok(model, `${id} is still in the catalogue`)
+    const shown = catalog.tabletModelControls(model).map((control) => control.id)
+    for (const control of [...Array.from({ length: keys }, (_, i) => `express-${i + 1}`), ...ring.split(' ').filter(Boolean).map((part) => `ring-${part}`)]) {
+      assert.ok(shown.includes(control) || catalog.strayControlLabel(control), `${id} ${control} is still known`)
+    }
+  }
+  for (const id of ['wacom-pro-pen-2', 'wacom-pro-pen-3', 'wacom-pro-pen-slim', 'wacom-pen', 'xp-pen-x3', 'huion-pw517', 'gaomon-pen', 'surface-pen', 'lenovo-active-pen', 'dell-active-pen', 's-pen', 'generic-stylus', 'generic-pen']) assert.ok(catalog.penModelById(id), `${id} is still in the catalogue`)
+  assert.equal(catalog.strayControlLabel('express-12'), 'ExpressKey 12')
+  assert.equal(catalog.strayControlLabel('ring-button'), 'Taste in der Mitte')
+  assert.equal(catalog.strayControlLabel('bogus'), null)
+
+  // Layout: every key and ring lies on the body and none covers another; measured on the outlines the views draw.
+  for (const model of models) {
+    const onBody = shapes.insideOutline(shapes.rectOutline(model.body.w, model.body.h, model.body.radius))
+    const area = [model.area.x - model.area.w / 2, model.area.x + model.area.w / 2, model.area.y - model.area.h / 2, model.area.y + model.area.h / 2]
+    if (model.area.w) assert.ok(area[0] >= -model.body.w / 2 && area[1] <= model.body.w / 2 && area[2] >= -model.body.h / 2 && area[3] <= model.body.h / 2, `${model.id}: the active area lies on the body`)
+    for (const plate of model.look.plates ?? []) {
+      if (plate.finish === 'groove') continue
+      const edge = Math.min(model.look.edge, model.body.depth * 0.48)
+      assert.ok(Math.abs(plate.x) + plate.w / 2 <= model.body.w / 2 - edge + 0.01 && Math.abs(plate.y) + plate.h / 2 <= model.body.h / 2 - edge + 0.01, `${model.id}: a plate at ${plate.x} ${plate.y} stays within the rounded edge`)
+    }
+    const controls = shapes.controlShapes(model)
+    // A hair towards their middle: the two halves of a ring share an edge on purpose.
+    const outlines = controls.map(({ outline, x, y }) => {
+      const inside = shapes.insideOutline(outline)
+      const points = outline(0)
+      const [cx, cy] = [points.reduce((sum, p) => sum + p.x, 0) / points.length, points.reduce((sum, p) => sum + p.y, 0) / points.length]
+      return { points: points.map((p) => [p.x + (cx - p.x) * 0.01 + x, p.y + (cy - p.y) * 0.01 + y]), inside: (px, py) => inside(px - x, py - y) }
+    })
+    controls.forEach((control, i) => {
+      for (const [x, y] of outlines[i].points) {
+        assert.ok(onBody(x, y), `${model.id} ${control.id} lies on the body`)
+        assert.ok(!model.area.w || x < area[0] || x > area[1] || y < area[2] || y > area[3], `${model.id} ${control.id} stays off the active area`)
+        outlines.forEach((other, j) => assert.ok(i === j || !other.inside(x, y), `${model.id}: ${control.id} does not cover ${controls[j].id}`))
+      }
+    })
+  }
+  for (const pen of catalog.PEN_MODELS) {
+    const ends = pen.buttons.map((button) => [button.at * pen.length - button.size / 2, button.at * pen.length + button.size / 2])
+    ends.forEach(([from, to], i) => assert.ok(from > pen.look.cone && to < pen.length && (!i || from >= ends[i - 1][1] - 0.01), `${pen.id} ${pen.buttons[i].control} has its own place on the barrel`))
+    assert.ok(Math.abs(pen.look.shape.at(-1)[0] - pen.length) < 0.01, `${pen.id} is drawn in its full length`)
+  }
+
   // Name matching: Linux input names and Windows friendly names.
   const match = (...names) => catalog.matchTabletNames(names)?.id ?? null
   assert.equal(match('Wacom Intuos Pro M Pen', 'Wacom Intuos Pro M Pad'), 'wacom-intuos-pro-m')
@@ -102,6 +188,12 @@ try {
   assert.equal(match('XP-PEN Deco Pro MW'), 'xppen-deco-pro-m')
   assert.equal(match('Gaomon S620'), 'gaomon-s620')
   assert.equal(match('Surface Pen'), 'surface-pro')
+  assert.equal(match('HUION Kamvas 16 Pen'), 'huion-kamvas-16')
+  assert.equal(match('HUION Kamvas Pro 16 Pen'), 'huion-kamvas-16-pro')
+  assert.equal(match('HUION Huion Tablet_H951P Pen'), 'huion-inspiroy-2-m')
+  assert.equal(match('Wacom Cintiq Pro 24 Pen'), 'wacom-cintiq-pro-24')
+  assert.equal(match('Wacom Cintiq Pro 27 Pen'), 'wacom-cintiq-pro-27')
+  assert.equal(match('Wacom Movink 13 Pen'), 'wacom-movink-13')
   assert.equal(match('Logitech USB Receiver Mouse'), null)
   assert.equal(match(), null)
 
@@ -154,6 +246,16 @@ try {
   assert.equal(buttons.tabletButtonIdentityFromPointer({ pointerType: 'pen', button: 2, buttons: 2 }), 'pen-barrel')
   assert.equal(buttons.tabletButtonActionFromPointer({ ...factory.tabletButtons, 'pen-barrel': 'construction.toggle' }, { pointerType: 'pen', button: 2, buttons: 3 }), 'construction.toggle')
 
+  // A tablet that used to be shown as another one starts with the bindings saved there, and gets its own on the first change.
+  const before = bindings.sanitizePenBindings({ profiles: { 'huion-kamvas-16-pro': { actions: { 'express-1': 'edit.undo', 'pen-barrel': 'tool.marker' }, triggers: { 'express-1': { kind: 'key', combo: 'F14' } } } } })
+  assert.equal(bindings.resolveControlAction(shared, before, 'huion-kamvas-16', 'express-1'), 'edit.undo')
+  assert.equal(bindings.effectiveTabletButtons(shared, before, 'huion-kamvas-16')['pen-barrel'], 'tool.marker')
+  assert.equal(bindings.buildTriggerIndex(before, 'huion-kamvas-16', catalog.GENERIC_TABLET_ID).get('key:F14')?.action, 'edit.undo')
+  const own = bindings.assignControlAction(shared, before, 'huion-kamvas-16', 'pen-barrel', 'tool.pen').penBindings.profiles
+  assert.equal(own['huion-kamvas-16'].actions['pen-barrel'], 'tool.pen')
+  assert.equal(own['huion-kamvas-16'].actions['express-1'], 'edit.undo', 'the other bindings come along')
+  assert.equal(own['huion-kamvas-16-pro'].actions['pen-barrel'], 'tool.marker', 'the older entry keeps its own')
+
   // ---- Learned inputs -----------------------------------------------------------------------------------
   const key = (init) => ({ key: 'a', code: 'KeyA', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...init })
   assert.equal(bindings.comboFromKeyEvent(key({ key: 'F5', code: 'F5', ctrlKey: true, shiftKey: true })), 'Ctrl+Shift+F5')
@@ -197,6 +299,18 @@ try {
       assert.ok(part.geometry.positions.length / 3 < 65536, `${model.id} ${part.id} fits 16-bit indices`)
       assert.ok(part.geometry.positions.every(Number.isFinite) && part.geometry.normals.every(Number.isFinite), `${model.id} ${part.id} has finite geometry`)
       assert.ok(Math.max(...part.geometry.indices) < part.geometry.positions.length / 3)
+      // Back faces are not drawn: a face wound the wrong way round would be a hole.
+      const { positions: p, normals: n, indices } = part.geometry
+      let wrong = 0
+      for (let i = 0; i < indices.length; i += 3) {
+        const [a, b, c] = [indices[i] * 3, indices[i + 1] * 3, indices[i + 2] * 3]
+        const e = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]]
+        const f = [p[c] - p[a], p[c + 1] - p[a + 1], p[c + 2] - p[a + 2]]
+        const face = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]]
+        const along = [0, 1, 2].reduce((sum, axis) => sum + face[axis] * (n[a + axis] + n[b + axis] + n[c + axis]), 0)
+        if (along < -1e-6) wrong += 1
+      }
+      assert.equal(wrong, 0, `${model.id} ${part.id} shows its outside`)
     }
     const pickable = new Set(built.parts.filter((part) => part.pick).map((part) => part.id))
     const wanted = [...catalog.tabletModelControls(model).map((control) => control.id), ...pen.buttons.map((button) => button.control), ...(pen.eraserEnd ? ['pen-eraser'] : [])]

@@ -1,5 +1,5 @@
 // Real Electron check for "Formularfelder" on PDF notes (the detection itself is covered by check-pdf-form-fields.mjs).
-// A worksheet fixture is opened as a PDF note: nothing shows while the toggle is off; with it on the fields of the
+// A worksheet fixture is opened as a PDF note: the old default moves to on once; nothing shows when switched off; with it on the fields of the
 // page are found, hovering one shows the ghost, a click puts a text box on the printed rule (measured in a
 // screenshot: the typed letters stand on the rule), Tab and Enter walk through the fields, a check box is ticked
 // and unticked, a comb takes one character per box, the pen never loses a press to a field, the text tool snaps
@@ -30,7 +30,9 @@ const LONG_PAGES = 30
 const SCROLL_PAGES = 40
 
 const { ok, failed } = createReporter()
-const profile = createProfile('pdf-form-', { experimentalFanoteFormat: false })
+const profile = createProfile('pdf-form-', { experimentalFanoteFormat: false, pdfFormFields: false, theme: 'light' })
+const exercises = await builders.buildExercisePdf()
+fs.writeFileSync(path.join(profile.vault, 'Rechnen.pdf'), exercises.bytes)
 fs.copyFileSync(path.join(fixtures, 'worksheet.pdf'), path.join(profile.vault, 'Blatt.pdf'))
 fs.copyFileSync(path.join(fixtures, 'scan.pdf'), path.join(profile.vault, 'Scan.pdf'))
 fs.copyFileSync(path.join(fixtures, 'negative.pdf'), path.join(profile.vault, 'Skript.pdf'))
@@ -85,7 +87,7 @@ const pageRect = (page, number) => page.evaluate((pageNumber) => {
 }, number)
 const ghost = (page) => page.evaluate(() => {
   const node = document.querySelector('.pdf-form-ghost')
-  if (!node) return null
+  if (!node || getComputedStyle(node).visibility === 'hidden') return null
   const paper = node.closest('.unified-paper')
   const zoom = paper?.offsetWidth ? paper.getBoundingClientRect().width / paper.offsetWidth : 1
   const outline = node.querySelector('.pdf-form-ghost-outline').getBoundingClientRect()
@@ -177,12 +179,61 @@ const companion = () => {
 try {
   ;({ browser, page } = await connect(app))
   await dismissNotices(page)
-  await openFile(page, 'Blatt')
+  await openFile(page, 'Rechnen')
   await waitPdfRendered(page, 1)
-  await sleep(1200)
+  const migrated = await toggle(page).getAttribute('aria-pressed') === 'true'
+  ok('a profile with the previous default starts with form fields on', migrated)
+  if (!migrated) await toggle(page).click()
+  await until(() => page.evaluate(() => Boolean(window.__fanotesPdfForm?.page(1))), 'exercise page analysed', 20_000)
+  const list = await fieldsOf(page, 1)
+  ok('one field per equation', list?.length === 11)
+  if (list?.length === 11) {
+    const point = centre(list[0])
+    const print = await pageRect(page, 1)
+    const formula = { x: print.left + print.width * 0.22, y: point.y }
+    await page.mouse.move(point.x, point.y)
+    await until(() => ghost(page), 'hover beside the equation', 5000)
+    await page.mouse.click(point.x, point.y)
+    const focusAt = async (index, value = '') => {
+      const box = await until(async () => (await formBoxes(page)).find((box) => box.focused && box.value === value), `answer ${index + 1} focused`, 5000)
+      const field = (await fieldsOf(page, 1))[index]
+      ok(`focus is on equation ${index + 1}`, Math.abs(box.left - field.left) < 2 && Math.abs(centre(box).y - centre(field).y) < field.height / 2, JSON.stringify({ box, field }))
+      return box
+    }
+    await focusAt(0)
+    await page.keyboard.type('2 Mg + O2 = 2 MgO')
+    await page.keyboard.press('Tab')
+    await focusAt(1)
+    await page.keyboard.type('H2 + Br2 = 2 HBr')
+    await page.keyboard.press('Enter')
+    await focusAt(2)
+    await page.keyboard.press('Shift+Tab')
+    ok('Tab, Enter and Shift+Tab follow the equations', Boolean(await focusAt(1, 'H2 + Br2 = 2 HBr')))
+    await page.keyboard.press('Escape')
+    await page.mouse.click(formula.x, formula.y)
+    ok('a click in the formula stays outside the field', (await formBoxes(page)).length === 2)
+    if (process.env.PDF_FORM_SHOTS) {
+      for (const [label, theme] of [['Hell', 'light'], ['Dunkel', 'dark'], ['Hell', 'light']]) {
+        if (await page.evaluate(() => document.documentElement.dataset.theme) !== theme) {
+          await page.keyboard.press('Control+,')
+          await page.locator('.theme-choice', { hasText: label }).first().click()
+          await until(() => page.evaluate((value) => document.documentElement.dataset.theme === value, theme), 'theme changed')
+          await page.keyboard.press('Escape')
+          await page.locator('.theme-choice').first().waitFor({ state: 'hidden' })
+        }
+        const next = centre((await waitFields(page, 1))[2])
+        await page.mouse.move(next.x, next.y)
+        await until(() => ghost(page), 'exercise preview')
+        await page.screenshot({ path: path.join(process.env.PDF_FORM_SHOTS, `exercises-${theme}.png`) })
+      }
+    }
+  }
 
-  // ---- off by default: nothing is detected, nothing shows -------------------------------------------------
-  ok('the toggle sits in the PDF bar, off by default', await toggle(page).getAttribute('aria-pressed') === 'false')
+  // ---- switched off: nothing is detected, nothing shows -------------------------------------------------
+  await toggle(page).click()
+  await openFile(page, 'Blatt')
+  await until(() => page.evaluate(() => document.querySelectorAll('[data-pdf-page]').length === 5), 'worksheet open')
+  await waitPdfRendered(page, 1)
   const first = expected.worksheet.find((field) => field.page === 1 && field.kind === 'line')
   const sheet = await pageRect(page, 1)
   const firstPoint = { x: sheet.left + (first.rect.x + first.rect.w / 2) * sheet.width, y: sheet.top + (first.rect.y + first.rect.h / 2) * sheet.height }
@@ -585,7 +636,18 @@ try {
   await until(async () => await toggle(page).getAttribute('aria-pressed') === 'false', 'toggle off from the palette', 8000)
   await sleep(300)
   ok('off again: no fields, no ghost, the typed boxes stay', await page.evaluate(() => !document.querySelector('.pdf-form-layer, .pdf-form-ghost')) && (await formBoxes(page)).some((item) => item.value === 'HEH'))
+  await quit(app, page)
+  await stop(app, browser)
+  const saved = JSON.parse(fs.readFileSync(path.join(profile.userData, 'config.json'), 'utf8')).settings
+  ok('migration is recorded and the later opt-out is saved', saved.pdfFormFieldsMigrated === true && saved.pdfFormFields === false)
+  app = launch(profile)
+  ;({ browser, page } = await connect(app))
+  await dismissNotices(page)
+  await openFile(page, 'Blatt')
+  await waitPdfRendered(page, 1)
+  ok('the opt-out survives a restart', await toggle(page).getAttribute('aria-pressed') === 'false')
 } catch (error) {
+  if (process.env.PDF_FORM_SHOTS && page) await page.screenshot({ path: path.join(process.env.PDF_FORM_SHOTS, 'failure.png') }).catch(() => {})
   ok('the check ran to its end', false, error?.stack ?? String(error))
 } finally {
   await stop(app, browser)
