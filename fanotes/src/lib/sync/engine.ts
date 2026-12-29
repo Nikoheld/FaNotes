@@ -3679,6 +3679,9 @@ export class SyncEngine {
       ...fanoteFacts(path, body),
       ...noteDates(path, body, remoteDate, remoteIsAnother ? [] : dates),
     }
+    // This write is known: with the time of the version before it, the push that follows would read and compare the whole file again.
+    // Not while the user's own cut or clearing is marked: that look also takes the mark away, which must not outlive its version.
+    if (stat.ctimeMs && this.state.ctimes && !this.cleared.has(path) && !this.state.trimmed?.includes(path)) this.state.ctimes[path] = stat.ctimeMs
     idIndex.set(entry.id, path)
     return { result, path }
   }
