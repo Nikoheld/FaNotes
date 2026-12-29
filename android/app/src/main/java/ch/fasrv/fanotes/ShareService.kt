@@ -209,13 +209,14 @@ private fun looseSource(
     vault: ch.fasrv.fanotes.vault.VaultIo,
     file: String,
     record: ShareLinkRecord?,
-    note: () -> ShareNote,
+    note: (ch.fasrv.fanotes.vault.ShareFiles) -> ShareNote,
 ): Pair<ShareNote?, Pair<String, String>?> {
-    val files = ch.fasrv.fanotes.vault.looseContentFiles(vault, file)
+    val taken = readable(file) { ch.fasrv.fanotes.vault.shareFilesOf(vault, file) }
+    val files = taken.files
     val stamp = ch.fasrv.fanotes.vault.contentStamp(vault, files)
     if (stamp.isNotEmpty() && stamp == record?.sourceStamp) return null to (record.source to stamp)
     val proof = ch.fasrv.fanotes.vault.looseContentProof(vault, files) { cachedSha256(vault, it) }
-    val read = note()
+    val read = note(taken)
     return read to proof?.let { (if (tellsNoteApart(read)) it else "") to stamp }
 }
 
@@ -245,9 +246,8 @@ internal fun shareContentOf(
     val other = if (file != root) "" else ch.fasrv.fanotes.vault.noteAliases(vault)[root]?.takeIf { vault.exists(it) }.orEmpty()
     val path = ch.fasrv.fanotes.vault.notePathOutside(vault, root)
     if (!ch.fasrv.fanotes.vault.isFanotePath(file)) {
-        val read = { shareNoteOf(store, file, path) }
-        val (first, source) = looseSource(vault, file, record, read)
-        return ShareContent(listOf(first ?: read()), file, other, source = source?.first.orEmpty(), sourceStamp = source?.second.orEmpty())
+        val (first, source) = looseSource(vault, file, record) { shareNoteOf(vault, store, file, path, it) }
+        return ShareContent(listOf(first ?: shareNoteOf(vault, store, file, path)), file, other, source = source?.first.orEmpty(), sourceStamp = source?.second.orEmpty())
     }
     val byAlias = record != null && record.identity.isEmpty() && !ch.fasrv.fanotes.vault.isFanotePath(record.rootPath.trim('/'))
     val (note, opened) = openShared(store, file, path, wantProof = byAlias)
@@ -286,11 +286,16 @@ private fun folderContentOf(
         ?.let { throw unreadable(it.path) }
     // The identity of each sent archive comes from the open that read its text.
     val identities = HashMap<String, String?>()
+    // Each note asks what lies beside it: one look at a folder is enough for all of its notes.
+    val looks = HashMap<String, List<ch.fasrv.fanotes.vault.VaultEntry>>()
+    val once = object : ch.fasrv.fanotes.vault.VaultIo by vault {
+        override fun list(directory: String) = looks.getOrPut(directory) { vault.list(directory) }
+    }
     val files = ch.fasrv.fanotes.vault.markdownNoteFiles(vault, below)
         .sortedBy { it.textPath }
         .take(SHARE_MAX_NOTES + 1)
     val notes = files.map { file ->
-        if (!ch.fasrv.fanotes.vault.isFanotePath(file.path)) return@map shareNoteOf(store, file.path, file.textPath)
+        if (!ch.fasrv.fanotes.vault.isFanotePath(file.path)) return@map shareNoteOf(vault, store, file.path, file.textPath, readable(file.path) { ch.fasrv.fanotes.vault.shareFilesOf(once, file.path) })
         val (note, opened) = openShared(store, file.path, file.textPath, wantProof = false)
         identities[file.path] = opened.folderIdentity
         note
@@ -336,8 +341,20 @@ private fun openShared(store: ch.fasrv.fanotes.vault.NoteStore, file: String, pa
     throw unreadable(file)
 }
 
-private fun shareNoteOf(store: ch.fasrv.fanotes.vault.NoteStore, file: String, path: String): ShareNote = try {
-    shareNoteFrom(store.peekExactNote(file), path)
+private fun <T> readable(file: String, read: () -> T): T = try { read() } catch (_: Exception) { throw unreadable(file) }
+
+/** The loose note at [file] from exactly the files [known] names ([ch.fasrv.fanotes.vault.shareFilesOf]). */
+private fun shareNoteOf(
+    vault: ch.fasrv.fanotes.vault.VaultIo,
+    store: ch.fasrv.fanotes.vault.NoteStore,
+    file: String,
+    path: String,
+    known: ch.fasrv.fanotes.vault.ShareFiles? = null,
+): ShareNote = try {
+    val taken = known ?: ch.fasrv.fanotes.vault.shareFilesOf(vault, file)
+    val note = shareNoteFrom(store.peekExactNote(file, sidecar = taken.sidecar(file)), path).copy(inkLeftOut = taken.inkLeftOut)
+    if (!ch.fasrv.fanotes.vault.stillTaken(vault, file, taken)) throw unreadable(file)
+    note
 } catch (_: Exception) {
     throw unreadable(file)
 } catch (_: OutOfMemoryError) {
@@ -430,7 +447,7 @@ class ShareService(
      */
     private fun ShareLinkRecord.sent(before: ShareLinkRecord, content: ShareContent): ShareLinkRecord {
         val root = rootPath.trim('/')
-        val next = looked(before, content).copy(notUpdated = false, targetUnknown = false, unrecognised = false, tooLarge = false, inkCut = content.notes.any { it.inkCut }, textCut = content.notes.any { it.textCut }, candidate = null)
+        val next = looked(before, content).copy(notUpdated = false, targetUnknown = false, unrecognised = false, tooLarge = false, inkCut = content.notes.any { it.inkCut }, textCut = content.notes.any { it.textCut }, inkLeftOut = content.notes.any { it.inkLeftOut }, candidate = null)
         return when {
             content.file.isEmpty() || archive != before.archive -> next
             content.file != root -> next.copy(archive = content.file, identity = content.identity)
@@ -640,7 +657,7 @@ class ShareService(
         // A note that cannot be read now (a drive that does not answer) keeps what is known: it is read again next
         // time, and an upload renews the proof before a newer text goes out.
         val (proof, stamp) = runCatching {
-            looseSource(open.io, file, share) { shareNoteOf(open.store, file, file) }.second
+            looseSource(open.io, file, share) { shareNoteOf(open.io, open.store, file, file, it) }.second
         }.getOrNull() ?: return
         changeShare(share.id) { if (it.archive.isEmpty()) it.copy(source = proof, sourceStamp = stamp) else it }
     }

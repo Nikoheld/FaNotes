@@ -155,6 +155,8 @@ const stripMachine = (markdown) => {
 }
 
 const parseBlock = (markdown, marker) => {
+  // What a power cut leaves of a file (src/lib/zeroedFile.ts): never an empty list to write into.
+  if (typeof markdown === 'string' && /^\0+$|\0{16}$/u.test(markdown)) return { found: true, value: null, broken: true }
   if (typeof markdown !== 'string' || !markdown.includes(marker)) return { found: false, value: null, broken: false }
   const block = locateEmbeddedJsonComment(markdown, marker)
   if (!block) return { found: true, value: null, broken: true }

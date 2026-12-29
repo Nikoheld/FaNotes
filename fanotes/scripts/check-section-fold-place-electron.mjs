@@ -6,7 +6,8 @@
 //   - folded, left and opened again, app restarted, then unfolded: the same; Ctrl+Z after a fold moves nothing, and
 //     after an unfold it takes back the stroke drawn since
 //   - unfolding opens the text its fold closed, and only that; folding the text by its heading leaves the ink alone
-//   - a note an older version folded is not written by opening it
+//   - a note an older version folded is not written by opening it: whether it is left soon or after the page statistics are
+//     due (3 s), and when its tab is closed, only these statistics are new
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). FANOTES_FOLD_NOTES=Text,Kurz runs only those notes.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -39,7 +40,8 @@ const NOTES = [
   { name: 'Bild', text: 'Kurzer Text', picture: true }, { name: 'Alt', text: LONG, old: true },
 ]
 const only = process.env.FANOTES_FOLD_NOTES?.split(',')
-const notes = NOTES.filter(({ name }) => !only || only.includes(name))
+// The old note first: a restart (the others need one) turns the files of this vault into .fanote, where statistics alone are not packed.
+const notes = NOTES.filter(({ name }) => !only || only.includes(name)).sort((left, right) => Number(Boolean(right.old)) - Number(Boolean(left.old)))
 
 const sheets = inVault(path.join('.fanotes', 'worksheets'))
 fs.mkdirSync(sheets, { recursive: true })
@@ -195,12 +197,33 @@ try {
   for (const { name, text, picture, old } of notes) {
     await open(name)
     if (old) {
-      const before = await writtenOf(name)
+      const file = inVault(`${name}.md`)
+      const before = { text: fs.readFileSync(file, 'utf8'), companion: famd.parseFamd(await writtenOf(name)), times: fs.statSync(file).mtimeMs }
+      const dwell = async () => famd.parseFamd(await writtenOf(name)).payload.pageStats?.dwellMs ?? 0
+      const untouched = async (what) => {
+        const { payload: { pageStats: _stats, ...payload }, markdown } = famd.parseFamd(await writtenOf(name))
+        const changed = [...new Set([...Object.keys(payload), ...Object.keys(before.companion.payload)])].filter((key) => JSON.stringify(payload[key]) !== JSON.stringify(before.companion.payload[key]))
+        ok(`${name}: ${what}: only the page statistics are new beside the text`, !changed.length && markdown === before.companion.markdown, changed.map((key) => `${key}: ${JSON.stringify(payload[key])}`).join(', '))
+        ok(`${name}: ${what}: the text is the same to the last byte`, fs.readFileSync(file, 'utf8') === before.text)
+      }
+      // The app writes the statistics of a note that was on the screen for more than 3 s. Both sides of that are looked at.
       await pen()
-      await sleep(1500)
       await open('Andere')
       await sleep(1000)
-      ok(`${name}: opening a note an older version folded leaves the file alone`, before === await writtenOf(name))
+      await untouched('opened and left again')
+      await open(name)
+      await pen()
+      await sleep(4000)
+      await open('Andere')
+      await until(async () => await dwell() > 3000, 'the statistics are written', 15_000)
+      await untouched('left after a while')
+      ok(`${name}: left after a while: the text file was not written at all`, fs.statSync(file).mtimeMs === before.times)
+      const seen = await dwell()
+      await open(name)
+      await sleep(4000)
+      await page.keyboard.press('Control+w')
+      await until(async () => await dwell() > seen + 3000, 'the statistics are written when the tab closes', 15_000)
+      await untouched('its tab closed')
       continue
     }
     await pen()

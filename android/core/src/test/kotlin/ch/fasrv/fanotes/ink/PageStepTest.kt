@@ -84,6 +84,45 @@ class PageStepTest {
         assertEquals(last, session.paper())
     }
 
+    /**
+     * A fold leaves the page as long as the ink that stays on it, and a band that goes leaves what nobody can read of it in an entry
+     * without edges. Both belong to their step: gone after its undo, there once after its redo, also on a page that grew since.
+     */
+    @Test fun aLongStrokeAndAnUnreadableBodyGoThroughUndoAndRedo() {
+        fun line(x: Double, from: Double, to: Double) = InkStroke(listOf(StrokePoint(x, from / 1144, 0.0, 0.5, 0.0, 0.0, "pen"), StrokePoint(x, to / 1144, 8.0, 0.5, 0.0, 0.0, "pen")), 3.0, true, "#202333")
+        val page = withSections(
+            newInkDocument("Page", "dots", now()).copy(sourceWidth = 900.0, sourceHeight = 1144.0, strokes = listOf(line(0.15, 10.0, 1000.0), line(0.5, 250.0, 300.0), line(0.5, 700.0, 760.0))),
+            listOf(InkSection("a", 100.0 / 1144, 180.0 / 1144), InkSection("b", 500.0 / 1144, 580.0 / 1144)),
+        )
+        (page.extras.array("sections")!!.items[1] as JsonValue.Obj).put("hidden", ch.fasrv.fanotes.json.parseJson("[1,2]"))
+        val session = InkSession(page)
+        fun apart() = session.document.extras.array("sections")!!.items.count { (it as JsonValue.Obj)["top"] == null && it["hidden"]?.stringify() == "[1,2]" }
+        fun exact() = listOf(session.document.sourceHeight, session.document.extras.stringify(), session.paper())
+        val states = arrayListOf(exact())
+        session.fold("a"); states += exact()
+        assertEquals(1, sectionsOf(session.document).first().hidden!!.strokes.size)
+        assertEquals(1144.0, session.document.sourceHeight, "as long as the line needs it")
+        session.pageStep(removeSection(session.document, "b")); states += exact()
+        assertEquals(1, apart())
+        session.fold("a"); states += exact()
+        repeat(2) {
+            for (at in 2 downTo 0) { session.undo(); assertEquals(states[at], exact(), "undo to $at") }
+            assertEquals(0, apart())
+            for (at in 1..3) { session.redo(); assertEquals(states[at], exact(), "redo to $at") }
+            assertEquals(1, apart())
+        }
+        // The page grows at the top and the bottom behind the steps.
+        val whole = session.paper()
+        session.write(0.3, 0.02, 0.03, -0.02); session.write(0.3, 0.02, 0.97, 0.02)
+        val last = session.paper()
+        while (session.canUndo) { session.undo(); assertTrue(session.onSheet()) }
+        assertEquals(states[0][2], session.paper()); assertEquals(0, apart())
+        repeat(3) { session.redo() }
+        assertEquals(whole, session.paper()); assertEquals(1, apart())
+        repeat(2) { session.redo() }
+        assertEquals(last, session.paper()); assertTrue(session.onSheet())
+    }
+
     // ---- a gesture that is still running ----------------------------------------------------------------------------------
 
     private fun InkSession.rub(stroke: Int) {

@@ -74,8 +74,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
-  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  # A git download that crawls or stands still (under 500 kB/s for 60 s) ends, and actions/checkout tries it twice more.
+  GIT_HTTP_LOW_SPEED_LIMIT: '500000'
   GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
@@ -173,14 +173,14 @@ jobs:
         timeout-minutes: 14
         env:
           FANOTES_AUTOSAVE_STALLS_NOTES: '1500'
-        run: npm run check:autosave-main-stalls || { echo "::warning::autosave stall check failed once; retrying"; npm run check:autosave-main-stalls; }
+        run: npm run check:autosave-main-stalls
       - name: Typing into a .fanote note (session packs, history snapshots) does not stall the main process
         if: matrix.part == 'idle'
         timeout-minutes: 10
         env:
           FANOTES_AUTOSAVE_STALLS_NOTES: '1500'
           FANOTES_AUTOSAVE_STALLS_FANOTE: '1'
-        run: npm run check:autosave-main-stalls || { echo "::warning::autosave stall check failed once; retrying"; npm run check:autosave-main-stalls; }
+        run: npm run check:autosave-main-stalls
       # The tablet changes the open note and big notes beside it while the user types (.fanote and .famd, both panes).
       - name: Typing during a sync (caret, selection, scroll position and undo stay, no key lost or moved)
         if: matrix.part == 'idle'

@@ -190,5 +190,36 @@ class SheetStaysUnderInkTest {
         assertEquals("$old\n", file("Alt.md").readText())
     }
 
+    /** The page grows at the bottom: a link and a box without its sheet's ratio (older files) are fractions of its height. */
+    @Test
+    fun aBoxAndALinkBesideAPictureStayWhenThePageGetsLonger() {
+        put("Lang.md", "# T\n")
+        val model = opened("Lang.md")
+        insert(model, "bild")
+        model.noteTextFields.value = listOf(ch.fasrv.fanotes.desk.NoteTextField(id = "k1", page = 1, x = 0.3, y = 0.4, width = 0.4, text = "Kasten", fontSize = 16))
+        model.noteLinks.value = listOf(ch.fasrv.fanotes.desk.NoteLinkMark("l1", "Lang.md", "Ziel.md", 0.2, 0.5))
+        fun places() = model.session.document.sourceHeight.let { h -> listOf(ch.fasrv.fanotes.desk.noteTextFieldYOnSheet(model.noteTextFields.value.single(), h / 900.0) * h, model.noteLinks.value.single().y * h) }
+        val before = places()
+        val view = InkSurfaceView(ApplicationProvider.getApplicationContext())
+        view.session = model.session
+        view.backdrop = model.backdrop.value
+        view.onPageGrew = { a, b, c, d, x, y -> model.pageGrew(a, b, c, d, x, y) }
+        view.measure(View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1800, View.MeasureSpec.EXACTLY))
+        view.layout(0, 0, 1200, 1800)
+        var at = Triple(0f, 0f, 1f)
+        view.onCamera = { x, y, s -> at = Triple(x, y, s) }
+        view.resetView()
+        val t = android.os.SystemClock.uptimeMillis()
+        for (i in 0..6) {
+            val props = arrayOf(android.view.MotionEvent.PointerProperties().apply { id = 0; toolType = android.view.MotionEvent.TOOL_TYPE_STYLUS })
+            val coords = arrayOf(android.view.MotionEvent.PointerCoords().apply { x = at.first + (400 + i * 10) * at.third; y = at.second + 1200 * at.third; pressure = 0.6f })
+            val action = when (i) { 0 -> android.view.MotionEvent.ACTION_DOWN; 6 -> android.view.MotionEvent.ACTION_UP; else -> android.view.MotionEvent.ACTION_MOVE }
+            view.dispatchTouchEvent(android.view.MotionEvent.obtain(t, t + i * 8L, action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, 0x4002, 0))
+        }
+        assertTrue("the page got longer", model.session.document.sourceHeight > 1273.0)
+        assertEquals(before[0], places()[0], 0.1)
+        assertEquals(before[1], places()[1], 0.1)
+    }
+
     private fun FaNotesViewModel.saveSoon() = repeat(40) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100)); Thread.sleep(5) }
 }

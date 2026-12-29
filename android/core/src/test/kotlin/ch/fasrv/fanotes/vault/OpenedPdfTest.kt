@@ -317,4 +317,33 @@ class OpenedPdfTest {
         assertFailsWith<IllegalStateException> { save(note) }
         assertEquals(listOf("Scan.pdf"), files())
     }
+
+    private fun refusal(note: OpenNote) = assertFailsWith<IllegalStateException> { save(note) }.message
+
+    @Test
+    fun withoutAFileTheNoticeSaysMissing() {
+        val note = scan(ink = false)
+        assertNotNull(note.pdf!!.remember(io, note.path))
+        Files.delete(root.resolve("Scan.pdf"))
+        assertEquals(PDF_MISSING, refusal(note))
+    }
+
+    @Test
+    fun anotherPdfUnderTheNameIsNotCalledMissing() {
+        val note = scan(ink = false)
+        assertNotNull(note.pdf!!.remember(io, note.path))
+        put("Scan.pdf", other, 2_000_000)
+        assertEquals(PDF_OTHER, refusal(note))
+    }
+
+    /** Never compared with what was opened: of the same size it may be the same one, of another size it is not. */
+    @Test
+    fun whatCouldNotBeComparedIsNotCalledMissing() {
+        val note = scan(ink = false)
+        put("Scan.pdf", other, 2_000_000)
+        assertNull(note.pdf!!.hash)
+        assertEquals(PDF_UNCHECKED, refusal(note))
+        put("Scan.pdf", other + 1, 3_000_000)
+        assertEquals(PDF_OTHER, refusal(note))
+    }
 }

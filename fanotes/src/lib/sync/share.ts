@@ -4,7 +4,7 @@
 // Collapsed sections are opened first so the page matches the sheet with every
 // band open: hidden ink comes back, and the text column uses the editor's pad.
 
-import { deserializeSections, expandSection, readSectionTitle, sectionPoint, sortSections, type InkSection } from '../inkSections'
+import { expandSection, leftoversHoldInk, readSections, readSectionTitle, sectionPoint, sortSections, type InkSection } from '../inkSections'
 import { keepMarkOnPage } from '../noteCanvas'
 import { sha256Hex } from './crypto'
 import { noteInkMarkerId } from '../noteInkLink'
@@ -12,7 +12,8 @@ import { isUnreadableInkRecord } from '../overlayInteract'
 import { inkJsonForRewrite } from '../packedInk'
 import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
-import { chosenShareSource, isDoubt, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { chosenShareSource, isDoubt, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, SHARE_CHANGED_MESSAGE, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { readOwnInk } from './shareOwner'
 
 export const SHARE_HOST = 'fanotes.fasrv.ch'
 export const SHARE_ORIGIN = `https://${SHARE_HOST}`
@@ -522,7 +523,9 @@ const openShareDrawing = (record: Record<string, unknown>, fieldsValue: unknown)
   let lost = 0
   const readStrokes = (value: unknown) => draftStrokes(value, () => { lost += 1 })
   const live = { strokes: readStrokes(record.strokes) }
-  const sections = deserializeSections<ShareStrokeDraft>(record.sections, readStrokes)
+  const { sections, leftovers } = readSections<ShareStrokeDraft>(record.sections, readStrokes)
+  // Handwriting of a section that nobody can open is not on the share.
+  if (leftoversHoldInk(leftovers)) lost += 1
   const visit = (fn: (stroke: ShareStrokeDraft) => void) => {
     for (const stroke of live.strokes) fn(stroke)
   }
@@ -856,17 +859,18 @@ export const isMissingFileError = (error: unknown) => {
  * What belongs to a note beside its text, or an error: handwriting that is damaged, or that the text names and that is not there
  * (not synced yet), must not go out as "no handwriting". The browser vault keeps it in its drawing store only.
  */
-export const readWholeCompanion = async (path: string, content: string): Promise<{ ink?: DrawingLibraryDocument | null; textFields?: unknown } | null> => {
+export const readWholeCompanion = (path: string, content: string): Promise<{ ink?: DrawingLibraryDocument | null; textFields?: unknown } | null> => readOwnInk(path, async (foreign) => {
   const api = window.fanotes
-  const companion = api.readNoteCompanion ? await api.readNoteCompanion(path, true) : null
+  // `foreign`: the other file of this name has the handwriting: a drawing the note names itself is in the drawing store.
+  const companion = !foreign && api.readNoteCompanion ? await api.readNoteCompanion(path, true) : null
   const marker = companion?.ink ? null : noteInkMarkerId(content)
   if (!marker) return companion
   // Strokes nobody could read: the drawing store may have an empty page of that name, and the share would go out without them.
-  const own = await api.readFamdInk?.(path).catch((error: unknown) => { if (isUnreadableInkRecord(error)) throw new ShareIncompleteError('unreadable'); return null })
+  const own = foreign ? null : await api.readFamdInk?.(path).catch((error: unknown) => { if (isUnreadableInkRecord(error)) throw new ShareIncompleteError('unreadable'); return null })
   const ink = own ?? await api.readDrawing?.(marker).catch(() => null)
   if (!ink) throw new ShareIncompleteError('unreadable')
   return { ...companion, ink }
-}
+})
 
 export const loadShareEntries = async (
   nodes: readonly ShareVaultNode[],
@@ -1173,7 +1177,7 @@ export async function publishShare(input: {
 }): Promise<{ record: ShareLinkRecord; directory: ShareDirectory; request: ShareHttpRequest; payload: SharePayload }> {
   const origin = input.origin ?? resolveShareOrigin()
   const vaultId = input.vaultId !== undefined ? input.vaultId : input.source ? input.source.vaultId : await currentShareVaultId().catch(() => null)
-  if (input.source && !await stillChosen(input.rootPath, input.source)) throw new Error('Die Notiz hat sich gerade geändert. Bitte erneut teilen.')
+  if (input.source && !await stillChosen(input.rootPath, input.source)) throw new Error(SHARE_CHANGED_MESSAGE)
   const collected = collectShareNotes(input.entries, input.rootPath)
   const payload: SharePayload = {
     schemaVersion: 1,

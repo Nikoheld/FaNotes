@@ -119,6 +119,22 @@ class AutosaveLimitTest {
         settle("the last strokes after a pause") { strokesOnDisk("A.md").size == 90 && !model.unsaved.value }
     }
 
+    /** The pen's end never came and another note is opened: the stroke is kept, cut at the edge of a page with a sheet. */
+    @Test
+    fun aStrokeWithoutAnEndIsCutAtTheEdgeBesideASheet() {
+        val (model, _) = started()
+        file("Blatt.md").writeText("# Blatt\n\n<!-- fanotes-worksheet:ws-1 -->\n")
+        model.openPath("Blatt.md")
+        settle("the note") { model.open.value?.path == "Blatt.md" && model.openJob?.isCompleted != false }
+        model.session.beginStroke()
+        for (i in 0..10) model.session.addSample(StrokePoint(x = 0.205 - i * 0.03, y = 0.4, t = i * 8.0, pressure = 0.5, tiltX = 0.0, tiltY = 0.0, pointerType = "pen")) { _, _ -> true }
+        model.openPath("A.md")
+        settle("the other note") { advance(100); model.open.value?.path == "A.md" }
+        val stroke = strokesOnDisk("Blatt.md").single()
+        assertEquals(0.0, stroke.points.minOf { it.x }, 1e-6)
+        assertEquals("the samples on the paper and the edge", 8, stroke.points.size)
+    }
+
     @Test
     fun typingWithoutAPauseReachesTheDisk() {
         val (model, _) = started()

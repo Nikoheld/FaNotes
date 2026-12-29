@@ -7,14 +7,17 @@ import { usernameProblem } from '../lib/sync/crypto'
 import { shareLookupName } from '../lib/username'
 import type { SharePermission } from '../lib/sync/api'
 import { isResting, userShares } from '../lib/sync/userShares'
+import { findPickedShare, SHARE_CHANGED_MESSAGE, type SharePick } from '../lib/sync/shareSource'
 import { shareRestText } from './shareRestText'
 
-export type ShareWithUserTarget = { path: string; kind: 'note' | 'folder'; name: string; /** The .fanote archive that holds the note, from the tree entry. */ archivePath?: string }
+export type ShareWithUserTarget = { path: string; kind: 'note' | 'folder'; name: string; /** Which one it is, looked at when the dialog was opened; null when it was not there any more. */ pick: Promise<SharePick | null> }
 
 type Props = {
   target: ShareWithUserTarget
   signedIn: boolean
   onClose: () => void
+  /** Where the shared note is now: it can have been converted, renamed or moved while the dialog was open. */
+  onFound: (pick: SharePick) => void
   onOpenAccountSettings: () => void
   /** Signed in without a username: chooses one right here (the account gets it, nothing else changes). */
   onClaimUsername?: (name: string) => Promise<void>
@@ -27,7 +30,7 @@ type Found = { username: string; fingerprint: string }
  * Share a note or folder with a FaNotes username. The name is looked up only as an exact, complete match, so the
  * dialog cannot be used to browse accounts: there is no suggestion list and no partial search.
  */
-export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSettings, onClaimUsername, toast }: Props) {
+export function ShareWithUserDialog({ target, signedIn, onClose, onFound, onOpenAccountSettings, onClaimUsername, toast }: Props) {
   const state = useSyncExternalStore(userShares.subscribe, userShares.getState, userShares.getState)
   const [name, setName] = useState('')
   const [permission, setPermission] = useState<SharePermission>('read')
@@ -78,7 +81,11 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
     setBusy(true)
     setError(null)
     try {
-      await userShares.share({ path: target.path, kind: target.kind, username, permission: withPermission, replaces, archivePath: target.archivePath })
+      const picked = await target.pick
+      const now = picked && await findPickedShare(picked, () => window.fanotes.getTree())
+      if (!now) throw new Error(SHARE_CHANGED_MESSAGE)
+      onFound(now)
+      await userShares.share({ path: now.path, kind: target.kind, username, permission: withPermission, replaces, archivePath: now.archive, chosen: now.chosen })
       toast(`„${target.name}“ wurde mit ${username} geteilt.`, 'success')
       return true
     } catch (reason) {

@@ -3,6 +3,37 @@ import { uiFormat, uiText } from '../../i18n'
 import type { FanoteImportLeft } from '../../types'
 import type { OldNotesImport } from './importClient'
 
+const SIDE_FOLDER = '.fanotes/pdf-side/'
+/** The PDF whose side pages the file `path` holds, or null. Nobody sees that file: whatever is said names the PDF as well. */
+export const pdfOfSidePages = (path: string): string | null => (
+  path.startsWith(SIDE_FOLDER) && /\.famd$/iu.test(path) ? path.slice(SIDE_FOLDER.length).replace(/\.famd$/iu, '') : null
+)
+
+/** The line for a note that stays: what it is called, and why. */
+export const leftLine = ({ path, reason }: FanoteImportLeft): { path: string; reason: string } => {
+  const pdf = pdfOfSidePages(path)
+  if (pdf === null) return { path, reason: leftReason(reason) }
+  return {
+    path: pdf,
+    reason: reason === 'unclear'
+      ? uiFormat('Zu diesem PDF gibt es zusätzliche Seiten in einer anderen Fassung als in der Notiz. Sie liegen unverändert in der Datei „{p1}“.', 'There are extra pages for this PDF in another version than the ones in the note. They are unchanged in the file “{p1}”.', { p1: path })
+      : `${leftReason(reason)} (${path})`,
+  }
+}
+
+/** The line for handwriting or side pages of `note` that were put beside it, because another file is at their place. */
+export const apartLine = ({ note, path }: { note: string; path: string }): { path: string; text: string } => (path.startsWith(SIDE_FOLDER)
+  ? { path: note, text: uiFormat('Zusätzliche Seiten dieses PDFs liegen in der Datei „{p1}“, weil an ihrem Platz eine andere Fassung liegt.', 'Extra pages of this PDF are in the file “{p1}”, because another version is at their place.', { p1: path }) }
+  : { path: path.replace(/\.(?:famd|fanote)$/iu, ''), text: uiFormat('Handschrift der Notiz „{p1}“. Sie ist eine eigene Seite, weil unter ihrem Namen eine andere Handschrift liegt.', 'Handwriting of the note “{p1}”. It is a page of its own, because other handwriting has its name.', { p1: note }) })
+
+/** The line for handwriting or side pages of `note` that were in the backup only, and are missing there now. */
+export const lostLine = ({ note, path, backup }: { note: string; path: string; backup: string }): { path: string; text: string } => ({
+  path: note,
+  text: path.startsWith(SIDE_FOLDER)
+    ? uiFormat('Zusätzliche Seiten dieses PDFs fehlen. Sie lagen nur noch in der Sicherung „{p1}“, und dort fehlt die Datei oder sie ist beschädigt.', 'Extra pages of this PDF are missing. They were only in the backup “{p1}”, and the file is gone or damaged there.', { p1: backup })
+    : uiFormat('Handschrift dieser Notiz fehlt. Sie lag nur noch in der Sicherung „{p1}“, und dort fehlt die Datei oder sie ist beschädigt.', 'Handwriting of this note is missing. It was only in the backup “{p1}”, and the file is gone or damaged there.', { p1: backup }),
+})
+
 /** Why a note stays in the old format, in plain words. */
 export const leftReason = (reason: FanoteImportLeft['reason']): string => {
   switch (reason) {
