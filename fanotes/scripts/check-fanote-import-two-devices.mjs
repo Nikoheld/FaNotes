@@ -820,6 +820,13 @@ await test('the notice: at most two short sentences, and it stays only when ther
   assert.deepEqual(say({ duplicates: 1, left: left(1) }), { text: '1 old copy of a converted note removed. 1 note needs a look.', stays: true })
 })
 
+await test('handwriting that is missing in the backup: the settings name the note and where the backup was', async () => {
+  const { lostLine } = await vite.ssrLoadModule('/src/lib/fanote/importNotice.ts')
+  const backup = '.fanotes/legacy-backup/0123/Mix.famd'
+  assert.deepEqual(lostLine({ note: 'Mix.pdf', path: 'Mix.famd', backup }), { path: 'Mix.pdf', text: `Handwriting of this note is missing. It was only in the backup “${backup}”, and the file is gone or damaged there.` })
+  assert.deepEqual(lostLine({ note: 'Mix.pdf', path: '.fanotes/pdf-side/Mix.pdf.famd', backup }), { path: 'Mix.pdf', text: `Extra pages of this PDF are missing. They were only in the backup “${backup}”, and the file is gone or damaged there.` })
+})
+
 await test('killed after the removal, before the sync was told: the old files do not come back', async () => {
   const { A, B } = await pair('killed')
   loose(A)
@@ -2670,15 +2677,29 @@ await test('harden: a synced account that was converted back during the final re
 
 await test('a damaged note is named once, stays on every device, and does not stop the others', async () => {
   const { A, B } = await pair('damaged')
+  const damaged = Buffer.from('# Kaputt\n\nText\0mehr Text\n')
   loose(A)
-  put(A.root, 'Kaputt.famd', Buffer.alloc(300))
+  put(A.root, 'Kaputt.famd', damaged)
   const outcome = await A.importer.run()
   assert.deepEqual([outcome.imported, outcome.left], [6, [{ path: 'Kaputt.famd', reason: 'damaged' }]])
   assert.deepEqual(A.importer.getLeft(), outcome.left)
   await A.importer.run(); await A.importer.run(true)
   assert.equal(A.notices.length, 1)
   await settle(A, B, 'damaged')
-  for (const device of [A, B]) assert.deepEqual(fs.readFileSync(path.join(device.root, 'Kaputt.famd')), Buffer.alloc(300))
+  for (const device of [A, B]) assert.deepEqual(fs.readFileSync(path.join(device.root, 'Kaputt.famd')), damaged)
+})
+
+await test('a note with nothing but zeros is named by the sync, stays here, reaches no other device, and does not stop the others', async () => {
+  const { A, B } = await pair('zeroed')
+  loose(A)
+  put(A.root, 'Kaputt.famd', Buffer.alloc(300))
+  const outcome = await A.importer.run()
+  assert.equal(outcome.imported, 6)
+  for (let round = 0; round < 3; round += 1) { await A.engine.syncNow('manual'); await B.engine.syncNow('manual') }
+  assert.deepEqual(A.engine.getState().failed.map(({ path: file }) => file), ['Kaputt.famd'])
+  assert.deepEqual(B.engine.getState().failed, [])
+  assert.deepEqual(fs.readFileSync(path.join(A.root, 'Kaputt.famd')), Buffer.alloc(300))
+  assert.deepEqual(notes(B.root), notes(A.root).filter((file) => file !== 'Kaputt.famd'))
 })
 
 // Up to 2026.12.1 the desktop wrote the ink of a typed note beside its archive. What such a pair becomes on two devices.

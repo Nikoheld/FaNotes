@@ -7,7 +7,7 @@ import { CALENDAR_NOTE_PATH, HOMEWORK_NOTE_PATH, textOf } from './files'
 import { ARCHIVE_PATHS } from './managed'
 import { isListedUserFile } from './upload'
 import { plainText } from '../lib/markdown'
-import { readFamd } from '../lib/famd'
+import { readFamd, splitPayload } from '../lib/famd'
 
 export type NoteKind = 'markdown' | 'famd' | 'pdf' | 'fanote' | 'image' | 'audio' | 'video' | 'story' | 'other'
 
@@ -137,7 +137,7 @@ export const buildTextIndex = async (backend: VaultBackend, notes: LibNote[], in
       const { bytes } = await backend.read(note.path)
       if (!bytes) into.set(note.path, '')
       else if (note.kind === 'fanote') into.set(note.path, await archiveText(bytes, limits.unpacked))
-      else { const text = textOf(bytes) || ''; into.set(note.path, plainText(note.kind === 'famd' ? readFamd(text).markdown : text)) }
+      else { const text = textOf(bytes) || ''; into.set(note.path, plainText(note.kind === 'famd' ? readFamd(text).markdown : splitPayload(text).text)) }
     } catch { into.set(note.path, '') }
   }
   // Plain notes eight at a time, archives one or two: they are the large ones.

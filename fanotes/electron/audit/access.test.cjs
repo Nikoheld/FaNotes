@@ -24,7 +24,18 @@ const WINDOWS = process.platform === 'win32'
 const HOUR = 3_600_000
 const script = path.join(__dirname, 'fanotes-audit.cjs')
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
-const until = async (check, what, ms = 5000) => { const from = Date.now(); while (!check()) { if (Date.now() - from > ms) throw new Error(`It did not happen: ${what}`); await sleep(10) } }
+/** `ms`: of time in which this process has its turn. When the whole machine stands still, the app cannot look either. */
+const until = async (check, what, ms = 5000) => {
+  let spent = 0
+  let last = performance.now()
+  while (!check()) {
+    if (spent > ms) throw new Error(`It did not happen: ${what}`)
+    await sleep(10)
+    const now = performance.now()
+    spent += Math.min(100, now - last)
+    last = now
+  }
+}
 
 /** A profile beside a vault with one note. `inside`: in it instead. */
 const setup = (context, { inside = false } = {}) => {
@@ -353,6 +364,23 @@ async function deleted(context, label, watch) {
   await cli(area, ['off'])
   await until(() => !host.state().on, `${label}: the end in the new folder is seen`, 3000)
 }
+
+test('a report that the folder is gone, which Windows repeats without a pause, is heard once', { timeout: 20_000 }, async (context) => {
+  const area = setup(context)
+  const folder = path.dirname(sessionFile(area.profile))
+  let told = 0
+  let watches = 0
+  const { host } = appOf(context, area, { watch: (_folder, _options, tell) => {
+    watches += 1
+    let open = watches === 1
+    const say = () => { if (open) { told += 1; tell('rename', folder); setImmediate(say) } }
+    setImmediate(say)
+    return { close() { open = false }, on() {} }
+  } })
+  host.open()
+  await until(() => watches === 2, 'the folder is watched anew', 3000)
+  assert.equal(told, 1)
+})
 
 test('a profile that is gone for a while is looked at every second, and a new folder without a report within the minute', { timeout: 40_000 }, async (context) => {
   const area = setup(context)

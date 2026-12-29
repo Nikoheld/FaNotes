@@ -77,9 +77,9 @@ function composeInk(filePath, markdown, paperStyle, maxChars, inkJson, known, ap
   return ask({ op: 'composeInk', filePath, markdown, paperStyle, maxChars, inkJson, ...(known === undefined ? {} : { known, apart }) })
 }
 
-/** `expect`: the versions a guarded save may replace (note-save-guard.cjs); the worker refuses others with NOTE_STALE. */
-function composeMarkdown(existing, content, expect = null, filePath = null) {
-  return ask({ op: 'composeMarkdown', existing, content, ...(expect ? { expect, filePath } : {}) })
+/** `expect`: the versions a guarded save may replace (note-save-guard.cjs); the worker refuses others with NOTE_STALE. `untouched` as for `composeMarkdownSave`. */
+function composeMarkdown(existing, content, expect = null, filePath = null, untouched = false) {
+  return ask({ op: 'composeMarkdown', existing, content, untouched, ...(expect ? { expect, filePath } : {}) })
 }
 
 function rewriteText(filePath, markdown, maxChars, expect = null) {

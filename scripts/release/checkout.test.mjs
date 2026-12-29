@@ -3,7 +3,10 @@ import fs from 'node:fs'
 import test from 'node:test'
 
 const folder = new URL('../../.github/workflows/', import.meta.url)
-const LIMITS = /^( *)env:\n(?:\1 +.*\n)*?\1 +GIT_HTTP_LOW_SPEED_LIMIT: '1000'\n\1 +GIT_HTTP_LOW_SPEED_TIME: '60'\n/mu
+const LIMITS = /^( *)env:\n(?:\1 +.*\n)*?\1 +GIT_HTTP_LOW_SPEED_LIMIT: '(1000|500000)'\n\1 +GIT_HTTP_LOW_SPEED_TIME: '60'\n/mu
+
+// These still wait for a crawling download as well: whatever publishes or signs, the Android checks, and the check of the guarded checkout.
+const ONLY_SILENT = ['alpha.yml', 'android-app.yml', 'android-companion.yml', 'checkout-guard.yml', 'clean-caches.yml', 'release-build.yml', 'release-dry-run.yml', 'release-tools.yml', 'release.yml', 'version.yml']
 
 /** The checkouts of a workflow that would wait for a silent server until the job's own limit. */
 const unprotected = (yaml) => {
@@ -25,10 +28,13 @@ test('the guard sees a checkout without the limits', () => {
   assert.equal(unprotected(jobs.replace('- run: x\n', `- run: x\n${env.replace(/^/gmu, '        ').trimEnd()}\n`)), 1, 'the limits of another step do not count')
 })
 
-// Twice on 28 December 2026 a fetch got no answer, and the job stood until its limit without running a test.
+// Twice on 28 December 2026 a fetch got no answer, and the job stood until its limit without running a test. The day after two took
+// 22 and 33 minutes (normal: 10 s for 270 MB) and got through: 140 to 210 kB/s on average, far above the 1000 bytes/s that were the limit.
 // git ends such a fetch after GIT_HTTP_LOW_SPEED_TIME, and actions/checkout tries it twice more. Nothing else repeats.
 for (const file of fs.readdirSync(folder).filter((name) => /\.ya?ml$/u.test(name))) {
-  test(`${file}: a checkout does not wait for a silent server`, () => {
-    assert.equal(unprotected(fs.readFileSync(new URL(file, folder), 'utf8')), 0, "add GIT_HTTP_LOW_SPEED_LIMIT: '1000' and GIT_HTTP_LOW_SPEED_TIME: '60' to the workflow's env")
+  test(`${file}: a checkout does not wait for a silent or crawling server`, () => {
+    const yaml = fs.readFileSync(new URL(file, folder), 'utf8')
+    assert.equal(unprotected(yaml), 0, "add GIT_HTTP_LOW_SPEED_LIMIT: '500000' and GIT_HTTP_LOW_SPEED_TIME: '60' to the workflow's env")
+    for (const [, limit] of yaml.matchAll(/GIT_HTTP_LOW_SPEED_LIMIT: '(\d+)'/gu)) assert.equal(limit, ONLY_SILENT.includes(file) ? '1000' : '500000', 'the limit of this workflow')
   })
 }

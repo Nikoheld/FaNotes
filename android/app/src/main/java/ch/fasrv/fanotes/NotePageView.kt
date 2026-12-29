@@ -2620,10 +2620,35 @@ class NotePageView(context: Context) : FrameLayout(context) {
             toolMemory = toolMemory.copy(recentColors = ch.fasrv.fanotes.ink.pushRecentColor(toolMemory.recentColors, hex))
             scheduleToolMemorySave()
         }
+        // With ink held by the lasso a colour is for that ink, as on the computer; the pen keeps its own.
+        if (builtTool == InkTool.LASSO && ink.session?.selection?.isNotEmpty() == true) {
+            paintSelection(hex)
+            if (custom && penCard.cardId == "color") closeCard()
+            return
+        }
         val next = if (toolMemory.drawingMode) latestStyle.copy(color = hex, colorEffect = "solid") else latestStyle.copy(color = hex)
         changePenStyle(next)
         if (builtTool != InkTool.PEN && ink.placingSymbol == null) onTool(InkTool.PEN)
         if (custom && penCard.cardId == "color") closeCard()
+    }
+
+    /** Paints the selected ink as one undo step; it stays selected. Construction lines keep the colour of their layer (desktop `recolorSelectedInk`). */
+    private fun paintSelection(color: String) {
+        val session = ink.session ?: return
+        val held = session.selection
+        val strokes = session.document.strokes
+        val painted = held.filterTo(HashSet()) { index ->
+            strokes.getOrNull(index)?.let { (it.extras["construction"] as? ch.fasrv.fanotes.json.JsonValue.Bool)?.value != true } == true
+        }
+        if (painted.all { strokes[it].color.equals(color, true) }) return
+        session.selectIndices(painted)
+        val changed = session.commitLasso("recolor", java.time.Instant.now().toString(), color)
+        session.selectIndices(held)
+        if (!changed) return
+        ink.refresh()
+        ink.onChanged()
+        ink.onInkNotice(ch.fasrv.fanotes.ink.InkNotice("success", ch.fasrv.fanotes.ink.lassoActionNotice("recolor")))
+        ink.onSelection(held.size)
     }
 
     /** Desktop `chooseQuickMenuColor`: the drawing pen keeps drawing; otherwise a colour is for writing. */
@@ -2968,9 +2993,13 @@ class NotePageView(context: Context) : FrameLayout(context) {
             listOf("ink-convert" to "Konvertieren", "ink-solve" to "Mathe-Löser", "ink-check" to "Mathe-Korrigierer").forEach { (action, label) ->
                 tools.addView(chip(label) { onToolbarAction(action) })
             }
-            listOf("move" to "Verschieben", "copy" to "Kopieren", "recolor" to "Färben", "delete" to "Löschen").forEach { (action, label) ->
+            listOf("copy" to "Kopieren", "recolor" to "Färben", "delete" to "Löschen").forEach { (action, label) ->
                 tools.addView(chip(label) {
                     val session = ink.session ?: return@chip
+                    if (action == "recolor") {
+                        paintSelection(style.color)
+                        return@chip
+                    }
                     // The copies stay selected, ready to be dragged to their place.
                     val copied = action == "copy" && session.selection.isNotEmpty()
                     if (copied) session.duplicateSelection(java.time.Instant.now().toString())
@@ -2980,7 +3009,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                         ink.onInkNotice(ch.fasrv.fanotes.ink.InkNotice("success", ch.fasrv.fanotes.ink.lassoActionNotice(action)))
                         ink.onSelection(session.selection.size)
                     }
-                }.also { if (action != "move") keepOnBar += it })
+                }.also { keepOnBar += it })
             }
             // Quarter turns about the middle of the selection (the round handle above it turns freely); one undo step each.
             listOf(Triple("rotate-ccw", "-90° drehen", -90.0), Triple("rotate-cw", "90° drehen", 90.0)).forEach { (icon, label, degrees) ->

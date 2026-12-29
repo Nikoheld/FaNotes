@@ -1,8 +1,12 @@
 // Strg+Z / Strg+Umschalt+Z for text marks (the page of the mark comes into view), Delete on a clicked mark.
+import fs from 'node:fs'
 import { charBox, dragBetween, findSpan, markedDetail } from '../lib/pdf-mark-drag.mjs'
 
+// A PDF of its own: one that another part left on another page reopens there, and the words of page 1 are outside the window.
+export const seed = ({ at, pdf }) => { fs.writeFileSync(at('Marken.pdf'), pdf) }
+
 export default async ({ page, shot, until, sleep, openFile, waitPdfRendered, atPage, goTo }) => {
-  await openFile(page, 'Skript')
+  await openFile(page, 'Marken')
   await waitPdfRendered(page, 1)
   await sleep(600)
   const boxOf = async (number, word) => {

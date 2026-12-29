@@ -21,10 +21,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { buildVault } from './lib-latency-vault.mjs'
+import { buildVault, markdownFixture } from './lib-latency-vault.mjs'
 import { famdV1, inkDrawing, markdownNote, pdf, prng } from './bench-desktop/lib/fixture-formats.mjs'
 import { connect, createProfile, dismissNotices, electronBinary, launch, root, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
 import { INSTRUMENT, MAIN_IPC_COUNTER, MAIN_PROBE, diskSizes, processTable, readRenderer } from './lib/soak-probe.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const env = (name, fallback) => Number(process.env[`FANOTES_SOAK_${name}`] ?? fallback)
 const QUICK = process.env.FANOTES_SOAK_QUICK === '1'
@@ -122,9 +123,41 @@ try {
 
   // ── helpers ───────────────────────────────────────────────────────────────
   const row = (text) => page.locator('.file-tree__row', { hasText: text }).first()
-  const reveal = async (folder) => { const folderRow = page.locator('.file-tree__row[data-kind="folder"]', { hasText: folder }).first(); if (await folderRow.count()) { const expanded = await folderRow.evaluate((element) => element.closest('[role=treeitem]')?.getAttribute('aria-expanded')); if (expanded !== 'true') await folderRow.click({ timeout: 3000 }).catch(() => {}) } }
-  const openNote = async (name, folder) => { if (folder) await reveal(folder); await row(name).click({ timeout: 6000 }); await sleep(250) }
+  const reveal = async (folder) => {
+    const button = page.locator(`.file-tree__entry-button[data-path="${folder}"]`)
+    await button.evaluate((element) => {
+      if (element.closest('[role=treeitem]')?.getAttribute('aria-expanded') !== 'true') element.click()
+    }, null, { timeout: 6000 })
+    await page.locator(`[role=treeitem][aria-expanded="true"] > .file-tree__row > .file-tree__entry-button[data-path="${folder}"]`).waitFor({ state: 'attached', timeout: 6000 })
+  }
+  const clickNote = async (name) => {
+    const button = row(name).locator('.file-tree__entry-button')
+    await button.evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }), null, { timeout: 6000 })
+    await button.click({ timeout: 6000 })
+  }
+  const openNote = async (name, folder) => { if (folder) await reveal(folder); await clickNote(name); await sleep(250) }
   const closeActiveTab = () => page.locator('.note-tab-main[aria-current="true"] + .tab-close').first().click({ timeout: 2500 }).catch(() => {})
+  // Odd rounds keep ink tabs open, and the latency probe leaves a different set of tabs.
+  // Close inactive tabs first to avoid loading a neighbour after each asynchronous close.
+  const closeWorkspace = async () => {
+    await page.keyboard.press('Escape')
+    const tabs = page.locator('.note-tab-main')
+    for (let count = await tabs.count(); count > 0; count -= 1) {
+      const target = count > 1 ? '.note-tab-main:not([aria-current="true"])' : '.note-tab-main'
+      await page.locator(`${target} + .tab-close`).first().click({ timeout: 10_000 })
+      await page.waitForFunction((before) => document.querySelectorAll('.note-tab-main').length === before - 1, count, { timeout: 15_000 })
+    }
+  }
+  const waitForEmptyWorkspace = async () => {
+    // Require the empty view and idle sync across a paint, including any React cleanup after the last close.
+    await page.waitForFunction(async () => {
+      const ready = () => document.querySelector('.editor-placeholder') && document.querySelector('.sync-status-item.is-idle') &&
+        !document.querySelector('.note-tab-main, .unified-note-view, .cm-content, .lw-drawing-board, .settings-nav, .file-tree__context-menu')
+      if (!ready()) return false
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return ready()
+    }, null, { timeout: 30_000 })
+  }
   const canvasBox = async () => { const box = await page.locator('.lw-drawing-board canvas').first().boundingBox().catch(() => null); return box }
   const penOn = async () => { if (!(await page.locator('.lw-drawing-board.is-input-active').count())) { await page.locator('button[aria-label="Stift"]').first().click({ timeout: 4000 }).catch(() => {}); await sleep(300) } }
   /** Pen mode stays on across notes; the editor is read-only until it is switched off. */
@@ -198,13 +231,11 @@ try {
   const latency = async (label) => {
     const out = { label, switchMs: [], keyMs: [], strokeMs: [], menuMs: [] }
     // note switch: click in the tree until the tab shows the note and the editor/board is there
-    for (const [name, folder] of [['Notiz 011', 'Mathe'], ['Tinte 20k', 'Handschrift'], ['Notiz 013', 'Mathe'], ['Hand 3', 'Handschrift']]) {
+    for (const [name, folder] of [['Notiz 011', 'Mathe'], ['Tinte 20k', 'Handschrift'], markdownFixture(13), ['Hand 3', 'Handschrift']]) {
       if (folder) await reveal(folder)
-      const target = row(name)
-      if (!(await target.count())) continue
       await page.evaluate(() => { window.__t0 = performance.now() })
-      await target.click({ timeout: 6000 }).catch(() => {})
-      await page.waitForFunction((title) => { const tab = document.querySelector('.note-tab-main[aria-current="true"]'); return Boolean(tab?.textContent?.includes(title)) && Boolean(document.querySelector('.cm-content, .lw-drawing-board canvas')) }, name, { timeout: 20_000, polling: 'raf' }).catch(() => {})
+      await clickNote(name)
+      await page.waitForFunction((title) => { const tab = document.querySelector('.note-tab-main[aria-current="true"]'); return Boolean(tab?.textContent?.includes(title)) && Boolean(document.querySelector('.cm-content, .lw-drawing-board canvas')) }, name, { timeout: 20_000, polling: 'raf' })
       out.switchMs.push(await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - window.__t0))))))
       await sleep(300)
     }
@@ -244,15 +275,21 @@ try {
 
   // ── one round of mixed use ────────────────────────────────────────────────
   let sessionOffsetMs = 0
+  const sampleRound = (index) => index === 0 || index % SAMPLE_EVERY === 0 || index === ROUNDS
   const round = async (index) => {
     const t = Date.now()
     // open and switch among markdown, ink, PDF notes; close some
-    const markdownNames = [`Notiz ${String(10 + (index * 7) % 60).padStart(3, '0')}`, `Notiz ${String(11 + (index * 5) % 60).padStart(3, '0')}`]
-    for (const [name, folder] of [[markdownNames[0], null], ['Tinte 60k', 'Handschrift'], ['Hand 2', 'Handschrift'], ['Hundert Seiten', 'PDFs'], [markdownNames[1], null], ['Tinte 120k', 'Handschrift'], ['Tinte 20k', 'Handschrift']]) {
-      if (folder) await reveal(folder)
-      await openNote(name).catch(() => {})
+    const first = markdownFixture(10 + (index * 7) % 60)
+    const second = markdownFixture(11 + (index * 5) % 60)
+    for (const [name, folder] of [first, ['Tinte 60k', 'Handschrift'], ['Hand 2', 'Handschrift'], ['Hundert Seiten', 'PDFs'], second, ['Tinte 120k', 'Handschrift'], ['Tinte 20k', 'Handschrift']]) {
+      await openNote(name, folder)
+      // A missed switch used to exercise the previous note and could defer loading the PDF viewer into the measured rounds.
+      await page.waitForFunction((title) => {
+        if (document.querySelector('.note-tab-main[aria-current="true"] span')?.textContent !== title) return false
+        return Boolean(document.querySelector(title === 'Hundert Seiten' ? '[data-pdf-page] canvas' : '.cm-content'))
+      }, name, { timeout: 20_000 })
       await sleep(500)
-      if (/^Notiz/.test(name)) {
+      if (/^N[oö]tiz/.test(name)) {
         await editable()
         await page.locator('.cm-content').first().click({ timeout: 3000 }).catch(() => {})
         await page.keyboard.type('Ein Satz mit etwas Text, der geschrieben wird. ', { delay: 4 })
@@ -287,8 +324,16 @@ try {
         await page.keyboard.down('Control'); await page.mouse.wheel(0, -400); await sleep(300); await page.mouse.wheel(0, 400); await page.keyboard.up('Control')
         await page.mouse.wheel(0, -3500); await sleep(300)
       }
-      if (/^Notiz|^Hundert/.test(name) || index % 2 === 0) await closeActiveTab()
+      // The final close belongs to closeWorkspace on sample rounds. Do not race a pending save with a second click.
+      if (name === 'Tinte 20k' && sampleRound(index)) continue
+      if (/^N[oö]tiz|^Hundert/.test(name) || index % 2 === 0) {
+        const active = page.locator('.note-tab-main[aria-current="true"]', { hasText: name })
+        await page.locator('.note-tab-main[aria-current="true"] + .tab-close').click({ timeout: 6000 })
+        await active.waitFor({ state: 'detached', timeout: 15_000 })
+      }
     }
+    // Let the normal settings and sync cycle run after unmounting the editor.
+    if (sampleRound(index)) await closeWorkspace()
     // popups and settings
     for (const name of ['Hand 3', 'Notiz 020']) { await row(name).click({ button: 'right', timeout: 2500 }).catch(() => {}); await sleep(150); await page.keyboard.press('Escape') }
     await page.keyboard.press('Control+,')
@@ -351,13 +396,17 @@ try {
   for (const folder of ['Handschrift', 'PDFs', 'Mathe', 'Inbox']) { await reveal(folder) }
   if (PHASES.has('rounds')) {
     await round(0) // warm-up round, not counted
-    await closeActiveTab()
+    await waitForEmptyWorkspace()
     await takeSample('warm', { rest: true })
     await latency('warm')
     await takeSnapshot('after-warmup')
     for (let index = 1; index <= ROUNDS; index += 1) {
       await round(index)
-      if (index % SAMPLE_EVERY === 0 || index === ROUNDS) { await takeSample(`r${index}`); await latency(`r${index}`) }
+      if (sampleRound(index)) {
+        await waitForEmptyWorkspace()
+        await takeSample(`r${index}`)
+        await latency(`r${index}`)
+      }
     }
     await takeSnapshot('after-rounds')
   }
@@ -391,7 +440,8 @@ try {
     await sleep(2500)
     await penOn()
     const box = await canvasBox()
-    await page.evaluate(() => { window.__tasks = []; new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' }) })
+    await page.evaluate(pauseMeter)
+    await page.evaluate(() => { window.__tasks = []; window.__onPause((entry) => { window.__tasks.push(Math.round(entry.duration)) }) })
     for (let stroke = 0; stroke < 85; stroke += 1) await penStroke(box.x + 40 + (stroke % 4) * 150, box.y + 30 + Math.floor(stroke / 4) * 14, 110, stroke)
     await until(() => fs.statSync(file).size !== before, 'the page was saved', 60_000, 500)
     await sleep(8000)

@@ -51,7 +51,8 @@ export type HandGestureHandlers = {
   onPan?: (dx: number, dy: number) => void
   onPinch?: (factor: number, origin: { x: number; y: number }) => void
   onRotate?: (degrees: number, origin: { x: number; y: number }) => void
-  onSwipe?: (direction: SwipeDirection, origin: { x: number; y: number; target: EventTarget | null }) => void
+  /** `false`: not taken, the lift goes on to what the finger dragged. */
+  onSwipe?: (direction: SwipeDirection, origin: { x: number; y: number; target: EventTarget | null }) => boolean | void
   /**
    * The note sheet owns two-finger motion: on the ink canvas because it sets
    * `touch-action: none`, and over text or a PDF page because the sheet
@@ -348,13 +349,14 @@ export const bindHandGestures = (element: HTMLElement, handlers: HandGestureHand
       const direction = swipeDirection(event.clientX - swipeStart.x, event.clientY - swipeStart.y)
       const origin = { x: swipeStart.x, y: swipeStart.y, target: swipeStart.target }
       swipeStart = null
-      if (direction) {
+      // Not taken: the finger dragged something of its own there (selected ink). Holding back its lift left the drag open
+      // and the moved ink unsaved.
+      if (direction && handlers.onSwipe(direction, origin) !== false) {
         if (event.cancelable) event.preventDefault()
         event.stopPropagation()
         suppressClick = true
         if (suppressTimer) window.clearTimeout(suppressTimer)
         suppressTimer = window.setTimeout(() => { suppressClick = false }, 450)
-        handlers.onSwipe(direction, origin)
       }
       return
     }

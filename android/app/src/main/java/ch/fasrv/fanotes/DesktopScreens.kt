@@ -2306,7 +2306,7 @@ private fun homeworkMix(base: Color, tint: Color, tintShare: Float): Color {
 fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImportIcs: () -> Unit = {}, onExportIcs: () -> Unit = {}) {
     val document by model.calendar.collectAsStateWithLifecycle()
     var dismissedReminders by remember { mutableStateOf(setOf<String>()) }
-    val reminder = ch.fasrv.fanotes.desk.dueReminders(document, java.time.ZonedDateTime.now()).firstOrNull { it.key !in dismissedReminders }
+    val reminder = ch.fasrv.fanotes.desk.dueReminders(document, FaNotesViewModel.reminderClock()).firstOrNull { it.key !in dismissedReminders }
     var month by remember { mutableStateOf(YearMonth.now()) }
     var title by remember { mutableStateOf("") }
     var time by remember { mutableStateOf("") }

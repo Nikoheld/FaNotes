@@ -119,6 +119,7 @@ class TabletPanelsTest {
     fun close() {
         FaNotesViewModel.vaultIo = kotlinx.coroutines.Dispatchers.IO
         FaNotesViewModel.noteIo = kotlinx.coroutines.Dispatchers.IO
+        FaNotesViewModel.reminderClock = java.time.ZonedDateTime::now
         if (::window.isInitialized) window.pause().stop().destroy()
         idle()
     }
@@ -1555,6 +1556,8 @@ class TabletPanelsTest {
 
     @Test
     fun aDeletedSeriesComesBackWhole() {
+        // Shortly before the event the page says so, and that moves what the test presses.
+        FaNotesViewModel.reminderClock = { java.time.LocalDate.now().atTime(9, 0).atZone(java.time.ZoneId.systemDefault()) }
         note("Notiz", "alt")
         start("Notiz.md")
         model.showDestination("calendar")
@@ -1915,6 +1918,52 @@ class TabletPanelsTest {
         settle("the open note back too") { model.open.value?.path == "Brief.md" }
     }
 
+    // ---- the page of a note with a picture ----
+
+    /** Pen strokes at the left, right and top edge of the page in [pane]. */
+    private fun writeAtTheEdges(pane: InkSurfaceView, document: () -> ch.fasrv.fanotes.ink.InkDocument) {
+        val at = IntArray(2).also { pane.getLocationInWindow(it) }
+        var place = Triple(0f, 0f, 1f)
+        pane.onCamera = { x, y, s -> place = Triple(x, y, s) }
+        for ((from, to) in listOf(Offset(200f, 400f) to Offset(50f, 400f), Offset(700f, 400f) to Offset(850f, 400f), Offset(400f, 40f) to Offset(500f, 40f))) {
+            pane.resetView()
+            idle(200)
+            val had = document().strokes.size
+            fun Offset.onScreen() = Offset(at[0] + place.first + x * place.third, at[1] + place.second + y * place.third)
+            drag(from.onScreen(), to.onScreen(), MotionEvent.TOOL_TYPE_STYLUS)
+            assertEquals("a stroke $from to $to, page at $place", had + 1, document().strokes.size)
+        }
+    }
+
+    private fun page(document: ch.fasrv.fanotes.ink.InkDocument) = listOf(document.sourceWidth, document.sourceHeight, document.originX, document.originY)
+
+    /** The file of the picture has not arrived: nothing of it is on the screen, but the note names it. */
+    @Test
+    fun aNoteThatNamesAPictureKeepsItsPage() {
+        put("Bild.md", "# Bild\n\n<!-- fanotes-worksheet:ws-1 -->\n")
+        put("Ohne.md", "# Ohne\n")
+        start("Bild.md")
+        settle("the page") { page()?.ink?.isShown == true && model.open.value?.path == "Bild.md" }
+        writeAtTheEdges(page()!!.ink) { model.session.document }
+        assertEquals(listOf(900.0, 1273.0, 0.0, 0.0), page(model.session.document))
+        model.openPath("Ohne.md")
+        settle("the other note") { model.open.value?.path == "Ohne.md" }
+        writeAtTheEdges(page()!!.ink) { model.session.document }
+        assertTrue("a note without a picture grows: ${page(model.session.document)}", model.session.document.run { sourceWidth > 900 && originX > 0 && originY > 0 })
+    }
+
+    @Test
+    fun aNoteThatNamesAPictureKeepsItsPageInTheSplitToo() {
+        put("Haupt.md", "haupt\n")
+        put("Bild.md", "# Bild\n\n<!-- fanotes-worksheet:ws-1 -->\n")
+        start("Haupt.md")
+        model.openInSplit("Bild.md")
+        settle("the split") { model.splitPath.value == "Bild.md" && model.splitEditable.value }
+        val pane = under(activity.window.decorView).filterIsInstance<InkSurfaceView>().first { it.splitPane }
+        writeAtTheEdges(pane) { model.splitSession.document }
+        assertEquals(listOf(900.0, 1273.0, 0.0, 0.0), page(model.splitSession.document))
+    }
+
     // ---- a move taken back when something came in between ----
 
     private fun everyFile(word: String) = graph.defaultRoot.walk().onEnter { !it.name.startsWith(".") }.filter { it.isFile && word in it.name }.map { it.relativeTo(graph.defaultRoot).path }.sorted().joinToString()
@@ -1970,6 +2019,122 @@ class TabletPanelsTest {
         saysAfterwards("Wieder am alten Ort.")
         assertEquals("Kurs/Brief.md", everyFile("Brief"))
         assertFalse(file("Fach").exists())
+    }
+
+    /** Holds the first rename, move or trashing from here on until [go]: after its files have gone, or [before] that; it can [fail] then. */
+    private inner class SlowMove(before: Boolean = false, fail: Boolean = false) {
+        private val held = java.util.concurrent.CountDownLatch(1)
+        private val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        @Volatile var reached = false
+            private set
+        init {
+            graph.store = ch.fasrv.fanotes.vault.NoteStore(graph.vault, changes = object : ch.fasrv.fanotes.vault.NoteChanges {
+                override fun moving(from: String, to: String?, move: () -> Unit) {
+                    if (!first.getAndSet(false)) return move()
+                    if (!before) move()
+                    reached = true
+                    assertTrue("let go", held.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                    if (fail) throw java.io.IOException("the disk refuses")
+                    if (before) move()
+                }
+            })
+        }
+        fun go() = held.countDown()
+    }
+
+    /** The way back is asked for while the rename still runs: the files have moved, the app does not know it yet. */
+    private fun takenBackDuringTheRename(folder: String, name: String, meanwhile: () -> Unit = {}) {
+        val slow = SlowMove()
+        model.rename(folder, name)
+        settle("the folder renamed on the disk") { file(name).exists() && !file(folder).exists() }
+        meanwhile()
+        tap("Rückgängig")
+        rest(300)
+        slow.go()
+        saysAfterwards("Wieder am alten Ort.")
+    }
+
+    @Test
+    fun aMoveTakenBackWhileItsOldFolderIsBeingRenamedGoesToTheNewName() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        takenBackDuringTheRename("Fach", "Kurs")
+        assertEquals("Kurs/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+        settle("the open note back too") { model.open.value?.path == "Kurs/Brief.md" }
+    }
+
+    @Test
+    fun aMoveTakenBackWhileTheFolderItIsInIsBeingRenamedFindsTheNote() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Fach/Rest.md", "# Rest\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        // The list is read again in between, as after every sync: the note is in neither place it knows.
+        takenBackDuringTheRename("Garten", "Hof") {
+            model.refreshTree()
+            settle("the list has seen it") { model.flatNotes().any { it.path == "Hof/Brief.md" } }
+        }
+        assertEquals("Fach/Brief.md", everyFile("Brief"))
+    }
+
+    @Test
+    fun aMoveTakenBackWhileARenameFailsGoesToTheOldFolder() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        val slow = SlowMove(before = true, fail = true)
+        model.rename("Fach", "Kurs")
+        settle("the rename runs") { slow.reached }
+        tap("Rückgängig")
+        rest(300)
+        slow.go()
+        saysAfterwards("Wieder am alten Ort.")
+        assertEquals("Fach/Brief.md", everyFile("Brief"))
+        assertFalse(file("Kurs").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackWhileItsOldFolderGoesToTheTrashDoesNotGoThereToo() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        val slow = SlowMove(before = true)
+        model.delete("Fach")
+        settle("the trashing runs") { slow.reached }
+        tap("Rückgängig")
+        rest(300)
+        slow.go()
+        saysAfterwards("„Brief“ bleibt in „Garten“, den alten Ordner „Fach“ gibt es nicht mehr.")
+        assertEquals("Garten/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackWhileItsOldFolderIsBeingMovedFollowsIt() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        put("Ziel/Punkt.md", "# Punkt\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        val slow = SlowMove()
+        model.moveEntry("Fach", "Ziel")
+        settle("the folder moved on the disk") { slow.reached && file("Ziel/Fach").exists() }
+        tap("Rückgängig")
+        rest(300)
+        slow.go()
+        settle("the note in its folder") { file("Ziel/Fach/Brief.md").exists() }
+        assertEquals("Ziel/Fach/Brief.md", everyFile("Brief"))
     }
 
     @Test

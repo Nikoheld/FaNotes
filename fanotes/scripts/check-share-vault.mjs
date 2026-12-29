@@ -218,7 +218,7 @@ const scenes = {
     assert.deepEqual(anna.host.all('/b'), ['Andere.md: x'])
   },
   async 'note: ink of B stays private'(app) {
-    const { anna, ben } = await setup(app, { b: { [NOTE]: B_TEXT, 'Vektoren.famd': 'GEHEIM: Striche' } })
+    const { anna, ben } = await setup(app, { b: { [NOTE]: B_TEXT, 'Vektoren.famd': app.inkPage(B_TEXT, [[{ x: 0.1, y: 100, pressure: 0.5 }, { x: 0.3, y: 140, pressure: 0.5 }]]) } })
     await anna.switchTo('/b')
     await ben.settle()
     noSecret(ben, 'opened')

@@ -41,6 +41,8 @@ export type FanoteMigrationEngine = Pick<SyncEngine, 'getState' | 'getSession' |
 export type FanoteMigrationOptions = {
   /** The vault paths in a share, fresh from the server; null when not known for sure (the conversion then waits). */
   sharedRoots?: () => Promise<string[] | null>
+  /** The notes open now, in every column and window: handwriting that lies beside its note is not taken from under the pen. */
+  openNotes?: () => string[]
   /** Milliseconds between batches when notes are open (tests shorten it). */
   busyWaitMs?: number
   /** When a device that lost the lease looks again (another device converts or converts back). */
@@ -493,7 +495,7 @@ export class FanoteMigrationController {
   /** One batch in main while no sync cycle runs; its removed files are marked before the next cycle. */
   private async batch(host: FanoteConvertHostApi, options: { limit?: number } & FanoteRunOptions): Promise<FanoteBatchResult> {
     const run = async () => {
-      const result = unwrap(await host.batch(options))
+      const result = unwrap(await host.batch({ ...options, open: this.options.openNotes?.() ?? [] }))
       this.markRemoved(result.removedPaths)
       return result
     }
@@ -728,7 +730,7 @@ export class FanoteMigrationController {
         // The importer does this itself, before each of its batches. Here right before the pass, in the same standstill of the sync.
         const lists = await uniteVaultLists()
         this.markRemoved(lists.removed)
-        const result = unwrap(await host.stragglers({ ...options, listCopies: lists.copies }))
+        const result = unwrap(await host.stragglers({ ...options, listCopies: lists.copies, open: this.options.openNotes?.() ?? [] }))
         activeSkipped = result.skipped
         if (activeSkipped) retry = true
         this.markRemoved(result.removedPaths)

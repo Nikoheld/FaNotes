@@ -75,6 +75,15 @@ const run = async () => {
     assert.deepEqual(ids(uniteArrivedInk(page([A]), page([A, T], undefined, layers), page([A, O], undefined, layers)).ink), ['a', 'o', 't'])
     assert.deepEqual(ids(uniteArrivedInk(page([A], undefined, { sections: [] }), page([A, T]), page([A, O], undefined, { sections: [] })).ink), ['a', 'o', 't'])
   })
+  await test('an entry of the section list without id and edges (handwriting nobody can read) stays, once', () => {
+    const lost = { hidden: { widthPx: 900, heightPx: 200, strokes: [C] } }
+    const has = { sections: [lost] }
+    const both = uniteArrivedInk(page([A], undefined, has), page([A, T], undefined, has), page([A, O], undefined, has))
+    assert.deepEqual([ids(both.ink), both.ink.sections], [['a', 'o', 't'], [lost]])
+    assert.equal(uniteArrivedInk(page([A]), page([A, T], undefined, has), page([A, O])).kind, 'conflict', 'only in the file: both pages are kept')
+    const mine = uniteArrivedInk(page([A]), page([A, T]), page([A, O], undefined, has))
+    assert.deepEqual([ids(mine.ink), mine.ink.sections], [['a', 'o', 't'], [lost]], 'only on this page')
+  })
   await test('the same strokes on a page that grew are the same strokes, and an arrived one lands on its place', () => {
     const grown = { w: 1100, h: 2400, ox: 120, oy: 0 }
     const move = (item) => stroke(item.id, ...{ a: [50, 50], b: [200, 300], t: [500, 200], o: [100, 900] }[item.id], grown)

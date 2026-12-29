@@ -1,8 +1,10 @@
 import {
   BookOpen,
   CalendarDays,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Circle,
   Copy,
   Download,
   GraduationCap,
@@ -24,7 +26,7 @@ import { applyIcsImport, exportIcs } from '../lib/icsCalendar'
 import { ManagedClashError, createManagedNoteStore, type ManagedNoteFormat, type ManagedNoteState } from '../lib/managedNoteStore'
 import { mergeCalendarDocuments } from '../lib/sync/managedMerge'
 import { ManagedNoteRestore } from './ManagedNoteRestore'
-import { initialScrollTop, newEventStart, readStoredView, storeView, withStartChange } from '../lib/calendarQol'
+import { calendarForNewEvent, initialScrollTop, newEventStart, readLastCalendar, readStoredView, storeLastCalendar, storeView, withStartChange } from '../lib/calendarQol'
 import {
   CALENDAR_MARKER_START,
   CALENDAR_NOTE_PATH,
@@ -78,7 +80,7 @@ import { isSchoolEvent, SCHOOL_CALENDAR_ID, SCHOOL_COLOR, SCHOOL_EXAM_COLOR, sch
 import { eventToEditTask, eventWithoutTask, homeworkEventId, homeworkTaskId, taskPatchOfEvent } from '../lib/homeworkCalendar'
 import { HOMEWORK_FORMAT, writeHomeworkToCalendar } from '../lib/homeworkNote'
 import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown, patchHomeworkTask, removeHomeworkTask, type HomeworkDocument } from '../lib/homeworkStore'
-import { sameTyped, useKeptState } from '../lib/typedText'
+import { sameTyped, typedTextScope, useKeptState } from '../lib/typedText'
 import { useModalFocus } from '../lib/useModalFocus'
 import { schoolStore } from '../lib/schulnetz/schoolStore'
 import { windowIsInactive } from '../lib/windowFocus'
@@ -145,6 +147,10 @@ const COPY = {
     save: 'Speichern',
     cancel: 'Abbrechen',
     duplicate: 'Duplizieren',
+    taskDone: 'Erledigt',
+    taskReopen: 'Wieder öffnen',
+    taskDoneHint: 'Als erledigt markieren',
+    taskReopenHint: 'Als offen markieren',
     deleteEvent: 'Löschen',
     deleteOne: 'Nur diesen löschen',
     deleteSeries: 'Serie löschen',
@@ -224,6 +230,10 @@ const COPY = {
     save: 'Save',
     cancel: 'Cancel',
     duplicate: 'Duplicate',
+    taskDone: 'Done',
+    taskReopen: 'Reopen',
+    taskDoneHint: 'Mark as done',
+    taskReopenHint: 'Mark as open',
     deleteEvent: 'Delete',
     deleteOne: 'Delete this one',
     deleteSeries: 'Delete series',
@@ -262,7 +272,7 @@ const COPY = {
 }
 
 type Copy = (typeof COPY)['de']
-type EditorState = { key: string | null, /** The due task this event stands for: the change goes into the task. */ task?: boolean, event: CalendarEvent, /** The event as the dialog opened it: what the user changed is the difference to this. */ opened?: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope, /** Save was pressed with a changed repeat rule for one event only: the choice is shown. */ askRule?: boolean, /** The id of the event it may have to become (one day of a series, a task deleted meanwhile): the same at every try, so there is never a second one. */ ownId?: string, /** Its last save did not work. */ failed?: boolean }
+type EditorState = { key: string | null, /** The due task this event stands for: the change goes into the task. */ task?: boolean, /** Whether that task is done; missing when it is not in the list. */ done?: boolean, event: CalendarEvent, /** The event as the dialog opened it: what the user changed is the difference to this. */ opened?: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope, /** Save was pressed with a changed repeat rule for one event only: the choice is shown. */ askRule?: boolean, /** The id of the event it may have to become (one day of a series, a task deleted meanwhile): the same at every try, so there is never a second one. */ ownId?: string, /** Its last save did not work. */ failed?: boolean }
 
 const text = (): Copy => localizedCopy(COPY.de, COPY.en)
 
@@ -320,6 +330,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   // Due tasks are shown here, too. They are changed in the task list; their events are made from it.
   const [{ undoCount: taskUndoCount }, setTaskState] = useState<{ undoCount: number }>({ undoCount: 0 })
   const [taskStore] = useState(() => createManagedNoteStore(HOMEWORK_FORMAT, setTaskState))
+  /** The notes folder this page belongs to. */
+  const [folder] = useState(typedTextScope)
   /** Where each undo step was made, newest last. */
   const undoOrder = useRef<Array<'event' | 'task'>>([])
   const tasksPersisted = useRef(onTasksPersisted)
@@ -400,8 +412,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     return saved
   }, [store, taskStore])
 
-  /** Changes the task an event stands for (`edited` null: deletes it). True when nothing of it is left to save. */
-  const changeTask = useCallback(async (opened: CalendarEvent, edited: CalendarEvent | null, ownId?: string): Promise<boolean> => {
+  /** Changes the task an event stands for (`edited` null: deletes it), and ticks it or takes that back (`done`). True when nothing of it is left to save. */
+  const changeTask = useCallback(async (opened: CalendarEvent, edited: CalendarEvent | null, ownId?: string, done?: boolean): Promise<boolean> => {
     setNotice(null)
     const id = homeworkTaskId(opened.id) ?? ''
     // Read failed or the list is damaged: nothing is known about the task, so nothing is written.
@@ -409,13 +421,14 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     try { await taskStore.open(); damagedList = !loadHomeworkMarkdown(await window.fanotes.readFile(HOMEWORK_NOTE_PATH)).ok } catch (reason) { damagedList = !isMissingNoteError(reason) }
     if (damagedList) { setNotice(text().saveFailed); return false }
     const list = taskStore.pending()
-    const next = edited ? patchHomeworkTask(list, id, taskPatchOfEvent(opened, edited)) : removeHomeworkTask(list, id)
+    const next = edited ? patchHomeworkTask(list, id, { ...taskPatchOfEvent(opened, edited), ...(done === undefined ? {} : { done }) }) : removeHomeworkTask(list, id)
     if (next) {
       const saved = await taskStore.edit(next)
       if (saved) undoOrder.current.push('task')
       return showTasks(saved)
     }
-    // The task was deleted elsewhere. A change made here stays, as an event of its own.
+    // The task was deleted elsewhere. A change made here stays, as an event of its own; a tick alone is none.
+    if (edited && sameTyped(opened, edited)) edited = null
     const others = deleteEvent(store.pending(), opened.id)
     if (!await persist(edited ? upsertEvent(others, eventWithoutTask(opened, edited, ownId)) : others)) return false
     if (edited) setNotice(text().taskGone)
@@ -494,11 +507,11 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
       setNotice(copy.unreadable)
       return
     }
-    const calendarId = document.calendars.find((calendar) => calendar.visible)?.id ?? document.calendars[0]?.id
+    const calendarId = calendarForNewEvent(document.calendars, readLastCalendar(typeof localStorage === 'undefined' ? null : localStorage, folder))
     if (!calendarId) return
     const event = createEvent({ calendarId, title: copy.untitled, start, end, allDay })
     setEditor({ key: null, event, opened: event })
-  }, [copy.unreadable, copy.untitled, damaged, document.calendars, setEditor])
+  }, [copy.unreadable, copy.untitled, damaged, document.calendars, folder, setEditor])
 
   /** The button, the key N and an empty view: the new event is on the day that is shown, not always today. */
   const composeOnShownDay = useCallback(() => {
@@ -511,7 +524,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     await taskStore.open().catch(() => undefined)
     const task = taskStore.pending().tasks.find((entry) => homeworkEventId(entry.id) === event.id)
     const shown = task ? eventToEditTask(event, task) : event
-    setEditor((current) => current ?? { key, task: true, event: shown, opened: shown, ownId: crypto.randomUUID() })
+    setEditor((current) => current ?? { key, task: true, done: task?.done, event: shown, opened: shown, ownId: crypto.randomUUID() })
   }
 
   const openOccurrence = (occurrence: CalendarOccurrence) => {
@@ -751,7 +764,16 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     const latest = editor.key ? pendingDocument.current.events.find((event) => event.id === editor.event.id) : undefined
     const edited = editor.opened ? rebaseEditedEvent(editor.opened, editor.event, latest, editor.recurring) : editor.event
     const title = edited.title.trim() || copy.untitled
-    closeWhile(persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...edited, title }, scope, editor.ownId)))
+    const isNew = !editor.key
+    closeWhile(persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...edited, title }, scope, editor.ownId)).then((saved) => {
+      if (saved && isNew) storeLastCalendar(typeof localStorage === 'undefined' ? null : localStorage, folder, edited.calendarId)
+      return saved
+    }))
+  }
+
+  /** Ticks the open task, or takes that back. What was typed is saved with it, as one step. */
+  const toggleTask = () => {
+    if (editor?.task && editor.opened) closeWhile(changeTask(editor.opened, editor.event, editor.ownId, !editor.done))
   }
 
   const patchEditor = (patch: Partial<CalendarEvent>) => {
@@ -1015,6 +1037,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
           onChange={patchEditor}
           onClose={() => setEditor(null)}
           onSave={saveEditor}
+          onToggleTask={toggleTask}
           onDuplicate={() => { if (editor.key) { void persist(duplicateEvent(pendingDocument.current, editor.event.id)); setEditor(null) } }}
           onDeleteOne={() => { if (editor.task) { closeWhile(changeTask(editor.opened ?? editor.event, null)); return } if (editor.key) void persist(skipOccurrence(pendingDocument.current, editor.key)); else setEditor(null); setEditor(null) }}
           onDeleteSeries={() => { void persist(deleteEvent(pendingDocument.current, editor.event.id)); setEditor(null) }}
@@ -1145,7 +1168,7 @@ function Agenda({
 }
 
 function Editor({
-  copy, state, problem, calendars, onChange, onClose, onSave, onDuplicate, onDeleteOne, onDeleteSeries, onOpenNote, onScope, onRule,
+  copy, state, problem, calendars, onChange, onClose, onSave, onToggleTask, onDuplicate, onDeleteOne, onDeleteSeries, onOpenNote, onScope, onRule,
 }: {
   copy: Copy
   state: EditorState
@@ -1155,6 +1178,7 @@ function Editor({
   onChange: (patch: Partial<CalendarEvent>) => void
   onClose: () => void
   onSave: () => void
+  onToggleTask: () => void
   onDuplicate: () => void
   onDeleteOne: () => void
   onDeleteSeries: () => void
@@ -1264,6 +1288,7 @@ function Editor({
         )}
         {problem && <p className="cal-error" role="alert">{problem}</p>}
         <div className="cal-editor-actions">
+          {state.done !== undefined && <button type="button" title={state.done ? copy.taskReopenHint : copy.taskDoneHint} onClick={onToggleTask}>{state.done ? <Circle size={13} /> : <CheckCircle2 size={13} />}{state.done ? copy.taskReopen : copy.taskDone}</button>}
           {/* Copies the saved event: what was typed goes first, by saving or cancelling. */}
           {state.key && <button type="button" disabled={changed} onClick={onDuplicate}><Copy size={13} />{copy.duplicate}</button>}
           {onOpenNote && <button type="button" onClick={onOpenNote}><CalendarDays size={13} />{copy.openNote}</button>}

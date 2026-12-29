@@ -109,6 +109,8 @@ const createDevice = (name, { sharedRoots = async () => [], vaultName = name } =
   })
   const handlers = new Map()
   const faults = { failBatchOnce: null, freeBytes: null }
+  /** The notes open in the window, and what each call of the conversion was told of them. */
+  const open = { now: [], told: [] }
   convert.registerFanoteConversionIpc({
     handle: (channel, handler) => handlers.set(channel, handler),
     host: {
@@ -125,13 +127,14 @@ const createDevice = (name, { sharedRoots = async () => [], vaultName = name } =
   const ipc = {
     status: () => call(C.status),
     batch: async (options) => {
+      open.told.push(['batch', options?.open])
       if (faults.failBatchOnce && options?.limit === faults.failBatchOnce.limit) {
         faults.failBatchOnce = null
         return { error: { code: 'failed', message: 'Testfehler beim Planen' } }
       }
       return call(C.batch, options)
     },
-    stragglers: (options) => call(C.stragglers, options),
+    stragglers: (options) => { open.told.push(['stragglers', options?.open]); return call(C.stragglers, options) },
     preflight: (options) => call(C.preflight, options),
     removed: (paths) => call(C.removed, paths),
     revert: (id, options) => call(C.revert, id, options),
@@ -141,10 +144,10 @@ const createDevice = (name, { sharedRoots = async () => [], vaultName = name } =
     deleteBackup: (id) => call(C.deleteBackup, id),
     exportLegacy: async () => ({ canceled: true }),
   }
-  const attachOptions = { sharedRoots, busyWaitMs: 10, recheckMs: 60_000 }
+  const attachOptions = { sharedRoots, openNotes: () => open.now, busyWaitMs: 10, recheckMs: 60_000 }
   const controller = new FanoteMigrationController()
   controller.attach(ipc, engine, true, attachOptions)
-  return { name, root, host, engine, settings, ipc, controller, faults, attachOptions }
+  return { name, root, host, engine, settings, ipc, controller, faults, attachOptions, open }
 }
 
 const syncOk = async (device, label) => {
@@ -224,8 +227,14 @@ try {
   assert.match(fs.readFileSync(new URL('../src/components/SettingsModal.tsx', import.meta.url), 'utf8'), /onOpenFormat=\{\(\) => \{ if \([^)]*fanoteFormatForced\) void fanoteMigration\.retry\(\)/u)
 
   // ── The conversion (A leads; B announces the capability without the flag) ──
+  // Every call says what is open at that moment: a copy of handwriting that is open is not taken away (check-fanote-resume.mjs).
+  A.open.now = ['Mathe.md']
+  A.open.told.length = 0
   await A.controller.retry()
   assert.equal(A.controller.getState().phase, 'finished', A.controller.getState().message)
+  assert.ok(A.open.told.length >= 2 && A.open.told.every(([, paths]) => paths?.join() === 'Mathe.md'), JSON.stringify(A.open.told))
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  assert.match(app, /openNotes: \(\) => \[\.\.\.tabsRef\.current\.map\(\(tab\) => tab\.path\), \.\.\.\[activePathRef\.current, splitPathRef\.current\]/u, 'the app names its tabs, windows and both columns')
   assert.equal(await serverState(B), 'converted')
   assert.deepEqual(notes(A.root), ['Bio/Zelle.fanote', 'Fach/Skript.fanote', 'Geteilt/Projekt.md', 'Mathe.fanote'], 'converted, the shared folder stays legacy')
   await syncOk(B, 'B pulls the conversion')
