@@ -1,6 +1,7 @@
 // Folder tree moves in the real desktop app (Electron under Xvfb): a folder or note
 // dropped onto a collapsed folder moves into it (also a nested one, with the
-// hover auto-expand), and a folder moved into a nested folder stays in the tree.
+// hover auto-expand), and a folder moved into a nested folder stays in the tree. Also one drag right after another, while the
+// app still reads the list after the first move (lib/slow-tree.cjs).
 // Needs a built renderer (`vite build`) and xvfb-run.
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
@@ -26,6 +27,8 @@ for (const dir of ['C', 'D/E', 'G', 'H/Inner', 'I', 'J', 'K']) fs.mkdirSync(path
 fs.writeFileSync(path.join(vault, 'C', 'c.md'), '# c\n')
 fs.writeFileSync(path.join(vault, 'Loose.md'), '# loose\n')
 fs.writeFileSync(path.join(vault, 'Loose2.md'), '# loose2\n')
+for (const dir of ['Q1', 'Q2', 'Q3', 'Q4/In']) fs.mkdirSync(path.join(vault, dir), { recursive: true })
+for (const file of ['Q4/In/q.md', 'Qa.md', 'Qb.md', 'Qc.md', 'Qd.md']) fs.writeFileSync(path.join(vault, file), `# ${file}\n`)
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
@@ -37,8 +40,9 @@ const external = path.join(temporary, 'external')
 fs.mkdirSync(path.join(external, 'Sub'), { recursive: true }); fs.mkdirSync(path.join(vault, 'A', 'Linked'), { recursive: true })
 fs.writeFileSync(path.join(userData, 'folder-locations.json'), JSON.stringify({ version: 1, vaults: { [path.resolve(vault)]: { 'A/Linked': [external] } } }))
 const port = 19_300 + Math.floor(Math.random() * 400)
-const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x900x24', executable, root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
-  env: { ...process.env, HOME: home, XDG_CONFIG_HOME: configHome, XDG_RUNTIME_DIR: runtime },
+const held = path.join(temporary, 'tree-held')
+const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x900x24', executable, '-r', path.join(root, 'scripts', 'lib', 'slow-tree.cjs'), root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
+  env: { ...process.env, HOME: home, XDG_CONFIG_HOME: configHome, XDG_RUNTIME_DIR: runtime, FANOTES_TEST_TREE_HELD: held },
   stdio: ['ignore', 'pipe', 'pipe'],
   detached: true,
 })
@@ -123,6 +127,51 @@ try {
   ok('open folder moved two levels down', await settled(() => onDisk('A/B/Deep/D/E')))
   ok('its sub folder row is visible (expanded state remapped)', await settled(() => rowsHave('A/B/Deep/D/Loose.md')))
 
+  // 14d. One drag right after another. The rows used to be locked until the app had read the list again after a move: a drag in
+  // that time did nothing, and nothing said so.
+  const hold = () => fs.writeFileSync(held, '')
+  const release = () => fs.rmSync(held, { force: true })
+  hold()
+  await row('Qa.md').dragTo(row('Q1'))
+  await settled(() => onDisk('Q1/Qa.md'))
+  await row('Qb.md').dragTo(row('Q2'))
+  ok('the list was still the old one at the second drop', await rowsHave('Qa.md') && !await rowsHave('Q1/Qa.md'))
+  release()
+  ok('a note dragged right after another one moves too', await settled(() => onDisk('Q1/Qa.md') && onDisk('Q2/Qb.md') && !onDisk('Qb.md')), files().join(' '))
+  ok('the list shows both', await settled(async () => await rowsHave('Q1/Qa.md') && await rowsHave('Q2/Qb.md') && !await rowsHave('Qb.md')))
+
+  // The second one lies in the folder that has just moved: the list still shows it under the old path.
+  await ensureOpen('Q4')
+  await ensureOpen('Q4/In')
+  await row('Q4/In/q.md').waitFor()
+  hold()
+  await row('Q4/In').dragTo(row('Q3'))
+  await settled(() => onDisk('Q3/In/q.md'))
+  await row('Q4/In/q.md').dragTo(row('Q1'))
+  release()
+  ok('a note out of a folder that has just moved goes where it was dropped', await settled(() => onDisk('Q1/q.md') && !onDisk('Q3/In/q.md') && onDisk('Q3/In')), JSON.stringify([fs.readdirSync(path.join(vault, 'Q1')), fs.readdirSync(path.join(vault, 'Q3'))]))
+  await settled(() => rowsHave('Q1/q.md'))
+
+  // The new list comes while the next row is in the air: no row moves under the pointer, and the note lands where it is dropped.
+  hold()
+  await row('Qc.md').dragTo(row('Q1'))
+  await settled(() => onDisk('Q1/Qc.md'))
+  const middle = async (p) => { const { x, y, width, height } = await row(p).boundingBox(); return [x + width / 2, y + height / 2] }
+  await row('Qd.md').scrollIntoViewIfNeeded() // the plain mouse does not scroll by itself
+  await page.mouse.move(...await middle('Qd.md'))
+  await page.mouse.down()
+  await page.mouse.move(...await middle('Q2'), { steps: 4 })
+  const aimed = await middle('Q2')
+  ok('the note is in the air', await page.locator('.file-tree__entry.is-dragging, .is-dragging').count() > 0)
+  release()
+  await sleep(1000)
+  ok('a list that arrives during a drag moves no row', String(await middle('Q2')) === String(aimed) && await rowsHave('Qc.md'), `${aimed} ${await middle('Q2')}`)
+  await page.mouse.move(aimed[0] + 1, aimed[1], { steps: 2 })
+  await page.mouse.up()
+  ok('the dragged note lands in the folder under the pointer (new list)', await settled(() => onDisk('Q2/Qd.md') && !onDisk('Qd.md')))
+  ok('after the drag the new list is shown', await settled(async () => await rowsHave('Q1/Qc.md') && await rowsHave('Q2/Qd.md') && !await rowsHave('Qc.md')))
+  await sleep(6000) // as below: the messages leave the sidebar corner
+
   // 13b. Hover auto-expand after ~600 ms (native drag events), then drop on the opened folder.
   const dragEvents = (from, to, wait) => page.evaluate(async ({ from, to, wait }) => {
     const find = (p) => document.querySelector(`.file-tree__entry-button[data-path="${CSS.escape(p)}"]`)
@@ -197,6 +246,7 @@ try {
   await sleep(1000)
   ok('its folder is closed', await expandedOf('B0') === 'false')
   const centre = async (p) => { const { x, y, width, height } = await row(p).boundingBox(); return [x + width / 2, y + height / 2] }
+  await row('Loose2.md').scrollIntoViewIfNeeded() // as above
   await page.mouse.move(...await centre('Loose2.md'))
   await page.mouse.down()
   await page.mouse.move(...await centre('K'), { steps: 4 })
@@ -231,7 +281,8 @@ try {
   const fast = await page.evaluate(async () => { const out = []; const walk = (list) => list.forEach((e) => { out.push(e.relativePath); if (e.children) walk(e.children) }); walk(await window.fanotes.getFastTree()); return out })
   ok('the fast tree agrees', fast.includes('A/Linked/Sub/Deep1/Deep2'))
 } catch (error) {
-  ok('run finished', false, `${error.stack}\n${output.slice(-800)}`)
+  ok('run finished', false)
+  console.log(`${error.stack}\n${output.slice(-800)}`)
 } finally {
   await browser?.close().catch(() => undefined)
   try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') }

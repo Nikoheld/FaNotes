@@ -212,18 +212,55 @@ try {
     await sleep(900)
 
     // The list may still move for a good reason between measuring and pressing. A person then grabs again; so does this.
-    let held = ''
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      held = await grab(notePath(1, 7))
-      if (held === notePath(1, 7)) break
-      console.log(`note switch: try ${attempt}, in the hand: ${held || 'nothing'}`)
-      await letGo()
+    const hold = async (target) => {
+      let held = ''
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        held = await grab(target)
+        if (held === target) return
+        console.log(`note switch: try ${attempt}, in the hand: ${held || 'nothing'}`)
+        await letGo()
+      }
+      throw new Error(`the note cannot be grabbed, in the hand: ${held || 'nothing'}`)
     }
-    if (held !== notePath(1, 7)) throw new Error(`the note cannot be grabbed, in the hand: ${held || 'nothing'}`)
-    // Another device adds a note meanwhile: the tree is read again, and the note stays in the hand.
-    fs.writeFileSync(path.join(profile.vault, folderName(18), 'Von aussen.md'), '# Von aussen\n')
-    await until(async () => await button(`${folderName(18)}/Von aussen.md`).count() === 1, 'the note from outside in the tree')
-    reporter.ok('a refresh of the tree does not end the drag', await dragging() === notePath(1, 7), await dragging())
+    /** The number of notes under the list: made from the same list as the rows, but it is not held back during a drag. */
+    const noteCount = () => page.evaluate(() => Number(/\d+/u.exec(document.querySelector('.sidebar-footer').textContent)[0]))
+    const rowTops = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('.file-tree__entry-button')].map((item) => [item.dataset.path, item.getBoundingClientRect().top])))
+    /**
+     * Another device adds a note while `dragged` is in the hand. The app has the new list (the window is told it, and the number of
+     * notes under the list has gone up), but no row comes or moves until the drag is over.
+     */
+    const arrivesMeanwhile = async (name, dragged) => {
+      const relative = `${folderName(18)}/${name}.md`
+      const [notes, rows] = [await noteCount(), await rowTops()]
+      fs.writeFileSync(path.join(profile.vault, relative), `# ${name}\n`)
+      await until(async () => await noteCount() === notes + 1, `the app has the list with ${name}`)
+      const listed = await page.evaluate(async (wanted) => { const has = (list) => list.some((entry) => entry.relativePath === wanted || has(entry.children ?? [])); return has(await window.fanotes.getTree()) }, relative)
+      await sleep(500)
+      reporter.ok(`${name}: the new list is in the window during the drag`, listed && await noteCount() === notes + 1)
+      reporter.ok(`${name}: its row is not shown yet`, await button(relative).count() === 0)
+      reporter.ok(`${name}: no row has moved`, await rowTops() === rows)
+      reporter.ok(`${name}: a refresh of the tree does not end the drag`, await dragging() === dragged, await dragging())
+      return relative
+    }
+    /** Fails by its own line, not by a time-out of the whole check. */
+    const rowComes = async (name, relative) => { await until(async () => await button(relative).count() === 1, `the row of ${relative}`, 5000).catch(() => undefined); reporter.ok(name, await button(relative).count() === 1) }
+
+    // The drag ends without a drop: the row that was held back comes, and nothing has moved to another folder.
+    await hold(notePath(1, 7))
+    const first = await arrivesMeanwhile('Von aussen 1', notePath(1, 7))
+    await page.keyboard.press('Escape')
+    await rowComes('after Escape the row that was held back is shown', first)
+    await page.mouse.up()
+    await hold(notePath(1, 7))
+    const second = await arrivesMeanwhile('Von aussen 2', notePath(1, 7))
+    const beside = await page.locator('.sidebar-footer').boundingBox()
+    await page.mouse.move(beside.x + 20, beside.y + beside.height / 2, { steps: 4 })
+    await page.mouse.up()
+    await rowComes('after letting go outside the list the row that was held back is shown', second)
+    reporter.ok('without a drop on a folder the note stays where it was', fs.existsSync(path.join(profile.vault, notePath(1, 7))) && await button(notePath(1, 7)).count() === 1)
+
+    await hold(notePath(1, 7))
+    const outside = await arrivesMeanwhile('Von aussen', notePath(1, 7))
     await page.evaluate((target) => document.querySelector(`[data-path="${target}"]`).scrollIntoView({ block: 'center' }), folderName(18))
     const marked = () => page.evaluate(() => [...document.querySelectorAll('.file-tree__row.is-drop-target [data-path]')].map((item) => item.dataset.path).join())
     // The simulated mouse sends `dragenter` for the first move over a row and `dragover`, which marks it, from the second on.
@@ -238,6 +275,8 @@ try {
     const moved = path.join(profile.vault, folderName(18), 'Thema 01-07.md')
     await until(() => fs.existsSync(moved), 'the dropped note').catch(() => undefined)
     reporter.ok('a note dropped on a folder 400 rows away is moved there', fs.existsSync(moved) && !fs.existsSync(path.join(profile.vault, notePath(1, 7))))
+
+    await rowComes('after the drop the note from outside is shown', outside)
 
     // A note opened from elsewhere scrolls its row into view.
     await scrollTree(0)

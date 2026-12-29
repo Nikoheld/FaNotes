@@ -20,7 +20,7 @@
   {"name": "File tree in the app: scrolling, menus, Office files", "run": "FANOTES_QOL_TREE_DESKTOP=1 node scripts/check-qol-tree.mjs", "seconds": 50},
   {"name": "File tree in the app: selecting several, pinned and recent", "run": "FANOTES_QOL_TREE_DESKTOP=1 node scripts/check-qol-tree-2.mjs", "seconds": 30},
   {"name": "Fill and midpoint tools in the web app", "run": "node scripts/check-ink-fill-e2e.mjs", "seconds": 50},
-  {"name": "Folders and notes moved in the tree, with open tabs", "run": "node scripts/check-folder-moves-desktop.mjs", "seconds": 20},
+  {"name": "Folders and notes moved in the tree, with open tabs", "run": "node scripts/check-folder-moves-desktop.mjs", "seconds": 35},
   {"name": "Fullscreen fills the window with the document", "run": "node scripts/check-fullscreen-desktop.mjs", "seconds": 10},
   {"name": "GlyphenWerk takes pen, touch and mouse input", "run": "node scripts/check-drawing-canvas-input.mjs", "seconds": 20},
   {"name": "GlyphenWerk: a taught line survives leaving the page and closing the app", "run": "node scripts/check-teach-close-electron.mjs", "seconds": 130},

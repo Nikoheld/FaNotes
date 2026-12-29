@@ -149,6 +149,7 @@ on:
       - 'fanotes/scripts/check-ai-secrets.cjs'
       - 'fanotes/scripts/harden-appimage.cjs'
       - 'fanotes/scripts/check-folder-moves-desktop.mjs'
+      - 'fanotes/scripts/lib/slow-tree.cjs'
       - 'fanotes/scripts/check-qol-tree*.mjs'
       - 'fanotes/scripts/check-note-switch-electron.mjs'
       - 'fanotes/scripts/check-tree-grab-electron.mjs'
