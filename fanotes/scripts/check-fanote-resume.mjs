@@ -914,6 +914,86 @@ for (const [name, main, home, own] of [[RECORD, 'Mix.pdf', 'pdf', 's41'], ['the 
   })
 }
 
+// ── A note that was left out and joins again: the run ends ───────────────────────────────────────────────────────────────
+const ROUNDS = 12
+/** One start with a limit on its rounds: a run that never ends is a red case here, not one that hangs. */
+const bounded = async (root, options = {}, extra = {}) => {
+  let rounds = 0
+  const result = await converter({ onBatch: async () => { if ((rounds += 1) >= ROUNDS) throw new Error(`${ROUNDS} rounds`) }, ...extra }).convertVault(root, options).catch((error) => ({ error: error.message }))
+  return result.error ?? (result.finished || result.empty ? 'ended' : 'not finished')
+}
+const itemsOf = async (root) => JSON.parse(await read(root, '.fanotes/fanote-migration.json')).items
+/** `A.pdf` was planned, the run was cut off, and its folder is shared by then. */
+const leftOut = async (files = {}) => {
+  const root = folder()
+  for (const [file, data] of Object.entries({ 'A.pdf': fakePdf(900, 5), 'B.md': utf8('# B\n'), ...files })) await write(root, file, data, 3)
+  await assert.rejects(cannotWrite('pdf', 'ENOSPC').convertVault(root))
+  await converter().convertVault(root, { exclude: ['A.pdf'] })
+  assert.equal((await lastItem(root, 'A.pdf')).state, 'excluded')
+  return root
+}
+const archivesIn = async (root) => (await walkFiles(root)).filter((file) => file.endsWith('.fanote') && !file.startsWith('.fanotes/')).sort()
+for (const [what, change] of Object.entries({ 'the same PDF': null, 'another PDF by then': fakePdf(700, 9) })) {
+  test(`left out, then converted with the others again (${what}): the run ends, the old file goes, one archive`, async () => {
+    const root = await leftOut()
+    if (change) await write(root, 'A.pdf', change)
+    const wrong = []
+    for (let starts = 1; starts <= 3; starts += 1) {
+      const end = await bounded(root)
+      if (end !== 'ended') wrong.push(`start ${starts}: ${end}`)
+      if (await has(root, 'A.pdf')) wrong.push(`start ${starts}: the old file is still there`)
+    }
+    assert.deepEqual([wrong, await archivesIn(root), (await itemsOf(root)).length], [[], ['A.fanote', 'B.fanote'], 3])
+  })
+}
+test('left out, then converted again: a journal that grew in an endless run settles at the next start', async () => {
+  const root = await leftOut()
+  const file = '.fanotes/fanote-migration.json'
+  // What the version that never ended left behind: the same note, over and over, and its run still open.
+  assert.equal(await bounded(root), 'ended')
+  const journal = JSON.parse(await read(root, file))
+  const last = journal.items.at(-1)
+  assert.equal(last.mainPath, 'A.pdf')
+  await write(root, 'A.pdf', fakePdf(900, 5), 3)
+  const copies = Array.from({ length: 300 }, (_, index) => ({ ...last, wroteTarget: undefined, adopted: true, backupSub: `found-${String(index).padStart(12, '0')}` }))
+  journal.items.push(...copies, { ...copies[0], state: 'planned', adopted: undefined, contentHash: undefined, backupSub: 'found-last' })
+  delete journal.migrations[journal.id].finishedAt
+  await write(root, file, JSON.stringify(journal))
+  const wrong = []
+  for (let starts = 1; starts <= 2; starts += 1) {
+    const end = await bounded(root)
+    if (end !== 'ended') wrong.push(`start ${starts}: ${end}`)
+  }
+  assert.deepEqual([wrong, await has(root, 'A.pdf'), await archivesIn(root), (await itemsOf(root)).length], [[], false, ['A.fanote', 'B.fanote'], journal.items.length])
+})
+test('left out for good: a picture it shows stays when another note with the same picture is converted', async () => {
+  const id = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa'
+  const picture = `.fanotes/worksheets/${id}.png`
+  const shows = (title) => utf8(`# ${title}\n\n<!-- fanotes-worksheet:${id} -->\n`)
+  const root = folder()
+  for (const [file, data] of Object.entries({ 'A.md': shows('A'), 'B.md': shows('B'), [picture]: Buffer.from('a picture') })) await write(root, file, data, 3)
+  await assert.rejects(converter({ writeFanote: async () => { throw Object.assign(new Error('killed'), { code: 'ENOSPC' }) } }).convertVault(root))
+  assert.ok((await itemsOf(root)).every((item) => item.legacy[picture]), 'both notes have the picture')
+  for (let starts = 1; starts <= 2; starts += 1) assert.equal(await bounded(root, { exclude: ['A.md'] }), 'ended')
+  assert.deepEqual([(await lastItem(root, 'B.md')).state, await has(root, 'A.md'), await has(root, picture)], ['removed', true, true])
+  // It joins again: now no note shows the loose picture any more.
+  assert.equal(await bounded(root), 'ended')
+  assert.deepEqual([await has(root, 'A.md'), await has(root, picture), await archivesIn(root)], [false, false, ['A.fanote', 'B.fanote']])
+})
+test('an old file that is there again after every delete: the run ends and the next start tries again', async () => {
+  const root = folder()
+  for (const [file, data] of Object.entries({ 'A.pdf': fakePdf(900, 5), 'B.md': utf8('# B\n') })) await write(root, file, data, 3)
+  const real = fsp.unlink
+  const logged = []
+  // The drive says it is gone, and it is not.
+  fsp.unlink = async (file) => (String(file) === path.join(root, 'A.pdf') ? undefined : real(file))
+  try { assert.equal(await bounded(root, {}, { log: (message, details) => logged.push(JSON.stringify([message, details])) }), 'ended') } finally { fsp.unlink = real }
+  assert.ok(logged.some((line) => line.includes('is there again') && line.includes('A.pdf')), 'the log says so')
+  assert.equal(await has(root, 'A.pdf'), true)
+  assert.equal(await bounded(root), 'ended')
+  assert.deepEqual([await has(root, 'A.pdf'), await archivesIn(root)], [false, ['A.fanote', 'B.fanote']])
+})
+
 const HALF = {
   counts: ['- [ ] Milch', '- [x] a', '1. Zelle', '## 3', 'é', '漢', '½', 'x', '[x]'],
   not: ['- [ ]', '- [x]', '* [X]', '-\u00a0[x]', '-', '1.', '2)', '---', '***', '>', '| --- |', '#'],

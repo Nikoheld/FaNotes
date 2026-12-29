@@ -607,6 +607,13 @@ const createConverter = (config = {}) => {
         skipped.push({ path: note.main.path, reason: 'held' })
         continue
       }
+      // Converted twice in this run, and the same files are there once more: something puts them back, or they cannot be deleted.
+      const before = journal?.items.findLast((other) => other.mainPath === item.mainPath)
+      if (before?.state === 'removed' && before.adopted && before.migrationId === migrationId && sameAs(before)) {
+        cfg.log('fanote conversion: a converted note is there again after every delete; it waits for the next start', { path: item.mainPath })
+        skipped.push({ path: note.main.path, reason: 'again' })
+        continue
+      }
       // The very files the undo wrote: the note keeps its identity (`created`), by which a paused share knows it again. The file and
       // what is in it, of every file of the note: a program that writes in place puts another note into the same file. The archive gets
       // exactly these bytes (loadBytes, and step 4 of convertLocked); a file that changes until then is planned again here.
@@ -1070,9 +1077,11 @@ const createConverter = (config = {}) => {
     })
   }
 
-  // An `excluded` note was never written: its legacy files stay, so it still shows what it references.
+  // An `excluded` note was never written: its legacy files stay, so it still shows what it references. Only the last entry of a note
+  // says what it is now: one that was left out and joins again would keep its own files for ever, and be planned for ever.
   const referencedElsewhere = (journal, item, relative) => journal.items.some((other) => other !== item
-    && (!FINAL_STATES.has(other.state) || other.state === 'excluded') && holdsFile(other, relative) && !other.keep.includes(relative))
+    && (!FINAL_STATES.has(other.state) || other.state === 'excluded') && holdsFile(other, relative) && !other.keep.includes(relative)
+    && journal.items.findLast((last) => last.mainPath === other.mainPath) === other)
 
   /**
    * Worksheet ids that legacy notes outside this run still show: notes that stay in the old format (a shared root, the
