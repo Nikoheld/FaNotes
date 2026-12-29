@@ -5,7 +5,7 @@ import { createOwnActions } from '../src/vault/actions'
 import { emptyOwn, loadOwn, type OwnData } from '../src/vault/own'
 import {
   CALENDAR_NOTE_PATH, GRADE_BOOK_PATH, HIDDEN_PATH, HOMEWORK_NOTE_PATH, HYPOTHETICAL_PATH, PLANNED_PATH, emptyCalendar, loadCalendar, loadHomework, parseGradeBook, parseHiddenLessons,
-  parseHypothetical, parsePlannedAbsences, serializeGradeBook, serializeHomework, textOf,
+  parseHypothetical, parsePlannedAbsences, serializeCalendar, serializeGradeBook, serializeHomework, textOf,
 } from '../src/vault/files'
 import { appendSchoolAssignment, prepareTask, sortTasks, upsertTask, classifyTask } from '../src/vault/tasks'
 import type { AgendaEvent } from '../src/types'
@@ -262,5 +262,36 @@ describe('unreadable school files are never rewritten from an empty default', ()
     const { actions, text } = setup({ [GRADE_BOOK_PATH]: '  \n' })
     expect(await actions.saveOwnGrade({ id: 'o1', courseId: 'math', title: 'Essay', mark: 6, weight: 1, date: '2026-11-04' })).toBe(true)
     expect(parseGradeBook(text(GRADE_BOOK_PATH)).own).toHaveLength(1)
+  })
+})
+
+// The server may still hold what an older app sent after a power cut: zero bytes in place of the content.
+describe('a list of zeros', () => {
+  const task = { title: 'Lesen', subject: 'Deutsch', dueDate: '2026-11-12' }
+  const event = { id: 'e1', calendarId: 'personal', title: 'Training', start: '2026-11-12', end: '2026-11-12', allDay: true, location: '', notes: '', notePath: '', recurrence: 'none' as const, recurrenceUntil: null, exceptionDates: [] }
+  const homework = serializeHomework({ tasks: [], publishedIds: [] })
+  const calendar = serializeCalendar(emptyCalendar())
+  const damaged = (whole: string, left: number) => whole.slice(0, left) + '\0'.repeat(400)
+
+  it('is no empty list: nothing is written over it', async () => {
+    for (const [tasks, events] of [[damaged(homework, 0), damaged(calendar, 0)], [damaged(homework, 12), damaged(calendar, 12)], [damaged(homework, homework.length), damaged(calendar, calendar.length)]]) {
+      const { backend, actions, failures, text } = setup({ [HOMEWORK_NOTE_PATH]: tasks, [CALENDAR_NOTE_PATH]: events })
+      const own = await loadOwn(backend, '')
+      expect([own.tasksReadable, own.calendarReadable]).toEqual([false, false])
+      expect(await actions.saveTask(task)).toBe(false)
+      expect(await actions.saveEvent(event, null)).toBe(false)
+      expect(failures).toHaveLength(2)
+      expect(text(HOMEWORK_NOTE_PATH)).toBe(tasks)
+      expect(text(CALENDAR_NOTE_PATH)).toBe(events)
+    }
+  })
+
+  it('a zero byte or two at the end stay a list', async () => {
+    const { actions, failures, text } = setup({ [HOMEWORK_NOTE_PATH]: `${homework}\0`, [CALENDAR_NOTE_PATH]: `${calendar}\0\0` })
+    expect(await actions.saveTask(task)).toBe(true)
+    expect(await actions.saveEvent(event, null)).toBe(true)
+    expect(failures).toHaveLength(0)
+    expect(loadHomework(text(HOMEWORK_NOTE_PATH))!.tasks).toHaveLength(1)
+    expect(loadCalendar(text(CALENDAR_NOTE_PATH))!.events).toHaveLength(1)
   })
 })

@@ -2,6 +2,8 @@
 // written here with the same JSON shapes and the same paths. Parsers are as forgiving as the Kotlin ones
 // (a broken row is dropped, a broken file reads as empty); serializers keep the Kotlin field order.
 
+import { splitPayload } from '../lib/famd'
+
 export const SCHOOL_VAULT_DIR = '.fanotes/schulnetz/'
 export const GRADE_BOOK_PATH = '.fanotes/schulnetz/grade-book.json'
 export const HYPOTHETICAL_PATH = '.fanotes/schulnetz/hypothetical.json'
@@ -337,16 +339,27 @@ const blockRoot = (markdown: string, from: number): { root: Record<string, Json>
 const withBlock = (previous: string | null, marker: string, block: string, fresh: string): string => {
   if (previous === null || !previous.trim()) return fresh
   const start = previous.indexOf(marker)
-  if (start < 0) return `${previous}${previous.endsWith('\n\n') ? '' : previous.endsWith('\n') ? '\n' : '\n\n'}${block}\n`
+  if (start < 0) {
+    // A drawing inside the file is its end: the block goes before it.
+    const { text, drawing } = splitPayload(previous)
+    return `${text}${text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n'}${block}${drawing || '\n'}`
+  }
   const found = blockRoot(previous, start + marker.length)
   // The readers refuse such a file before anything is written; never replace it with a guess.
   if (!found) throw new Error('The marker block does not parse.')
   return `${previous.slice(0, start)}${block}${previous.slice(found.end)}`
 }
 
-/** `null`: the marker is there but does not parse. The file must then stay as it is. */
+/**
+ * What a power cut leaves of a file: nothing but zero bytes, or zeros from some place to its end (as fanotes/src/lib/zeroedFile.ts
+ * and Kotlin famd/ZeroedFile.kt). No empty list: a task written into it would go over the whole one.
+ */
+const isZeroedText = (text: string): boolean => /^\0+$|\0{16}$/u.test(text)
+
+/** `null`: the marker is there but does not parse, or the file is zeros. It must then stay as it is. */
 export const loadHomework = (markdown: string | null): HomeworkDocument | null => {
   if (markdown === null) return { tasks: [], publishedIds: [] }
+  if (isZeroedText(markdown)) return null
   const start = markdown.indexOf(HOMEWORK_START)
   if (start < 0) return { tasks: [], publishedIds: [] }
   const root = blockRoot(markdown, start + HOMEWORK_START.length)?.root
@@ -450,6 +463,7 @@ export const newId = (): string => globalThis.crypto.randomUUID()
 
 export const loadCalendar = (markdown: string | null): CalendarDocument | null => {
   if (markdown === null) return emptyCalendar()
+  if (isZeroedText(markdown)) return null
   const start = markdown.indexOf(CALENDAR_START)
   if (start < 0) return emptyCalendar()
   const root = blockRoot(markdown, start + CALENDAR_START.length)?.root
