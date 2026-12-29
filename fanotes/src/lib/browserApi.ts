@@ -6,6 +6,9 @@ import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, 
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
 import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd, stripFamdPayload } from './famd'
 import { famdWithText } from './webNoteRecord'
+import { createWebFamdOwners } from './famdOwnerWeb'
+import { famdIsDamaged } from '../../electron/famdDamage.mjs'
+import { newerFamd } from '../../electron/famdOwner.mjs'
 import { archivedNoteInk, noteContentLinkedToInk, noteInkMarkerId } from './noteInkLink'
 import {
   PDF_OCR_FORMAT,
@@ -595,6 +598,16 @@ export function createBrowserApi(): FaNotesApi {
   }
   const resolveStored = (logical: string, allowMissing = false) => resolveWebStoredPath(folderLocations, logical, storedExists, allowMissing)
   const persistFolderLocations = () => setMeta('folderLocations', folderLocations)
+  // Whose `X.famd` is while a PDF and a text note share a name (famdOwnerWeb.ts). Only shares ask.
+  const famdOwners = createWebFamdOwners({
+    files,
+    assets,
+    archiveText: async (archivePath) => {
+      const info = archives.list().find((item) => item.archivePath === archivePath)
+      if (!info || info.previewOnly) throw new Error('Das Archiv ist nicht lesbar.')
+      return info.kind === 'markdown' ? await archives.readText(info.logicalPath) ?? '' : null
+    },
+  })
   /** Archive notes are read-only in the browser: every write to one of their paths (or to the legacy file beside it) is refused. */
   const refuseArchiveWrite = (path: string) => {
     if (archives.claims(path)) throw new Error(WEB_ARCHIVE_READ_ONLY_MESSAGE)
@@ -1052,6 +1065,7 @@ export function createBrowserApi(): FaNotesApi {
     getFastTree: async () => { await ready; return buildTree() },
     getTree: async () => { await ready; return buildTree() },
     entryMissing: async () => false,
+    famdOwner: async (rawPath) => { await ready; return famdOwners.info(resolveStored(normalizePath(rawPath), true)) },
     readFile: async (rawPath) => {
       await ready
       const stored = resolveStored(normalizePath(rawPath), false)
@@ -1919,14 +1933,17 @@ export function createBrowserApi(): FaNotesApi {
       if (!record) throw new Error('Die Handschriftseite der Notiz wurde nicht gefunden.')
       return clone(record)
     },
-    readNoteCompanion: async (rawPath) => {
+    readNoteCompanion: async (rawPath, whole) => {
       await ready
       const path = normalizePath(rawPath)
       const famdPath = companionNotePath(path, '.famd')
       const record = files.get(famdPath)
       const archivedFamd = record ? null : await archives.readText(famdPath)
       if (!record && archivedFamd === null) return null
-      const parsed = parseFamd(record?.content ?? archivedFamd ?? '')
+      const source = record?.content ?? archivedFamd ?? ''
+      const parsed = parseFamd(source)
+      // As on the desktop (shares): what is there but cannot be read is an error, not "none".
+      if (whole === true && !parsed.payload && (newerFamd(source) || famdIsDamaged(source, { parseFamd, companion: famdPath !== path }))) throw new Error('The handwriting of the note is damaged.')
       const payload = parsed.payload
       const inkStyle = payload?.ink && isPaperStyle(payload.ink.paperStyle) ? payload.ink.paperStyle : null
       return {

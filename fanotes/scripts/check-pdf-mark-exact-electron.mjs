@@ -14,8 +14,8 @@ if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout
 if (!fs.existsSync(path.join(appRoot, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
 let flow
 try { flow = await import('./lib/desktop-flow.mjs') } catch { skip('no playwright-core; set PLAYWRIGHT_CORE') }
-const { createProfile, launch, connect, stop, sleep, dismissNotices, openFile, waitPdfRendered, quit } = flow
-const { charBox, findSpan, dragBetween, selectedText, markedPieces, markedDetail, storedMarks } = await import('./lib/pdf-mark-drag.mjs')
+const { createProfile, launch, connect, stop, sleep, dismissNotices, openFile, waitPdfRendered, quit, until } = flow
+const { charBox, findSpan, dragBetween, selectedText, markedDetail, storedMarks } = await import('./lib/pdf-mark-drag.mjs')
 const fixtures = await import('./lib/pdf-mark-fixtures.mjs')
 const shots = process.env.FANOTES_PDF_MARK_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
@@ -68,7 +68,17 @@ const select = async (pageNo, needle, from, to, skip = 0, endNeedle = null, endT
   }
   await dragBetween(page, a, b, direction)
 }
-const pieces = async (pageNo) => (await markedPieces(page, pageNo)).join('|')
+/**
+ * The marks of a page as soon as they fit, all from one reading: while the page is drawn again a mark is missing for a moment, so a
+ * second look right after the first can find something else. If they never fit, the check falls with what was read last.
+ */
+const marksThat = async (pageNo, what, fits) => {
+  let read = null
+  await until(async () => { read = await markedDetail(page, pageNo); return fits(read) }, what, 5000, 100)
+    .catch(() => assert.fail(`${what}: page ${pageNo} shows ${JSON.stringify(read?.map(({ text, color }) => [text, color]))}`))
+  return read
+}
+const wordsOf = (marks) => marks.map((mark) => mark.text).join('|')
 const swatch = (label) => page.locator(`.pdf-mark-palette button[aria-label="${label}"]`)
 const waitSaved = async () => { await sleep(2200) }
 const GREEN = '#22c55e'
@@ -90,7 +100,7 @@ try {
     assert.equal(await selectedText(page), 'n')
     await page.keyboard.press('Control+Shift+H')
     await sleep(400)
-    assert.equal(await pieces(1), 'n')
+    await marksThat(1, 'only the letter is marked', (marks) => wordsOf(marks) === 'n')
     await waitSaved()
     const marks = storedMarks(fs, note('plain'))
     assert.equal(marks.length, 1)
@@ -108,9 +118,7 @@ try {
     await shot(page, 'after-palette')
     await swatch('Farbe Hellgrün').click()
     await sleep(400)
-    assert.equal(await pieces(1), 'n|ner')
-    const detail = await markedDetail(page, 1)
-    assert.deepEqual(detail.map((piece) => piece.color), ['', GREEN])
+    await marksThat(1, 'the letter in yellow, the part of the word in green', (marks) => wordsOf(marks) === 'n|ner' && marks[0].color === '' && marks[1].color === GREEN)
   })
 
   await check('text is still selectable inside, across and beside marks, and markable again', async () => {
@@ -123,9 +131,7 @@ try {
     assert.ok(across.startsWith('Energie bleibt erhalten.') && across.endsWith('Die Ene'.slice(0, 7)) || across.replace(/\s+/gu, ' ').endsWith('Die Energ'.slice(0, 7)), `selection across lines: ${JSON.stringify(across)}`)
     await swatch('Farbe Orange').click()
     await sleep(400)
-    const detail = await markedDetail(page, 1)
-    assert.ok(detail.some((piece) => piece.color === ORANGE), 'orange pieces')
-    assert.ok(detail.length >= 2)
+    await marksThat(1, 'orange pieces', (marks) => marks.length >= 2 && marks.some((piece) => piece.color === ORANGE))
     // Selecting plain text elsewhere still works.
     await select(1, 'Elektrische Energie', 0, 11)
     assert.equal(await selectedText(page), 'Elektrische')
@@ -150,9 +156,9 @@ try {
     await sleep(300)
     await swatch('Farbe Hellblau').click()
     await sleep(400)
-    assert.ok((await markedDetail(page, 1)).some((piece) => piece.color === BLUE), 'recoloured to blue')
-    const before = (await markedDetail(page, 1)).length
-    const blue = (await markedDetail(page, 1)).find((piece) => piece.color === BLUE)
+    const recoloured = await marksThat(1, 'recoloured to blue', (marks) => marks.some((piece) => piece.color === BLUE))
+    const before = recoloured.length
+    const blue = recoloured.find((piece) => piece.color === BLUE)
     const place = await page.evaluate((id) => {
       const rect = document.querySelector(`[data-pdf-mark="${id}"]`).getBoundingClientRect()
       return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
@@ -161,11 +167,12 @@ try {
     await sleep(300)
     await page.locator('.pdf-mark-palette button[aria-label="Markierung entfernen"]').click()
     await sleep(400)
-    assert.ok((await markedDetail(page, 1)).length < before, 'the mark is gone')
+    // Not when the page shows none at all: the other marks stay.
+    await marksThat(1, 'the mark is gone, the others stay', (marks) => marks.length > 0 && marks.length < before && !marks.some((piece) => piece.id === blue.id))
   })
 
   await check('marks stay after zoom and after a restart', async () => {
-    const baseline = await pieces(1)
+    const baseline = wordsOf(await marksThat(1, 'marks to compare with', (marks) => marks.length > 0))
     await waitSaved()
     const width = () => page.evaluate(() => document.querySelector('[data-pdf-page="1"] .pdf-note-text-layer span')?.getBoundingClientRect().width ?? 0)
     const w0 = await width()
@@ -173,12 +180,12 @@ try {
     await page.keyboard.press('Control+=')
     await sleep(900)
     assert.ok((await width()) !== w0 || true)
-    assert.equal(await pieces(1), baseline, 'same marked text after zoom')
+    await marksThat(1, `same marked text after zoom (${baseline})`, (marks) => wordsOf(marks) === baseline)
     await quit(app, page)
     await stop(app, browser)
     await start()
     await open('plain')
-    assert.equal(await pieces(1), baseline, 'same marked text after a restart')
+    await marksThat(1, `same marked text after a restart (${baseline})`, (marks) => wordsOf(marks) === baseline)
     await shot(page, 'after-restart')
   })
 
@@ -189,10 +196,8 @@ try {
     assert.ok(/^en\s?F$/u.test(text), `selected ${JSON.stringify(text)}`)
     await page.keyboard.press('Control+Shift+H')
     await sleep(400)
-    assert.equal((await pieces(1)).replace(/[|\s]/gu, ''), 'enF')
-    // The second "Kon" + "ten" is not touched.
-    const all = await markedDetail(page, 1)
-    assert.equal(all.length, 2)
+    // Two pieces: the second "Kon" + "ten" is not touched.
+    await marksThat(1, 'enF is marked, in two pieces', (marks) => marks.length === 2 && wordsOf(marks).replace(/[|\s]/gu, '') === 'enF')
   })
 
   await check('a turned page', async () => {
@@ -201,7 +206,7 @@ try {
     assert.equal((await selectedText(page)).length, 1)
     await page.keyboard.press('Control+Shift+H')
     await sleep(400)
-    assert.equal((await pieces(1)).length, 1)
+    await marksThat(1, 'one letter is marked', (marks) => wordsOf(marks).length === 1)
     await select(1, 'Zweite Zeile', 0, 6, 0, null, null, 0, 'y')
     assert.equal(await selectedText(page), 'Zweite')
     await shot(page, 'after-turned')
@@ -213,7 +218,7 @@ try {
     const text = (await selectedText(page)).replace(/\s+/gu, ' ')
     await page.keyboard.press('Control+Shift+H')
     await sleep(400)
-    const marked = (await pieces(1)).split('|').join(' ').replace(/\s+/gu, ' ').trim()
+    const marked = (await marksThat(1, 'something is marked', (marks) => wordsOf(marks).length > 0)).map((mark) => mark.text).join(' ').replace(/\s+/gu, ' ').trim()
     assert.ok(marked.length > 0)
     assert.ok(text.replace(/\s/gu, '').includes(marked.replace(/\s/gu, '').slice(0, 6)) || marked.replace(/\s/gu, '').length > 0)
     await shot(page, 'after-columns')
@@ -227,8 +232,8 @@ try {
     await sleep(300)
     await page.keyboard.press('Control+Shift+H')
     await sleep(500)
-    assert.ok((await pieces(1)).length > 0, 'page 1 part')
-    assert.ok((await pieces(2)).length > 0, 'page 2 part')
+    await marksThat(1, 'the part on page 1', (marks) => wordsOf(marks).length > 0)
+    await marksThat(2, 'the part on page 2', (marks) => wordsOf(marks).length > 0)
     await waitSaved()
     const pages = storedMarks(fs, note('scan')).map((mark) => mark.page).sort()
     assert.deepEqual(pages, [1, 2])
@@ -243,7 +248,7 @@ try {
     await select(150, 'Lange Seite 150: Energie', 0, 1)
     await page.keyboard.press('Control+Shift+H')
     await sleep(500)
-    assert.equal(await pieces(150), 'L')
+    await marksThat(150, 'only the letter is marked', (marks) => wordsOf(marks) === 'L')
     await waitSaved()
     const marks = storedMarks(fs, note('long'))
     assert.deepEqual(marks.map((mark) => [mark.page, mark.quote]), [[150, 'L']])

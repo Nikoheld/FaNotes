@@ -882,6 +882,8 @@ export type UnsavedReport = {
   notes: Array<{ path: string; content: string; base?: string; unsaved: boolean }>
   /** Handwriting that was never sent because its note is paused. */
   ink?: Array<Record<string, unknown>>
+  /** Pages beside a PDF, oldest first; `known`: the text of the file they come from. */
+  sidePages?: Array<{ path: string; source: string; known: string | null }>
   stories?: Array<{ path: string; content: string }>
   /** Parts that failed, with the message of the error. */
   failed?: Array<{ path: string; message: string }>
@@ -1119,6 +1121,8 @@ export type FaNotesApi = {
   trashEntry: (relativePath: string, vaultId?: string) => Promise<string | null | void>
   /** Desktop only: the other files that the last rename, move or trash of this path really took along; null when there was none. */
   filesGoneWith?: (relativePath: string) => Promise<string[] | null>
+  /** A note or PDF whose name the other kind has too: null when it has its handwriting for itself (docs/FANOTE_FORMAT.md 11.6). */
+  famdOwner?: (relativePath: string) => Promise<FamdOwnerInfo | null>
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
   restoreTrashed?: (token: string) => Promise<string[]>
   /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */
@@ -1138,7 +1142,8 @@ export type FaNotesApi = {
   readPdfSidePages?: (relativePath: string) => Promise<string | null>
   /** Ink frame of a PDF note: 'legacy' (pages shown without their own /Rotate) or 'page'. `record` writes the frame into the note when it has none yet. */
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
-  writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
+  /** `known`: the text of the file these pages come from, null for none; what the file has gained since stays. The answer is the text of the file when that is not `source`. */
+  writePdfSidePages?: (relativePath: string, source: string, known?: string | null) => Promise<boolean | string>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
   /** Which file a PDF note has now; other words once that file was replaced or rewritten. */
   notePdfFile?: (relativePath: string) => Promise<string>
@@ -1567,6 +1572,16 @@ export type FanoteConvertHostApi = {
   backups: () => Promise<FanoteBackupInfo[] | FanoteConvertError>
   deleteBackup: (id: string) => Promise<{ deleted: string } | FanoteConvertError>
   exportLegacy: (archivePath: string) => Promise<{ canceled: true } | { directory: string; written: string[]; skipped: string[] } | FanoteConvertError>
+}
+
+/** What a note or PDF may do with the `.famd` of its name. */
+export type FamdOwnerInfo = {
+  outcome: 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'pending-claimed' | 'damaged' | 'unreadable'
+  /** Why nothing can be written there, null when it can. Not asked for yet (only shares ask). */
+  says?: 'maybe-hidden' | 'name-taken' | 'pdf-has-name' | 'note-has-name' | 'pdf-not-here' | 'damaged' | 'unreadable' | null
+  /** The handwriting goes along with this note or PDF. */
+  withFamd: boolean
+  pdfPath?: string | null
 }
 
 /** An old-format note that stays as it is, and why. */

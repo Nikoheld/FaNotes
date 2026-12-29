@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { createServer } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const appRoot = join(here, '..')
@@ -133,7 +133,7 @@ assert.match(app, /onEdgeSwipe/)
 
 await server.close()
 
-const probeDir = mkdtempSync(join(tmpdir(), 'fanotes-hand-gestures-'))
+const probeDir = tempFolder('fanotes-hand-gestures-')
 await build({
   absWorkingDir: workspace,
   entryPoints: [join(workspace, 'src/lib/handGestures.ts')],
@@ -157,14 +157,14 @@ writeFileSync(join(probeDir, 'index.html'), `<!doctype html>
 <script>
   const root = document.getElementById('root')
   const sheet = document.getElementById('sheet')
-  const log = { pinch: 1, panY: 0, rotate: 0, claimed: false, swipes: [] }
+  const log = { pinch: 1, panY: 0, rotate: 0, claimed: false, swipes: [], lifts: 0 }
   root.addEventListener('fanotes-hand-gesture-claim', () => { log.claimed = true })
   HandGestures.bindHandGestures(root, {
     captureNavigation: true,
     onPan: (_x, y) => { log.panY += y },
     onPinch: (factor) => { log.pinch *= factor },
     onRotate: (degrees) => { log.rotate += degrees },
-    onSwipe: (direction) => { log.swipes.push(direction) },
+    onSwipe: (direction) => { log.swipes.push(direction); return !sheet.dataset.dragsItself },
   })
   const fire = (type, id, x, y) => sheet.dispatchEvent(new PointerEvent(type, {
     pointerId: id, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true,
@@ -178,7 +178,15 @@ writeFileSync(join(probeDir, 'index.html'), `<!doctype html>
   fire('pointerup', 1, 20, 10)
   fire('pointerdown', 3, 8, 20)
   fire('pointerup', 3, 90, 24)
+  sheet.addEventListener('pointerup', () => { log.lifts += 1 })
+  fire('pointerdown', 6, 8, 20)
+  fire('pointerup', 6, 90, 24)
+  log.liftsTaken = log.lifts
+  sheet.dataset.dragsItself = '1'
+  fire('pointerdown', 7, 8, 20)
+  fire('pointerup', 7, 90, 24)
   sheet.dataset.penContact = '1'
+  log.liftsLeft = log.lifts
   const pinchBeforePalm = log.pinch
   fire('pointerdown', 4, 20, 40)
   fire('pointerdown', 5, 90, 40)
@@ -198,7 +206,7 @@ const chromium = spawn(process.env.FANOTES_CHROMIUM || 'chromium', [
 let dom = ''
 chromium.stdout.on('data', (chunk) => { dom += chunk })
 const exitCode = await new Promise((resolve) => chromium.on('close', resolve))
-rmSync(probeDir, { recursive: true, force: true })
+removeFolder(probeDir)
 assert.equal(exitCode, 0, 'Chromium probe failed')
 const match = dom.match(/<pre id="out">([^<]*)<\/pre>/u)
 assert.ok(match, `probe output missing: ${dom.slice(0, 500)}`)
@@ -206,7 +214,8 @@ const probe = JSON.parse(match[1])
 assert.equal(probe.claimed, true, 'second finger claims the ink gesture')
 assert.ok(probe.pinch > 1, 'pinch on a touch-action:none sheet zooms in')
 assert.ok(probe.panY < 0, 'two fingers moving up pan the sheet')
-assert.deepEqual(probe.swipes, ['right'], 'a one-finger swipe is reported')
+assert.deepEqual(probe.swipes, ['right', 'right', 'right'], 'a one-finger swipe is reported')
+assert.deepEqual([probe.liftsTaken, probe.liftsLeft], [0, 1], 'a swipe that is not taken leaves the lift to what the finger dragged')
 assert.equal(probe.palmHeld, true, 'a resting hand does not zoom while the pen is down')
 {
   // A slow pinch (0.4% span growth per sample) must still accumulate.

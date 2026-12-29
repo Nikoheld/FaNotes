@@ -7,7 +7,7 @@
 //     posted from that frame (runs once the frame's style/layout/paint work is done), with real
 //     `keyboard.type` / `press` through the DevTools protocol, at a typing cadence of ~11 keys/s;
 //     Event Timing entries (`PerformanceObserver`, type `event`, ≥ 16 ms) as a cross-check;
-//   - long tasks (`longtask` observer) per scenario;
+//   - pauses of 50 ms and more (lib/window-pauses.mjs) per scenario;
 //   - scroll smoothness: a synthesized mouse-wheel scroll gesture, frame intervals from rAF.
 // Scenarios: typing at the start, middle and end; Enter (new paragraph); Backspace; typing while
 // scrolled deep into the book; pasting a paragraph (a dispatched `paste` event). Afterwards the story is closed
@@ -35,6 +35,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeNovel } from './lib/writing-novel.mjs'
 import { connectApp } from './lib/connect-app.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -93,7 +95,7 @@ const summarize = (values) => ({ n: values.length, p50: round(quantile(values, 0
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const runOnce = async (runIndex) => {
-  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-writing-perf-'))
+  const temporary = tempFolder('fanotes-writing-perf-')
   const home = path.join(temporary, 'home')
   const configHome = path.join(temporary, 'config')
   const runtime = path.join(temporary, 'runtime')
@@ -142,6 +144,7 @@ const runOnce = async (runIndex) => {
     if (PROFILE_DIR) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 250 }) }
 
     // In-page probes: latency per key, Event Timing, long tasks, frames.
+    await page.evaluate(pauseMeter)
     await page.evaluate(() => {
       const bench = { label: '', samples: [], events: [], longTasks: [], waiters: [], frames: null }
       window.__wmBench = bench
@@ -200,9 +203,7 @@ const runOnce = async (runIndex) => {
           for (const entry of list.getEntries()) bench.events.push({ label: bench.label, name: entry.name, start: entry.startTime, duration: entry.duration, interactionId: entry.interactionId ?? 0, processing: entry.processingEnd - entry.processingStart, delay: entry.processingStart - entry.startTime })
         }).observe({ type: 'event', durationThreshold: 16, buffered: false })
       } catch { /* Event Timing unsupported */ }
-      try {
-        new PerformanceObserver((list) => { for (const entry of list.getEntries()) bench.longTasks.push({ label: bench.label, start: entry.startTime, duration: entry.duration }) }).observe({ type: 'longtask', buffered: false })
-      } catch { /* unsupported */ }
+      window.__onPause((entry) => { bench.longTasks.push({ label: bench.label, start: entry.startTime, duration: entry.duration }) })
     })
     const setLabel = (label) => page.evaluate((value) => { window.__wmBench.label = value }, label)
     const sampleCount = () => page.evaluate(() => window.__wmBench.samples.length)
@@ -417,7 +418,7 @@ const runOnce = async (runIndex) => {
     try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill('SIGTERM') }
     await sleep(800)
     try { process.kill(-child.pid, 'SIGKILL') } catch { /* already gone */ }
-    fs.rmSync(temporary, { recursive: true, force: true })
+    removeFolder(temporary)
     load.after = os.loadavg().map((value) => round(value, 2))
   }
   return result

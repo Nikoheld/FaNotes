@@ -5,11 +5,11 @@
 // Run: node scripts/check-open-md.mjs
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
-import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -21,7 +21,7 @@ const results = []
 const test = async (name, body) => {
   try { await body(); results.push(['PASS', name]) } catch (error) { results.push(['FAIL', name, error]) }
 }
-const scratch = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'open-md-'))
+const scratch = tempFolder('open-md-')
 let counter = 0
 const fresh = () => { counter += 1; const dir = path.join(scratch, `case-${counter}`); mkdirSync(dir, { recursive: true }); return dir }
 const registry = () => external.createRegistry()
@@ -342,7 +342,7 @@ await test('after a restart the virtual path still resolves: the key (real path)
   assert.equal(await old.read(old.entries()[0]), 'x\n')
 })
 
-rmSync(scratch, { recursive: true, force: true })
+removeFolder(scratch)
 for (const [state, name, error] of results) console.log(`${state} ${name}${error ? `\n${error.stack || error}` : ''}`)
 const failed = results.filter(([state]) => state === 'FAIL').length
 console.log(`${results.length - failed}/${results.length} passed`)

@@ -13,6 +13,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { captureDownload, connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, quit, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const skip = (why) => { console.log(`pdf-form-fields-electron: skipped (${why})`); process.exit(77) }
 if (process.env.FANOTES_SKIP_BROWSER === '1') skip('FANOTES_SKIP_BROWSER=1')
@@ -527,12 +528,11 @@ try {
   ok('scrolling through a long PDF: no urgent read stays queued for a page that is not shown', stale.length === 0, `pages ${stale.join(', ')}`)
 
   // ---- 30 pages: read in the worker, the window stays free -----------------------------------------------------------------------
+  await page.evaluate(pauseMeter)
   await page.evaluate(() => {
     const record = { longest: 0, count: 0, frames: 0, worstFrame: 0 }
     window.__formPerf = record
-    try {
-      new PerformanceObserver((list) => { for (const entry of list.getEntries()) { record.count += 1; record.longest = Math.max(record.longest, entry.duration) } }).observe({ entryTypes: ['longtask'] })
-    } catch { /* no long task timing */ }
+    window.__onPause((entry) => { record.count += 1; record.longest = Math.max(record.longest, entry.duration) })
   })
   const startedAt = Date.now()
   await openPdf(page, 'Lang', LONG_PAGES)

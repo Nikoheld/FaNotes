@@ -1,6 +1,6 @@
 // Performance regression check for the Linux QA findings QA-003, 006, 035, 036.
 // Launches the built renderer in Electron (Xvfb) with a temp profile and a generated large note, then
-// measures (CDP Input.insertText / key presses, PerformanceObserver longtask, key -> 2nd rAF latency):
+// measures (CDP Input.insertText / key presses, the pauses of lib/window-pauses.mjs, key -> 2nd rAF latency):
 //   typing   key -> 2nd rAF latency while typing into a large note        (QA-006)
 //   insert   time until the frame after inserting / pasting 50 KB, 200 KB (QA-003)
 //   toggle   longest main-thread task per settings switch toggle          (QA-035)
@@ -12,10 +12,11 @@ import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -32,7 +33,7 @@ const chromium = playwright.chromium ?? playwright.default.chromium
 const lines = Number(process.env.FANOTES_PERF_LINES || 30_000)
 const report = process.env.FANOTES_PERF_REPORT === '1'
 const scale = Number(process.env.FANOTES_PERF_SLACK || 1) // multiply every threshold on slow machines
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-perf-'))
+const temporary = tempFolder('fanotes-perf-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -88,7 +89,7 @@ fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
 
 const probe = () => {
   window.__longTasks = []
-  try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__longTasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask', buffered: true }) } catch { /* unsupported */ }
+  window.__onPause((entry) => { window.__longTasks.push(Math.round(entry.duration)) })
   window.__keyLatency = []
   document.addEventListener('keydown', (event) => {
     const stamp = event.timeStamp
@@ -150,6 +151,7 @@ try {
     if (!page) await sleep(250)
   }
   assert.ok(page, 'no renderer page')
+  await page.addInitScript(pauseMeter)
   await page.addInitScript(probe)
   for (let attempt = 0; attempt < 4; attempt += 1) {
     page.evaluate(() => location.reload()).catch(() => {})
@@ -278,7 +280,7 @@ try {
   try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
   await sleep(800)
   try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ }
-  fs.rmSync(temporary, { recursive: true, force: true })
+  removeFolder(temporary)
 }
 if (failure) { console.error(failure.stack || failure); console.error(output.slice(-1500)); process.exit(1) }
 
@@ -294,7 +296,7 @@ for (const mode of ['insert', 'paste', 'pasteLinks']) {
   assert.ok(results[`${mode}500k`] <= limit(6000), `${mode} 500 KB ${results[`${mode}500k`]} ms`)
 }
 assert.ok(results.toggleCount >= 2, `only ${results.toggleCount} switches toggled`)
-assert.ok(results.toggleWorst <= limit(300), `settings toggle ${results.toggleWorst} ms of long tasks`)
+assert.ok(results.toggleWorst <= limit(300), `settings toggle ${results.toggleWorst} ms of pauses`)
 assert.ok(results.openNote <= limit(600), `opening a note blocked ${results.openNote} ms`)
 assert.ok(results.openPdf <= limit(900), `opening a PDF blocked ${results.openPdf} ms`)
 console.log(`editor perf ok: ${JSON.stringify(results)}`)

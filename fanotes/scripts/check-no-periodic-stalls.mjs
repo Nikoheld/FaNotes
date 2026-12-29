@@ -22,12 +22,13 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildVault } from './lib-latency-vault.mjs'
 import { famdV1, inkDrawing, markdownNote, prng } from './bench-desktop/lib/fixture-formats.mjs'
 import { connectApp } from './lib/connect-app.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -56,7 +57,7 @@ const MAX_CHURN_HEAP_MB = Number(process.env.FANOTES_STALLS_MAX_CHURN_HEAP_MB ||
 const MAX_LISTENER_GROWTH = Number(process.env.FANOTES_STALLS_MAX_LISTENER_GROWTH || 3000)
 const MAX_INTERVAL_GROWTH = Number(process.env.FANOTES_STALLS_MAX_INTERVAL_GROWTH || 4)
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-stalls-'))
+const temporary = tempFolder('fanotes-stalls-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -87,7 +88,7 @@ let output = ''
 child.stdout.on('data', (chunk) => { output += chunk })
 child.stderr.on('data', (chunk) => { output += chunk })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } fs.rmSync(temporary, { recursive: true, force: true }) }
+const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } removeFolder(temporary) }
 const fail = (message) => { console.error(`${message}\nelectron output (tail):\n${output.slice(-1200)}`); cleanup(); process.exit(1) }
 const watchdog = setTimeout(() => fail('watchdog: check did not finish in time'), (IDLE_S + USE_S + (FANOTE ? CONVERT_MAX_S : 0)) * 1000 + 8 * 60_000)
 
@@ -103,6 +104,7 @@ for (let attempt = 0; attempt < 90 && !page; attempt += 1) {
 }
 if (!page) fail('no app window')
 await page.waitForSelector('[role=treeitem]', { timeout: 90_000 }).catch(() => fail('file tree did not appear'))
+await page.evaluate(pauseMeter)
 await page.evaluate(() => {
   window.__stalls = []
   window.__phase = 'startup'
@@ -112,7 +114,7 @@ await page.evaluate(() => {
   const realClear = window.clearInterval.bind(window)
   window.setInterval = (...args) => { window.__intervals.set += 1; return realSet(...args) }
   window.clearInterval = (...args) => { window.__intervals.cleared += 1; return realClear(...args) }
-  new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__stalls.push({ phase: window.__phase, at: Math.round(entry.startTime), ms: Math.round(entry.duration) }) }).observe({ type: 'longtask' })
+  window.__onPause((entry) => { window.__stalls.push({ phase: window.__phase, at: Math.round(entry.startTime), ms: Math.round(entry.duration) }) })
 })
 const cdp = await page.context().newCDPSession(page)
 await cdp.send('HeapProfiler.enable')

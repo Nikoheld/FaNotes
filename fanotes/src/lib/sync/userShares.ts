@@ -23,8 +23,9 @@ import { archivesReplacing, replacedByArchive } from './archivePaths'
 import { isTelling, otherNotes, recognisesNote, sameText, TELLING_BYTES, type OtherNotes, type ProofFile } from './shareProof'
 import { hasOwnText, notePrint } from './share'
 import { chosenShareSource, isDoubt, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { inkIsOfAnother } from './shareOwner'
 import { ENTRY_NOTE_MD } from '../fanote/manifest'
-import { noteSyncKind, stripFamdPayload } from '../famd'
+import { famdBytesDamaged, noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LiveFile, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
 import { LiveRevisions } from './liveRevisions'
@@ -1210,6 +1211,21 @@ export class UserShareManager {
     return run.catch(() => undefined)
   }
 
+  /** Shared notes and PDFs whose `X.famd` is the handwriting of the other file of their name (docs/FANOTE_FORMAT.md 11.6). */
+  private readonly withoutInk = new Set<string>()
+
+  private familyOf(path: string) {
+    return this.withoutInk.has(path) ? new Set([path]) : noteFamily(path)
+  }
+
+  /** Asked before each sync of the share. Without an answer nothing is sent this time, or a share could get the ink of another note. */
+  private async askWhoseInk(entry: Opened) {
+    const { role, kind, sourcePath, vault } = entry.view
+    if (role !== 'owner' || kind !== 'note' || vault !== 'here' || !sourcePath || !/\.(?:md|markdown|pdf)$/iu.test(sourcePath) || this.archiveOfShare(entry)) return
+    if (await inkIsOfAnother(sourcePath)) this.withoutInk.add(sourcePath)
+    else this.withoutInk.delete(sourcePath)
+  }
+
   private rootFor(entry: Opened): { dir: string; family: Set<string> | null; logical?: Set<string> } | null {
     // Everything that touches files or joins a note live asks here first: a share of another vault has nothing in this one.
     if (entry.view.vault !== 'here') return null
@@ -1224,7 +1240,7 @@ export class UserShareManager {
     // `X.pdf` or `X.md` next to it can be other notes and are not part of this share.
     const archive = this.archiveOfShare(entry)
     if (archive) return { dir: dirname(archive), family: new Set([archive]), logical: new Set([source]) }
-    return { dir: dirname(source), family: noteFamily(source) }
+    return { dir: dirname(source), family: this.familyOf(source) }
   }
 
   /**
@@ -1531,6 +1547,7 @@ export class UserShareManager {
     try {
       const written: string[] = []
       const removed: string[] = []
+      await this.askWhoseInk(entry)
       const may = await this.gate(cycle, entry)
       if (generation !== this.generation || this.session !== session) return
       if (may !== 'stop') await this.pull(cycle, entry, root.dir, written, removed)
@@ -1830,6 +1847,11 @@ export class UserShareManager {
     let damaged = false
     const files = this.listLocal(entry, scan, maxBytes, oversized)
     let conflicted = false
+    let besides: Set<string> | null = null
+    const noteBeside = (famd: string) => {
+      besides ??= new Set(scan.filter((file) => /\.(?:md|markdown|pdf)$/iu.test(file.path)).map((file) => foldName(stripNoteExtension(file.path))))
+      return besides.has(foldName(stripNoteExtension(famd)))
+    }
     const copyHashes = new Map(Object.values(local.copies ?? {}).map((copy) => [copy.path, copy.sha256]))
     for (const [rel, file] of files) {
       if (stale()) return false
@@ -1859,7 +1881,8 @@ export class UserShareManager {
         continue
       }
       // Cut off or damaged (a sync or a copy that is not done yet): the other side keeps the last whole version of this file.
-      if (noteSyncKind(rel, bytes) === 'unreadable') { damaged = true; continue }
+      // A `.famd` of a later app version is whole and goes along.
+      if (/\.famd$/iu.test(rel) ? famdBytesDamaged(bytes, noteBeside(path)) : noteSyncKind(rel, bytes) === 'unreadable') { damaged = true; continue }
       // Replaced while it was read: not sent.
       if (await this.gate(cycle, entry) !== 'send' || stale()) return false
       // Drawn on while it was read: the save that follows starts another pass.
@@ -2222,7 +2245,7 @@ export class UserShareManager {
     if (this.canWriteAt(path) !== null) return true
     const account = this.engine.getSession()?.accountId
     if (this.listed || !account || this.persisted?.accountId !== account) return false
-    return Object.values(this.persisted.shares).some(({ own }) => own && (own.folder ? path.startsWith(`${own.path}/`) : own.path === path || noteFamily(own.path).has(path)))
+    return Object.values(this.persisted.shares).some(({ own }) => own && (own.folder ? path.startsWith(`${own.path}/`) : own.path === path || this.familyOf(own.path).has(path)))
   }
 
   /** Whether the note is open together in any share, being joined, or not yet closed again. */
@@ -2235,7 +2258,7 @@ export class UserShareManager {
 
   /** Takes the note's files out of the file sync (in `paths`) until the returned function is called. */
   private guardFiles(paths: Map<string, number>, shareId: string, path: string, archive: string | null) {
-    const guarded = [...noteFamily(path), ...(archive ? [archive] : [])].map((member) => `${shareId}\n${member}`)
+    const guarded = [...this.familyOf(path), ...(archive ? [archive] : [])].map((member) => `${shareId}\n${member}`)
     for (const guard of guarded) paths.set(guard, (paths.get(guard) ?? 0) + 1)
     return () => {
       for (const guard of guarded) {
@@ -2381,7 +2404,7 @@ export class UserShareManager {
       if (there.live !== channelId) note.mergeFile(base, there.text)
       await rememberQuietly(remember(there.text))
     }
-    const members = [...noteFamily(path), ...(archive ? [archive] : [])].map((member) => `${info.shareId}\n${member}`)
+    const members = [...this.familyOf(path), ...(archive ? [archive] : [])].map((member) => `${info.shareId}\n${member}`)
     for (const member of members) this.liveRevisions.set(member, running)
     // An upload that waited for the room to catch up goes on.
     note.channel.onStatus((status) => { if (status === 'live') this.notifyLocalChange() })

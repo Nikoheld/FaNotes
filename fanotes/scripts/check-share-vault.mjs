@@ -5,11 +5,11 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer as createHttpServer } from 'node:http'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const PASSWORD = 'ein langes passwort 42'
 const INBOX = 'Mit mir geteilt'
@@ -94,7 +94,7 @@ const boot = async () => {
   }
   const log = console.log
   console.log = (...args) => { if (typeof args[0] === 'string' && args[0].startsWith('{"time"')) return; log(...args) }
-  const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-share-vault-'))
+  const dataDirectory = tempFolder('fanotes-share-vault-')
   process.env.FANOTES_SYNC_DIR = dataDirectory
   process.env.FANOTES_MCP_DIR = join(dataDirectory, 'mcp')
   process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
@@ -171,7 +171,7 @@ const boot = async () => {
     await vite.close()
     httpServer.closeAllConnections?.()
     httpServer.close()
-    rmSync(dataDirectory, { recursive: true, force: true })
+    removeFolder(dataDirectory)
   }
   const { emptyFamdPayload, serializeFamd } = await vite.ssrLoadModule('/src/lib/famd.ts')
   /** A handwriting page as the app writes it. */
@@ -218,7 +218,7 @@ const scenes = {
     assert.deepEqual(anna.host.all('/b'), ['Andere.md: x'])
   },
   async 'note: ink of B stays private'(app) {
-    const { anna, ben } = await setup(app, { b: { [NOTE]: B_TEXT, 'Vektoren.famd': 'GEHEIM: Striche' } })
+    const { anna, ben } = await setup(app, { b: { [NOTE]: B_TEXT, 'Vektoren.famd': app.inkPage(B_TEXT, [[{ x: 0.1, y: 100, pressure: 0.5 }, { x: 0.3, y: 140, pressure: 0.5 }]]) } })
     await anna.switchTo('/b')
     await ben.settle()
     noSecret(ben, 'opened')
@@ -888,7 +888,7 @@ const scenes = {
   },
   async 'desktop host: a renamed vault folder is recognised, a copy or another folder is not'() {
     const { createSyncHost } = createRequire(import.meta.url)('../electron/sync.cjs')
-    const base = mkdtempSync(join(tmpdir(), 'fanotes-vault-folder-'))
+    const base = tempFolder('fanotes-vault-folder-')
     try {
       let root = join(base, 'A')
       const userDataDirectory = join(base, 'data')
@@ -916,7 +916,7 @@ const scenes = {
       assert.equal(await host.otherStateNames('share-1', two), true)
       assert.equal(await host.otherStateNames('share-1', one), false)
       assert.equal(await host.otherStateNames('share-2', two), false)
-    } finally { rmSync(base, { recursive: true, force: true }) }
+    } finally { removeFolder(base) }
   },
 }
 

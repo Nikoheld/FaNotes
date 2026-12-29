@@ -14,6 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -72,7 +73,7 @@ let temporaryRoot = null
 const runCombo = async (language, theme, onboarding = false) => {
   const combo = `${language}/${theme}${onboarding ? '/onboarding' : ''}`
   console.log(`combo ${combo}`)
-  const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-a11y-'))
+  const temporary = tempFolder('fanotes-a11y-')
   temporaryRoot = temporary
   const home = path.join(temporary, 'home')
   const configHome = path.join(temporary, 'config')
@@ -289,7 +290,7 @@ const runCombo = async (language, theme, onboarding = false) => {
     try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
     await sleep(800)
     try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ }
-    fs.rmSync(temporary, { recursive: true, force: true })
+    removeFolder(temporary)
   }
 }
 
@@ -298,7 +299,7 @@ try {
   for (const [language, theme] of combos) for (const onboarding of [false, true]) await runCombo(language, theme, onboarding).catch((error) => failures.push(`[${language}/${theme}${onboarding ? '/onboarding' : ''}] scenario aborted: ${String(error).split('\n')[0]}`))
 } finally {
   clearTimeout(watchdog)
-  if (temporaryRoot) fs.rmSync(temporaryRoot, { recursive: true, force: true })
+  if (temporaryRoot) removeFolder(temporaryRoot)
 }
 
 let total = 0

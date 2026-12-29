@@ -1,0 +1,39 @@
+name: Checkout that does not hang
+
+# .github/actions/checkout: actions/checkout, but a fetch that does nothing any more is ended after two minutes and tried again.
+# Runs it for real on GitHub, and against a silent and a slow server (fanotes/scripts/check-checkout-guard.mjs, a quarter of a minute).
+on:
+  pull_request:
+    paths:
+      - '.github/actions/checkout/**'
+      - '.github/workflows/checkout-guard.yml'
+      - 'fanotes/scripts/check-checkout-guard.mjs'
+      - 'fanotes/scripts/lib/temp-folder.cjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/checkout
+        with:
+          path: again
+      - name: The same commit, fetched through the guard, and no later step finds that git
+        run: |
+          test "$(git -C again rev-parse HEAD)" = "$(git rev-parse HEAD)"
+          test -z "$(git -C again status --porcelain)"
+          grep -q fetch "$RUNNER_TEMP/checkout-guard.log"
+          test "$(command -v git)" != "$GITHUB_WORKSPACE/.github/actions/checkout/git"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: node fanotes/scripts/check-checkout-guard.mjs
