@@ -482,7 +482,7 @@ import {
   paperRulingTileOrigin,
 } from '../lib/paperRuling'
 import { noteLinksAfterOriginGrow, type NoteLinkRecord } from '../lib/noteLink'
-import { noteTextFieldsAfterOriginGrow, noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, type HeldPlaces, type NoteTextField } from '../lib/noteTextField'
+import { noteTextFieldsAfterOriginGrow, noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, type GrownMarks, type HeldPlaces, type NoteTextField } from '../lib/noteTextField'
 import { paperPagesSized } from '../lib/watchPaperPages'
 import { holdInkSheet } from '../lib/inkSheetHeight'
 import {
@@ -1153,6 +1153,8 @@ export type DrawingSavePayload = {
   inkBase?: string
   /** What the saved layer contains, for the note's statistics. */
   inkSummary?: InkSummary
+  /** The page had grown on the screen only: where its boxes and links stand on it, written with it. */
+  grownMarks?: GrownMarks
   /** The board that saves (`boardKey`), for a host that can have made another one for the same note since. */
   boardKey?: number
   /** The note whose page this board was made for, and when (`noteMoveTurn`). The save goes there and nowhere else (`inkSaveNote`, `writeNoteInk`). */
@@ -2327,7 +2329,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const takeCarriedInkRef = useRef(takeCarriedInk)
   takeCarriedInkRef.current = takeCarriedInk
   const loadedDepthRef = useRef({ undo: 0, redo: 0 })
-  const joinCarriedInkRef = useRef<() => void>(() => undefined)
+  const joinCarriedInkRef = useRef<(own?: CarriedInk<InkStroke>) => void>(() => undefined)
   const drawFrameRef = useRef<number | null>(null)
   const activeRenderedPointCountRef = useRef(0)
   const liveCanvasHasInkRef = useRef(false)
@@ -8356,7 +8358,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const isPdf = paper.classList.contains('is-pdf-note')
     // The pages of a PDF are as wide as the window lets them: only the stored size of its sheet stays what it is.
     const stored = isPdf && inkReadyRef.current && !inkHydratingRef.current && !inkLoadPendingRef.current
-    const [frame, rotation, plain] = [stored ? storedFrame() : inkFrame(), viewRotationRef.current, plainPenRef.current()]
+    const [frame, source, rotation, plain] = [stored ? storedFrame() : inkFrame(), storedFrame(), viewRotationRef.current, plainPenRef.current()]
     const box = { left: surface.left, top: surface.top, right: surface.left + surface.width, bottom: surface.top + surface.height }
     return {
       area: view ? { left: Math.max(box.left, view.left), top: Math.max(box.top, view.top), right: Math.min(box.right, view.right), bottom: Math.min(box.bottom, view.bottom) } : box,
@@ -8381,6 +8383,37 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         const [strokes, undo, redo] = refs.map((ref) => ref.current)
         for (const ref of refs) ref.current = []
         try { return drawingPayloadRef.current() } finally { strokesRef.current = strokes as InkStroke[]; undoRef.current = undo as InkStroke[][]; redoRef.current = redo as InkStroke[][] }
+      },
+      join: (item, marksFollow) => {
+        // Whatever keeps its own saves from the file: a stroke taken here would be in none.
+        if (!inkReadyRef.current || inkPendingRef.current || inkLoadBlocksSave() || heldRef.current || handedOverRef.current || insertStep.running || exportingCanvasRef.current) return null
+        const late = {
+          // Its last save can still be on its way, and may have the stroke already.
+          save: async () => { await saveQueueRef.current.catch(() => undefined); if (dirtyRef.current) await saveLatestRef.current() },
+          handOn: () => {
+            if (mountedRef.current || !dirtyRef.current) return
+            onUnsavedInkRef.current?.(drawingPayloadRef.current(), 'failed')
+            dirtyRef.current = false
+          },
+          gone: () => !mountedRef.current,
+        }
+        if (mountedRef.current && paper.isConnected) {
+          joinCarriedInkRef.current([item])
+          return late
+        }
+        // No sheet to measure any more. The ink of a PDF whose pages were not measured yet is still where the file has it.
+        if ((viewGrownRef.current && !marksFollow) || (isPdf && pdfSavedInkRef.current)) return null
+        const now = storedFrame()
+        const sheet = { w: frame.w * now.w / source.w, h: frame.h * now.h / source.h, ox: now.ox * frame.w / source.w, oy: now.oy * frame.h / source.h }
+        const { strokes, steps } = withCarriedInk(strokesRef.current, [item], sheet, true, now)
+        for (const step of steps) pushInkUndoStep(undoRef.current, step)
+        redoRef.current = []
+        strokesRef.current = strokes
+        transcriptNeedsFullRebuildRef.current = true
+        inkRevisionRef.current += 1
+        revisionRef.current += 1
+        dirtyRef.current = true
+        return late
       },
     }
   }
@@ -10564,10 +10597,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [bumpInkRevision, clearRecognitionScope, fitPageToInk, revealInsertedInk, scheduleRedraw, setDirty, setPageExtent, updateHistoryState])
 
   /** What was drawn on the board before this one, after its page was written: it joins the page that was loaded, and is saved. */
-  joinCarriedInkRef.current = () => {
+  joinCarriedInkRef.current = (own) => {
     // Taken from the app, they are only here: not by a board whose page is not read yet, or could not be.
     if (!inkReadyRef.current || inkLoadFailedRef.current) return
-    const carried = takeCarriedInkRef.current?.()
+    const carried = own ?? takeCarriedInkRef.current?.()
     if (!carried) return
     settleLoadedPdfInkRef.current()
     const { strokes, steps } = withCarriedInk(strokesRef.current, carried, inkFrame(), Boolean(resolvePaperElement()?.classList.contains('is-pdf-note')), storedFrame())

@@ -14,12 +14,25 @@ export type LeavingSheet<Item, Page> = {
   stroke: (gesture: KeptGesture) => Item | null
   /** Its page without any strokes, for a note that has none yet. */
   page: () => Page
+  /**
+   * Puts the stroke on the page this board has, also when the board is gone: what it gives back then writes that page the way the
+   * board's last save did. Null: this board cannot say what the page is (not read yet, taken over by another one). `marksFollow`:
+   * the host knows the places of the note's boxes and links, should this page be saved as large as it had grown on the screen.
+   */
+  join: (stroke: Item, marksFollow: boolean) => LateSave | null
 }
+/**
+ * `save` never fails: a page that cannot be written is handed on by the board, as after its last save. `handOn`: does that now,
+ * while a save hangs. `gone`: the board is no longer there.
+ */
+export type LateSave = { save: () => Promise<void>; handOn: () => void; gone: () => boolean }
 export type Leaving = {
   /** The old note was on the screen when this press was made, and the press is on it. */
   owns: (event: PointerEvent) => boolean
   /** One of these strokes is under the pen. */
   penDown: () => boolean
+  /** The new note's first picture is on the screen. */
+  seen: () => boolean
   /** Nothing can come for the old note any more. */
   over: () => boolean
   /** The new note is in the document: its next frame is the first one that shows it. */
@@ -75,6 +88,7 @@ export const watchLeavingSheet = <Item, Page>({ sheet, area, onStroke, onRefused
   return {
     owns,
     penDown: () => open.size > 0,
+    seen: () => paintedAt !== null,
     over: () => over && !open.size,
     changed: () => {
       if (changed) return
