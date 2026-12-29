@@ -1288,10 +1288,25 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      lies there unchanged. A note that goes on reads what it has in the backup alone
      from there into its archive and does not put it back at its old place first, so that a run that is cut off leaves it
      beside no other document of the name. While a copy that lies at its old place cannot move from there (open, or saved
-     moments ago), the notes of the name wait. The lock of a copy is the
-     claim on its note, which the app's loads and saves wait for; the sync and other apps do not take it, so the hash is
-     read last before the delete. Android has no importer: a run that was cut off goes on from its list, and what comes
-     after a finished run is planned anew by the next one from the files as they are.
+     moments ago), the notes of the name wait. That file is itself the source of the move, so it needs no backup. The
+     lock of a copy is the claim on its note, which the app's loads and saves wait for; the sync and other apps do not
+     take it, so the hash is read last before the delete. A run that goes on keeps a note that failed while its
+     handwriting has still to move. While a list of an earlier run gives no answer (a damaged one is only named), the
+     notes that have handwriting or side pages wait. Handwriting that was in the backup alone and is in neither place
+     any more (the backup deleted or damaged) is not waited for: the note is converted without it and the run names the
+     file. When the note itself is gone, what it had from the backup alone becomes a page of its own and the run says
+     "X is gone". "Convert back" leaves an `X.famd` that holds every stroke of the archive's one and more, and that no
+     other note claims, where it is and puts the note back beside it under its own name (11.5 would give the whole
+     family another name); side pages with other content still do that, and then an `X.famd` a cut-off removal left
+     there, byte for byte the one written under the new name and claimed by no text, goes.
+     What still differs from rule 4 and from the desktop: the copy at the old place moves only when a document of the
+     same kind has the name again; a new text where the PDF was, or the other way round, takes it. Where the plan
+     decides which of the two an `X.famd` belongs to, Android takes a text's claim from the mirror alone, not from its
+     ink line, so a drawn `X.md` beside `X.pdf` to which another program added a line gives its ink to the PDF. A run
+     cut off after a note's archive was written, with another document of the name there before the next run, still
+     takes the handwriting that lay beside the old one. And storage that shows the folder of the earlier lists as empty
+     is believed. Android has no importer: a run that was cut off goes on from its list, and what comes after a finished
+     run is planned anew by the next one from the files as they are.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.

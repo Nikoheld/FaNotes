@@ -646,6 +646,267 @@ class FanoteGiveBackTest {
         v.drop()
     }
 
+    /** The process ends right after the note's main file went, and the sync brings its handwriting with one stroke more. */
+    @Test
+    fun convertBackPutsANoteBesideItsOwnHandwritingContinuedSince() {
+        for (text in listOf(false, true)) for (between in listOf(true, false)) {
+            val main = if (text) "X.md" else "X.pdf"
+            val ink = if (text) listOf("n1", "n2") else listOf("p1", "p2")
+            fun written(vararg strokes: String) = famd(if (text) drawn else "", *strokes)
+            val v = V("X.md" to (if (text) drawn else typed).encodeToByteArray(), "X.pdf" to pdf, "X.famd" to written(ink[0]))
+            val dying = object : VaultIo by v.io {
+                override fun delete(path: String) {
+                    v.io.delete(path)
+                    if (path == main) throw Killed()
+                }
+            }
+            assertTrue(v.kill { v.mig(dying).run() })
+            v.put("X.famd", written(ink[0], ink[1]))
+            if (between) v.mig(v.refusing()).run()
+            v.mig().revert()
+            v.settle()
+            val kind = if (text) FanoteKind.MARKDOWN else FanoteKind.PDF
+            val where = "text=$text between=$between\n${v.shown()}"
+            assertTrue(v.vis().any { it.kind == kind && it.ids.containsAll(ink) }, where)
+            assertTrue(v.vis().none { it.kind != null && it.kind != kind && it.ids.any(ink::contains) }, where)
+            v.drop()
+        }
+    }
+
+    /** Side pages saved since do not count as going on: the PDF gets another name, away from the note's text and handwriting. */
+    @Test
+    fun convertBackKeepsThePdfApartFromTheNoteWhereItsSidePagesChanged() {
+        val v = V("X.md" to typed.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to famd("", "p1"), side to sidePages("d1"))
+        v.mig().run()
+        v.put(side, sidePages("d1", "d2"))
+        v.mig().revert()
+        // The note is drawn on, then its text changes outside: its handwriting no longer mirrors it.
+        v.put("X.famd", famd(typed, "n1"))
+        v.put("X.md", (typed + "more\n").encodeToByteArray())
+        v.settle()
+        assertTrue("n1" in v.visIds(), v.shown())
+        assertTrue(v.vis().none { it.kind == FanoteKind.PDF && "n1" in it.ids }, v.shown())
+        v.drop()
+    }
+
+    /** A killed removal left the PDF's `.famd`, and "convert back" gives the PDF another name: it does not stay for the text. */
+    @Test
+    fun convertBackUnderAnotherNameTakesThePdfsLeftoverHandwritingAlong() {
+        for (erased in listOf(false, true)) {
+            val v = V("X.md" to typed.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to famd("", "p1"), side to sidePages("d1"))
+            val dying = object : VaultIo by v.io {
+                override fun delete(path: String) {
+                    v.io.delete(path)
+                    if (path == side) throw Killed()
+                }
+            }
+            assertTrue(v.kill { v.mig(dying).run() })
+            assertTrue(v.io.exists("X.famd"), v.shown())
+            v.put(side, if (erased) sidePages("d4") else sidePages("d1", "d2"))
+            v.mig().revert()
+            v.settle()
+            val where = "erased=$erased\n${v.shown()}"
+            assertTrue(v.vis().any { it.kind == FanoteKind.PDF && "p1" in it.ids }, where)
+            assertTrue(v.vis().none { it.kind == FanoteKind.MARKDOWN && "p1" in it.ids }, where)
+            v.drop()
+        }
+    }
+
+    /** By then a text of the name may carry the drawing's ink line: a claimed one is never taken away. */
+    @Test
+    fun convertBackUnderAnotherNameLeavesHandwritingATextClaims() {
+        val payload = emptyFamdPayload(now)
+        payload.fields["ink"] = parseJson("""{"id":"ink-x","version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now","strokes":[${strokes(listOf("p1"))}]}""")
+        val v = V("X.md" to typed.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to serializeFamd("", payload).encodeToByteArray(), side to sidePages("d1"))
+        val dying = object : VaultIo by v.io {
+            override fun delete(path: String) {
+                v.io.delete(path)
+                if (path == side) throw Killed()
+            }
+        }
+        assertTrue(v.kill { v.mig(dying).run() })
+        v.put("X.md", (typed + "<!-- fanotes-ink:ink-x -->\n").encodeToByteArray())
+        v.put(side, sidePages("d1", "d2"))
+        v.mig().revert()
+        assertTrue(v.io.exists("X (2).pdf") && v.io.exists("X.famd"), v.shown())
+        v.drop()
+    }
+
+    /** Other handwriting at its place is not the note's continued: "convert back" keeps both, under another name. */
+    @Test
+    fun convertBackNeverDropsStrokesForOtherHandwritingAtThePlace() {
+        val v = V("X.pdf" to pdf, "X.famd" to famd("", "p1"))
+        v.mig().run()
+        v.put("X.famd", famd("", "p9"))
+        v.mig().revert()
+        assertTrue("p1" in v.visIds() && "p9" in v.visIds(), v.shown())
+        v.drop()
+    }
+
+    /** A drawing-only text made since claims the handwriting at its place by the ink line: the PDF keeps its own. */
+    @Test
+    fun convertBackLeavesThePdfItsOwnHandwritingWhereATextClaimsTheOneThere() {
+        val line = "<!-- fanotes-ink:ink-n -->\n"
+        val v = V("X.pdf" to pdf, "X.famd" to famd("", "p1"))
+        v.mig().run()
+        v.put("X.md", line.encodeToByteArray())
+        v.put("X.famd", famd(line, "p1", "n1"))
+        v.mig().revert()
+        assertTrue(v.io.exists("X (2).famd") && "p1" in ids(v.io.read("X (2).famd")!!.decodeToString()), v.shown())
+        v.drop()
+    }
+
+    /** The run after the give-up is killed at any step, before its archive is there; only then another document gets the name. */
+    @Test
+    fun whatWentBackToItsPlaceMovesOnAlsoAfterAKilledRun() {
+        var point = 0
+        while (true) {
+            point += 1
+            val v = atItsOwnPlace()
+            var steps = 0
+            val killed = v.kill { v.mig(v.watched(v.io) { if (++steps == point) throw Killed() }).run() }
+            val written = v.io.exists("X.fanote")
+            if (!written) {
+                v.put("X.md", unrelated.encodeToByteArray())
+                v.settle()
+                assertTrue("n1" in v.visIds() && v.vis().none { it.path == "X.fanote" && "n1" in it.ids }, "killed after change $point\n${v.shown()}")
+            }
+            v.drop()
+            if (!killed || written) break
+        }
+        assertTrue(point > 2, "$point steps")
+    }
+
+    /** The other document arrives while the run goes on with the note whose main file is gone. */
+    @Test
+    fun whatWentBackToItsPlaceDoesNotGoIntoADocumentThatArrivesDuringTheRun() {
+        for (point in 1..30) {
+            val v = atItsOwnPlace()
+            v.io.delete("X.md")
+            v.put("A.md", "first\n".encodeToByteArray())
+            var steps = 0
+            var oldThere = false
+            v.mig(v.watched(v.io) {
+                if (++steps == point) {
+                    // Already in its archive: then it is that note's.
+                    oldThere = v.io.exists("X.fanote")
+                    v.put("X.md", unrelated.encodeToByteArray())
+                }
+            }).run()
+            v.settle()
+            if (!oldThere) assertTrue(v.vis().none { it.kind == FanoteKind.MARKDOWN && "n1" in it.ids && openVaultFanote(v.io, it.path)!!.use { a -> a.read("note.md").decodeToString() == unrelated } }, "arrived at change $point\n${v.shown()}")
+            assertTrue("n1" in v.visIds(), "arrived at change $point\n${v.shown()}")
+            v.drop()
+        }
+    }
+
+    private fun V.damageBackups(name: String, how: String) {
+        if (how == "folder") return root.resolve(FANOTE_LEGACY_BACKUP_DIR).toFile().listFiles()!!.forEach { it.resolve(name).delete() }
+        root.resolve(FANOTE_LEGACY_BACKUP_DIR).toFile().walkTopDown().filter { it.isFile && it.name == name }.forEach {
+            when (how) {
+                "gone" -> it.delete()
+                "zeros" -> it.writeBytes(ByteArray(it.length().toInt()))
+                else -> it.writeBytes(it.readBytes().copyOf(it.length().toInt() / 2))
+            }
+        }
+    }
+
+    /** The file at its old place has the planned bytes: it is what moves, the backup is not needed for it. */
+    @Test
+    fun whatWentBackToItsPlaceMovesAlsoWithoutItsBackup() {
+        for (how in listOf("gone", "zeros", "cut")) {
+            val v = atItsOwnPlace()
+            v.put("X.md", unrelated.encodeToByteArray())
+            v.damageBackups("X.famd", how)
+            assertMovedOn(v)
+            assertTrue(!v.io.exists("X.md"), "$how\n${v.shown()}")
+            v.drop()
+        }
+        val same = atItsOwnPlace()
+        same.put("X.md", (drawn + "one more line\n").encodeToByteArray())
+        same.damageBackups("X.famd", "gone")
+        same.damageBackups("X.md", "gone")
+        same.settle()
+        assertTrue(same.vis().any { it.path.startsWith("X") && it.kind == FanoteKind.MARKDOWN && "n1" in it.ids }, same.shown())
+        same.drop()
+    }
+
+    /** Its ink is in no file any more: the note is converted all the same, and the run says which file is missing. */
+    @Test
+    fun inkThatIsInNoFileAnyMoreIsNamed() {
+        for (how in listOf("gone", "zeros", "cut")) {
+            val v = twin()
+            v.damageBackups("X.famd", how)
+            val report = v.mig().run()
+            assertTrue(report.failed.any { it.first == "X.famd" && "neither" in it.second }, "$how ${report.failed}\n${v.shown()}")
+            v.settle()
+            assertTrue(!v.io.exists("X.pdf") && "n1" in v.visIds(), "$how\n${v.shown()}")
+            v.drop()
+        }
+    }
+
+    /** A list, run1, whose note [main] was given up, with [files] put back at their old places, and more items. */
+    private fun V.listed(main: String, mainBytes: ByteArray, files: Map<String, ByteArray>, extra: List<MigrationItem> = emptyList()) {
+        fun sha(bytes: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val dir = "$FANOTE_LEGACY_BACKUP_DIR/run1"
+        put("$dir/$main", mainBytes)
+        for ((file, bytes) in files) put("$dir/$file", bytes)
+        val item = MigrationItem(
+            legacy = linkedMapOf(main to sha(mainBytes)).also { all -> files.forEach { (file, bytes) -> all[file] = sha(bytes) } },
+            main = main, kind = if (main.endsWith(".pdf")) "pdf" else "markdown", target = main.substringBeforeLast('.') + ".fanote",
+            state = MigrationItemState.FAILED, moved = listOf(main) + files.keys, error = "refused",
+            fromBackup = files.keys.associateWith { "$dir/$it" }, back = files.keys.associateWith { it },
+        )
+        val at = "2026-12-28T08:00:00.000Z"
+        put(FANOTE_MIGRATION_JOURNAL, MigrationJournal(id = "run1", startedAt = at, device = "T", items = listOf(item) + extra, finishedAt = at, famdLast = true).toJson().encodeToByteArray())
+    }
+
+    /** A run that goes on with a begun note must not forget what could not move yet. */
+    @Test
+    fun aRunThatGoesOnKeepsTheNoteWhoseHandwritingHasStillToMove() {
+        val begun = "a begun note\n".encodeToByteArray()
+        val v = V("Y.md" to begun)
+        var item: MigrationItem? = null
+        v.kill { v.mig().also { run -> run.checkpoint = { if (it.main == "Y.md" && it.state == MigrationItemState.VERIFIED) { item = it; throw Killed() } } }.run() }
+        v.put("X.famd", famd("", "p1"))
+        v.listed("X.pdf", pdf, mapOf("X.famd" to famd("", "p1")), listOf(item!!.copy(error = "no answer")))
+        v.put("$FANOTE_LEGACY_BACKUP_DIR/run1/Y.md", begun)
+        v.put("X.pdf", otherPdf)
+        v.mig(inUse = { it == "X.famd" }).run()
+        assertMovedOn(v, "p1")
+        v.drop()
+    }
+
+    /** What an earlier list says is not known just now: the handwriting waits, or the run says why. */
+    @Test
+    fun anEarlierListThatGivesNoAnswerIsNotTakenForNone() {
+        val early = "$FANOTE_LEGACY_BACKUP_DIR/run1/fanote-migration.json"
+        for (how in listOf("null", "throws", "damaged")) {
+            val v = V("X.famd" to famd("", "p1"), "B.md" to "other\n".encodeToByteArray())
+            v.listed("X.pdf", pdf, mapOf("X.famd" to famd("", "p1")))
+            v.put(early, v.io.read(FANOTE_MIGRATION_JOURNAL)!!)
+            val at = "2026-12-28T09:00:00.000Z"
+            v.put(FANOTE_MIGRATION_JOURNAL, MigrationJournal(id = "run2", startedAt = at, device = "T", items = emptyList(), finishedAt = at, famdLast = true).toJson().encodeToByteArray())
+            v.put("X.pdf", otherPdf)
+            val good = v.io.read(early)!!
+            val silent = object : VaultIo by v.io {
+                override fun read(path: String) = if (path != early) v.io.read(path) else when (how) {
+                    "null" -> null
+                    "throws" -> throw java.io.IOException("no")
+                    else -> good.copyOf(good.size / 2)
+                }
+            }
+            val report = v.mig(silent).run()
+            assertTrue(report.failed.any { early in it.first + it.second }, "$how ${report.failed}")
+            assertTrue(!v.io.exists("B.md"), "$how\n${v.shown()}")
+            if (how != "damaged") {
+                assertTrue(v.io.exists("X.pdf"), "$how\n${v.shown()}")
+                assertMovedOn(v, "p1")
+            }
+            v.drop()
+        }
+    }
+
     /** The copy went into the archive and was deleted, the process ends before the list says so, another PDF gets the name. */
     @Test
     fun aCopyTheListStillNamesButThatIsGoneIsPutThereAgain() {
