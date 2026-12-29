@@ -27,7 +27,7 @@ const incomplete = () => {
  * linked folder (folder-locations.cjs), the linked locations, which are merged like the tree does. A file that
  * exists in several locations is taken from the first one.
  */
-async function scanDirectory(root, directories, logical, depth, out, linkedFolders) {
+async function scanDirectory(root, directories, logical, depth, out, linkedFolders, complete) {
   if (depth > MAX_DEPTH || out.length >= MAX_ENTRIES) throw incomplete()
   // A linked folder is read from its locations only, never from the vault folder of that name (it is hidden by the
   // link). With no location reachable the list is empty: nothing under it is scanned, so nothing there looks new.
@@ -39,7 +39,7 @@ async function scanDirectory(root, directories, logical, depth, out, linkedFolde
     try {
       entries = await fsp.readdir(directory, { withFileTypes: true })
     } catch (error) {
-      if (error?.code === 'ENOENT' && (depth > 0 || merged)) continue
+      if (error?.code === 'ENOENT' && (depth > 0 || merged) && !complete) continue
       throw incomplete()
     }
     for (const entry of entries) {
@@ -60,7 +60,7 @@ async function scanDirectory(root, directories, logical, depth, out, linkedFolde
     }
     if (depth === 1 && relative.startsWith(`${INTERNAL_DIRECTORY}/`) && SKIPPED_INTERNAL.has(name)) continue
     if (slot.directories.length) {
-      await scanDirectory(root, slot.directories, relative, depth + 1, out, linkedFolders)
+      await scanDirectory(root, slot.directories, relative, depth + 1, out, linkedFolders, complete)
       continue
     }
     if (!slot.file) continue
@@ -69,6 +69,7 @@ async function scanDirectory(root, directories, logical, depth, out, linkedFolde
     try {
       info = await fsp.lstat(slot.file)
     } catch {
+      if (complete) throw incomplete()
       continue
     }
     if (!info.isFile()) continue
@@ -76,10 +77,13 @@ async function scanDirectory(root, directories, logical, depth, out, linkedFolde
   }
 }
 
-/** `linkedFolders`: `{ 'Logical/Folder': [reachable real directories] }`. Throws `EINCOMPLETE` rather than leave a file out. */
-const scanHere = async (root, linkedFolders) => {
+/**
+ * `linkedFolders`: `{ 'Logical/Folder': [reachable real directories] }`. Throws `EINCOMPLETE` rather than leave a folder out;
+ * with `complete` also when one file cannot be looked at, or something listed is gone a moment later (a rename is running).
+ */
+const scanHere = async (root, linkedFolders, complete = false) => {
   const out = []
-  await scanDirectory(root, [root], '', 0, out, linkedFolders)
+  await scanDirectory(root, [root], '', 0, out, linkedFolders, complete)
   return out
 }
 
@@ -96,7 +100,7 @@ const lost = (ended) => {
   for (const waiter of waiters) waiter.reject(Object.assign(new Error('the scan worker ended'), { noWorker: true }))
 }
 
-const askWorker = (root, linkedFolders) => new Promise((resolve, reject) => {
+const askWorker = (root, linkedFolders, complete) => new Promise((resolve, reject) => {
   if (!worker) {
     const started = new Worker(__filename, { workerData: WORKER })
     worker = started
@@ -113,21 +117,21 @@ const askWorker = (root, linkedFolders) => new Promise((resolve, reject) => {
   const id = ++sequence
   pending.set(id, { resolve, reject })
   worker.ref()
-  worker.postMessage({ id, root, linkedFolders })
+  worker.postMessage({ id, root, linkedFolders, complete })
 })
 
-const scanVault = async (root, linkedFolders = {}) => {
+const scanVault = async (root, linkedFolders = {}, complete = false) => {
   try {
-    return await askWorker(root, linkedFolders)
+    return await askWorker(root, linkedFolders, complete)
   } catch (error) {
     if (error?.code === 'EINCOMPLETE') throw error
-    return scanHere(root, linkedFolders)
+    return scanHere(root, linkedFolders, complete)
   }
 }
 
 if (!isMainThread && workerData === WORKER) {
-  parentPort.on('message', ({ id, root, linkedFolders }) => {
-    scanHere(root, linkedFolders).then(
+  parentPort.on('message', ({ id, root, linkedFolders, complete }) => {
+    scanHere(root, linkedFolders, complete).then(
       (files) => parentPort.postMessage({ id, files }),
       (error) => parentPort.postMessage({ id, error: { message: String(error?.message || error), code: error?.code } }),
     )

@@ -41,13 +41,24 @@ export function originalName(name) {
     quoted = false
   }
   // Never decode a hidden path, a separator, a traversal or a partial escape.
-  if (!out || out.startsWith('.') || quoted || windowsName(out, Number(match[1] || 0)) !== name) return name
-  return out
+  if (!out || out.startsWith('.') || quoted) return name
+  const slot = Number(match[1] || 0)
+  if (windowsName(out, slot) === name) return out
+  // Something was added to a mapped name, or cut off: in "End. 2" the dot no longer has to be mapped, "Plan~" is allowed.
+  // Such a name is still ours. Hidden, the entry would be missing in the tree and in the sync, as if it was deleted.
+  const text = name.slice(match[0].length)
+  const loose = (value) => { let at = 0; return [...value].map((c, i, all) => { at = all[i - 1] === quote ? at + 1 : 0; return at % 2 === 0 && (c === '．' || c === '␠') ? original.get(c) : c }).join('') }
+  return (slot || out !== text) && loose(windowsName(out, slot || 1).replace(marker, '')) === loose(text) ? out : name
 }
+
+/** `change` (a number, a suffix) applied to the original name; the result is mapped again. An entry's name on this disk stays as it is where nothing is mapped. */
+export const changedName = (name, change) => isWindowsAlias(name) ? windowsName(change(originalName(name))) : change(name)
 
 export const isWindowsAlias = (name) => originalName(name) !== name
 export const hiddenEntry = (name) => name.startsWith('.') && !isWindowsAlias(name)
 export const originalPath = (path) => path.includes('.fnw') ? path.split('/').map(originalName).join('/') : path
+/** `changedName` for the last name of a path. */
+export const changedPath = (path, change) => { const at = path.lastIndexOf('/') + 1; return path.slice(0, at) + changedName(path.slice(at), change) }
 export const windowsPath = (path) => path.split('/').map((name) => isUnsafeWindowsName(name) ? windowsName(name) : name).join('/')
 
 /** Keys are vault paths in either spelling. Shared documents (colours, former names) only ever hold the original one. */

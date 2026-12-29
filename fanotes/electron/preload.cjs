@@ -712,7 +712,7 @@ const api = Object.freeze({
   },
   sync: {
     vaultId: () => invoke(CHANNELS.syncVaultId),
-    scan: (expectedVaultId) => invoke(CHANNELS.syncScan, expectedVaultId),
+    scan: (expectedVaultId, complete) => invoke(CHANNELS.syncScan, expectedVaultId, complete),
     read: (relativePath, expectedVaultId) => invoke(CHANNELS.syncRead, relativePath, expectedVaultId),
     write: (relativePath, bytes, mtimeMs, expectedVaultId, expect) => invoke(CHANNELS.syncWrite, relativePath, bytes, mtimeMs, expectedVaultId, expect),
     remove: (relativePath, expectedVaultId, expect) => invoke(CHANNELS.syncRemove, relativePath, expectedVaultId, expect),

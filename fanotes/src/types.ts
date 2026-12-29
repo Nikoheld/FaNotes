@@ -1473,7 +1473,8 @@ export type SyncHostApi = {
   /** Stable id of the current vault so that state is kept per vault. */
   vaultId: () => Promise<string>
   /** The file operations take the vault id the caller started with; the desktop host refuses them once the vault root changed. */
-  scan: (expectedVaultId?: string) => Promise<SyncScanEntry[]>
+  /** `complete`: rejects also when a single file could not be looked at or the folder changed meanwhile, so what is not listed is not there. */
+  scan: (expectedVaultId?: string, complete?: boolean) => Promise<SyncScanEntry[]>
   read: (path: string, expectedVaultId?: string) => Promise<Uint8Array>
   /**
    * `expect` makes the write a compare-and-swap inside the host's write queue: the file must still hold bytes with this

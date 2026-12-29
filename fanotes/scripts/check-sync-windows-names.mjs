@@ -6,9 +6,11 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { listenLocal } from './lib/local-http.mjs'
 
-import { originalPath } from '../electron/windowsNames.mjs'
-import { isWindowsUnsafePath, safeEntryName } from '../electron/entry-names.cjs'
+import { changedName, changedPath, hiddenEntry, originalName, originalPath, WindowsNames, windowsName } from '../electron/windowsNames.mjs'
+import { isWindowsUnsafePath, isWindowsUnsafeSegment, safeEntryName } from '../electron/entry-names.cjs'
 import { retryWhileBusy } from '../electron/fs-retry.cjs'
+import { entryNameBlocked, firstFreeName, lowerName, withOriginalNames } from '../electron/note-companions.cjs'
+import { ownPdfName, conflictFamdName } from '../electron/famdOwner.mjs'
 import { historyFolderName, listNoteHistory, readNoteHistory, recordNoteHistorySnapshot } from '../electron/note-history.cjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -51,7 +53,8 @@ httpServer.on('request', async (request, response) => {
 })
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
-const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const { SyncEngine, conflictCopyPath, isSyncablePath } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const { keptVersionPath, numberedVariant } = await vite.ssrLoadModule('/src/lib/sync/conflicts.ts')
 
 const encoder = new TextEncoder()
 const createHost = (id, { caseInsensitive = false } = {}) => {
@@ -103,6 +106,314 @@ const sync = async (...devices) => {
 }
 const moon = 'Mond?.fanote'
 const local = '.fnw-Mond？.fanote'
+
+// Parts for parallel runs: `names`, `md`, `fanote`, `pdf`, or the letters of single cases. Without one, everything.
+const only = new Set((process.argv[2] ?? '').split(',').filter(Boolean))
+const wants = (...parts) => !only.size || parts.some((part) => only.has(part))
+const failures = []
+if (wants('names')) {
+  // Every name our functions make on Windows is one the tree and the sync know again: never hidden, always allowed.
+  const stems = ['Plan', 'Plan~2', 'Plan~', 'A~1~2', 'CON', 'nul', 'COM¹', 'CON.Teil', 'End.', 'End..', 'End ', 'End. ', 'Wo?', 'Wo？?', 'a‛b?', '‛？', 'Key␠?', 'x．y:', 'Dr. Meier?', 'Prüfung?', 'Pru\u0308fung?', 'e\u0301.', '日本?', 'ß~7', `${'l'.repeat(170)}?`, `${'？'.repeat(50)}?`, `${'‛'.repeat(40)}?`, `${'w'.repeat(180)}~12`, ' ．?', '␠']
+  const at = new Date(2026, 11, 29, 22, 5)
+  let made = 0
+  for (const stem of stems) for (const extension of ['', '.md', '.pdf', '.fanote', '.famd']) for (const slot of [0, 1, 12]) {
+    const disk = windowsName(stem + extension, slot)
+    const cut = disk.slice(0, disk.length - extension.length)
+    const conflict = changedPath(`.fnw1-Bio/${disk}`, (name) => conflictCopyPath(name, 'PC: "Büro"', at)).slice('.fnw1-Bio/'.length)
+    const names = [disk, conflict, changedName(conflict, (name) => numberedVariant(name, 2)), changedPath(conflict, keptVersionPath), changedName(disk, (name) => `${name} Kopie`)]
+    for (const count of [1, 2, 11]) {
+      const occupied = new Set()
+      for (let taken = 1; taken < count; taken += 1) occupied.add(lowerName(firstFreeName(disk, occupied)))
+      const free = firstFreeName(disk, withOriginalNames(occupied))
+      if (count > 1) assert.notEqual(originalName(free), originalName(disk))
+      names.push(free, firstFreeName(free, new Set([lowerName(free)])))
+    }
+    // What is only appended to the name on this disk (conversion, import, shares).
+    for (const added of [' 2', ' (2)', ' Kopie', ' (Konflikt PC 2026-12-29 22-05)', ' (PDF 2)', ' (Archiv 2)']) names.push(`${cut}${added}${extension}`)
+    if (extension === '.pdf') names.push(ownPdfName(disk, new Set()))
+    if (extension) names.push(conflictFamdName(cut, 'abcdef0123456789'))
+    for (const name of names) {
+      made += 1
+      assert.ok(!hiddenEntry(name), `${JSON.stringify(stem + extension)} became the hidden ${JSON.stringify(name)}`)
+      assert.ok(!isWindowsUnsafeSegment(name), name)
+      assert.ok(isSyncablePath(name, { windowsNames: true }), name)
+      assert.ok(!originalPath(name).startsWith('.fnw'), name)
+      // And its name on the server leads back to the same file.
+      assert.equal(new WindowsNames([name]).local(originalName(name)), name)
+    }
+  }
+  assert.equal(originalName('.fnw-End． 2'), 'End. 2')
+  log(`names: ${made} made, all known again`)
+}
+
+/** Every kind of note: how one is written, and which files it has. `text` of a note is what tells its versions apart. */
+const kinds = {
+  md: { files: async (stem, text) => [[`${stem}.md`, encoder.encode(text)]], main: '.md', read: async (host, stem) => Buffer.from(await host.read(`${stem}.md`)).toString() },
+  fanote: { files: async (stem, text) => [[`${stem}.fanote`, await archive(text)]], main: '.fanote', read: async (host, stem) => body(await host.read(`${stem}.fanote`)) },
+  pdf: { files: async (stem, text) => [[`${stem}.pdf`, encoder.encode(`pdf ${text}`)], [`${stem}.famd`, encoder.encode(`famd ${text}`)]], main: '.pdf', read: async (host, stem) => {
+    const [pdf, famd] = await Promise.all(['.pdf', '.famd'].map(async (extension) => Buffer.from(await host.read(stem + extension)).toString()))
+    assert.equal(famd.replace(/^famd /u, ''), pdf.replace(/^pdf /u, ''), `${stem}: the PDF and its handwriting belong together`)
+    return pdf.slice(4)
+  } },
+}
+/** On Windows a virus scanner can have a file open for a moment. */
+const move = (from, to) => {
+  for (let left = 40; ; left -= 1) {
+    try { return fs.renameSync(from, to) } catch (error) {
+      if (process.platform !== 'win32' || !left || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    }
+  }
+}
+let users = 0
+/** One account, a real folder with Windows names, a Linux device, and as many fresh devices as asked for. */
+const scene = async (kind, run) => {
+  const number = (users += 1)
+  const user = `case${number}-${process.pid}@example.com`
+  const root = join(dataDirectory, `vault${number}`)
+  fs.mkdirSync(root)
+  const desktop = createSyncHost({ platform: 'win32', vaultRoot: async () => root, userDataDirectory: join(dataDirectory, `profile${number}`), safeStorage: { isEncryptionAvailable: () => false } })
+  const phone = createHost(`linux${number}`)
+  const [linux, windows] = [createEngine(phone, 'Linux', 'linux'), createEngine(desktop, 'Windows', 'win32')]
+  const engines = [linux, windows]
+  const notes = async (host) => {
+    const stems = [...new Set((await host.scan()).map(({ path }) => path).filter((path) => !path.startsWith('.fanotes/')).map((path) => path.replace(/\.\w+$/u, '')))].sort()
+    return Object.fromEntries(await Promise.all(stems.map(async (stem) => [stem, await kinds[kind].read(host, stem)])))
+  }
+  const family = async (stem) => (await kinds[kind].files(stem, '')).map(([path]) => path)
+  const s = {
+    kind, root, desktop, phone, linux, windows, sync, notes,
+    /** Written in the app or the Explorer on Windows. */
+    async put(stem, text) { for (const [path, bytes] of await kinds[kind].files(stem, text)) { fs.mkdirSync(join(root, path, '..'), { recursive: true }); fs.writeFileSync(join(root, path), bytes) } },
+    async phonePut(stem, text) { for (const [path, bytes] of await kinds[kind].files(stem, text)) { phone.put(path, ''); Object.assign(phone.files.get(path), { bytes }) } },
+    async phoneRename(from, to) { for (const [old, next] of (await family(from)).map((path, at) => [path, to + path.slice(from.length)])) { const { bytes } = phone.files.get(old); phone.files.delete(old); phone.put(next, ''); phone.files.get(next).bytes = bytes }; linux.markGone(from + kinds[kind].main, null) },
+    async phoneDelete(stem) { for (const path of await family(stem)) phone.files.delete(path); linux.markGone(stem + kinds[kind].main, null) },
+    /** Explorer: nobody tells the app. */
+    async explorer(from, to) { for (const path of await family(from)) if (fs.existsSync(join(root, path))) { fs.mkdirSync(join(root, to, '..'), { recursive: true }); move(join(root, path), join(root, to + path.slice(from.length))) } },
+    /** The app: files moved, then the old name marked, as App.tsx does. */
+    async rename(from, to) { await s.explorer(from, to); windows.markGone(from + kinds[kind].main, null) },
+    async trash(stem) { for (const path of await family(stem)) fs.rmSync(join(root, path), { force: true, maxRetries: 10 }); windows.markGone(stem + kinds[kind].main, null) },
+    folder(from, to, { app = true } = {}) { move(join(root, from), join(root, to)); if (app) windows.markGone(from, null) },
+    login: async () => { await windows.start(); await windows.login(user, password) },
+    /** What a new device gets: the truth of the server. Nothing from Windows helps it, as if that computer was off. */
+    async fresh(expected) {
+      const host = createHost(`fresh${number}-${engines.length}`)
+      const engine = createEngine(host, 'Fresh', 'linux')
+      engines.push(engine)
+      await engine.start()
+      await engine.login(user, password)
+      await sync(engine)
+      const found = await notes(host)
+      if (expected) assert.deepEqual(found, expected, 'what the server holds')
+      return found
+    },
+    /** All devices agree, Windows has nothing twice and nothing that does not sync. */
+    async settled(expected) {
+      await sync(windows, linux, windows, linux)
+      assert.deepEqual(await notes(phone), expected, 'Linux')
+      const here = await notes(desktop)
+      assert.deepEqual(Object.fromEntries(Object.entries(here).map(([stem, text]) => [originalPath(stem), text])), expected, 'Windows')
+      assert.equal(Object.keys(here).length, Object.keys(expected).length, `Windows: ${Object.keys(here)}`)
+      assert.deepEqual(windows.getState().failed, [])
+      await s.fresh(expected)
+    },
+  }
+  try {
+    await linux.start()
+    await linux.register(user, password)
+    if (kind === 'fanote') for (const step of [['claim'], ['progress', { done: 0, total: 1 }], ['done']]) await linux.fanoteFormatStep(...step)
+    await run(s)
+  } finally {
+    for (const engine of engines) engine.dispose()
+  }
+}
+const L = '.fnw-Plan～2'
+const long = (text) => `${text}\n${Array.from({ length: 900 }, (_, i) => ((i * 7919) % 100003).toString(36)).join(' ')}`
+const cases = {
+  async 'a file: case renamed elsewhere, away and back here'(s) {
+    await s.phonePut('plan', 'P'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    await s.phoneRename('plan', 'Plan'); await s.sync(s.linux, s.windows, s.windows)
+    const [here] = Object.keys(await s.notes(s.desktop))
+    await s.rename(here, 'Foo'); await s.rename('Foo', 'Plan')
+    await s.sync(s.windows)
+    await s.fresh({ Plan: 'P' }); await s.settled({ Plan: 'P' })
+  },
+  async 'a folder: case renamed elsewhere, away and back here'(s) {
+    for (const name of ['a', 'b']) await s.phonePut(`bio/${name}`, name)
+    await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    for (const name of ['a', 'b']) await s.phoneRename(`bio/${name}`, `Bio/${name}`)
+    await s.sync(s.linux, s.windows, s.windows)
+    if (fs.existsSync(join(s.root, '.fnw1-Bio'))) { fs.rmSync(join(s.root, 'bio'), { recursive: true, force: true, maxRetries: 10 }); s.folder('.fnw1-Bio', 'Biologie') } else s.folder('Bio', 'Biologie')
+    s.folder('Biologie', 'Bio')
+    await s.sync(s.windows)
+    await s.fresh({ 'Bio/a': 'a', 'Bio/b': 'b' }); await s.settled({ 'Bio/a': 'a', 'Bio/b': 'b' })
+  },
+  async 'b file: Plan~2 away and back'(s) {
+    await s.login(); await s.put('Plan~2', 'P'); await s.sync(s.windows, s.linux)
+    await s.rename('Plan~2', 'Foo'); await s.rename('Foo', L)
+    await s.sync(s.windows)
+    await s.fresh({ 'Plan~2': 'P' }); await s.settled({ 'Plan~2': 'P' })
+  },
+  async 'b edited: Plan~2 away and back with an edit, and one from Linux'(s) {
+    await s.login(); await s.put('Plan~2', 'P'); await s.sync(s.windows, s.linux)
+    await s.rename('Plan~2', 'Foo'); await s.rename('Foo', L); await s.put(L, 'P from Windows')
+    await s.phonePut('Plan~2', 'P from Linux'); await s.sync(s.linux, s.windows)
+    assert.deepEqual(Object.values(await s.fresh()).sort(), ['P from Linux', 'P from Windows'])
+  },
+  async 'b folder: Teil~2 away and back'(s) {
+    await s.login(); await s.put('Teil~2/A', 'A'); await s.put('Teil~2/B', 'B'); await s.sync(s.windows, s.linux)
+    s.folder('Teil~2', 'Foo'); s.folder('Foo', '.fnw-Teil～2')
+    await s.sync(s.windows)
+    await s.fresh({ 'Teil~2/A': 'A', 'Teil~2/B': 'B' }); await s.settled({ 'Teil~2/A': 'A', 'Teil~2/B': 'B' })
+  },
+  async 'c: Plan~2 trashed, a new note of the name before the sync'(s) {
+    await s.login(); await s.put('Plan~2', 'old'); await s.sync(s.windows, s.linux)
+    await s.trash('Plan~2'); await s.put(L, 'another note')
+    await s.sync(s.windows)
+    await s.fresh({ 'Plan~2': 'another note' }); await s.settled({ 'Plan~2': 'another note' })
+  },
+  async 'd file: renamed in the Explorer, the other spelling trashed'(s) {
+    await s.phonePut('Plan~2', 'P'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    await s.explorer(L, 'Plan~2'); await s.sync(s.windows, s.windows)
+    if (fs.existsSync(join(s.root, L + kinds[s.kind].main))) await s.trash(L)
+    await s.sync(s.windows)
+    await s.fresh({ 'Plan~2': 'P' }); await s.settled({ 'Plan~2': 'P' })
+  },
+  async 'd copy: copied in the Explorer, the synced one trashed'(s) {
+    await s.phonePut('Plan~2', 'P'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    await s.put('Plan~2', 'P'); await s.sync(s.windows)
+    await s.trash(L); await s.sync(s.windows)
+    await s.fresh({ 'Plan~2': 'P' }); await s.settled({ 'Plan~2': 'P' })
+  },
+  async 'd folder: Bio renamed in the Explorer, the other spelling trashed'(s) {
+    for (const name of ['a', 'b']) await s.phonePut(`bio/${name}`, name)
+    await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    for (const name of ['a', 'b']) await s.phoneRename(`bio/${name}`, `Bio/${name}`)
+    await s.sync(s.linux, s.windows, s.windows)
+    fs.rmSync(join(s.root, 'bio'), { recursive: true, force: true, maxRetries: 10 })
+    s.folder('.fnw1-Bio', 'Bio', { app: false }); await s.sync(s.windows, s.windows)
+    if (fs.existsSync(join(s.root, '.fnw1-Bio'))) { fs.rmSync(join(s.root, '.fnw1-Bio'), { recursive: true, maxRetries: 10 }); s.windows.markGone('.fnw1-Bio', null) }
+    await s.sync(s.windows)
+    await s.fresh({ 'Bio/a': 'a', 'Bio/b': 'b' }); await s.settled({ 'Bio/a': 'a', 'Bio/b': 'b' })
+  },
+  async 'J: Linux edits while the note is here twice, the synced one is trashed'(s) {
+    await s.phonePut('Plan~2', 'P'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    await s.put('Plan~2', 'P'); await s.sync(s.windows)
+    await s.phonePut('Plan~2', 'P and the Linux edit'); await s.sync(s.linux, s.windows)
+    await s.trash(L); await s.sync(s.windows)
+    assert.ok(Object.values(await s.fresh()).includes('P and the Linux edit'), 'the edit is on the server')
+    await s.sync(s.linux, s.windows, s.linux)
+    for (const host of [s.phone, s.desktop]) assert.deepEqual(Object.values(await s.notes(host)).sort(), ['P', 'P and the Linux edit'])
+    assert.deepEqual(Object.values(await s.fresh()).sort(), ['P', 'P and the Linux edit'])
+  },
+  async 'J renamed: Linux edits after a rename in the Explorer'(s) {
+    await s.phonePut('Plan~2', 'P'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    await s.explorer(L, 'Plan~2'); await s.phonePut('Plan~2', 'P and the Linux edit')
+    await s.sync(s.linux, s.windows)
+    await s.fresh({ 'Plan~2': 'P and the Linux edit' }); await s.settled({ 'Plan~2': 'P and the Linux edit' })
+  },
+  async 'r: deleted elsewhere after a rename in the Explorer'(s) {
+    await s.phonePut('Plan~2', 'P'); await s.phonePut('Wo~3', 'W'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    await s.explorer(L, 'Plan~2'); await s.explorer('.fnw-Wo～3', 'Wo~3'); await s.put('Wo~3', 'W edited here')
+    await s.phoneDelete('Plan~2'); await s.phoneDelete('Wo~3')
+    await s.sync(s.linux, s.windows)
+    await s.fresh({ 'Wo~3': 'W edited here' }); await s.settled({ 'Wo~3': 'W edited here' })
+  },
+  async 'f: a real delete still arrives'(s) {
+    await s.phonePut('Plan~2', 'P'); await s.phonePut('Wo?', 'W'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    await s.trash(L); await s.sync(s.windows)
+    await s.fresh({ 'Wo?': 'W' }); await s.settled({ 'Wo?': 'W' })
+  },
+  async 'g now: a long Plan~2 trashed, a short new one'(s) {
+    await s.login(); await s.put('Plan~2', long('old')); await s.sync(s.windows, s.linux)
+    await s.trash('Plan~2'); await s.put(L, 'new')
+    await s.sync(s.windows)
+    await s.fresh({ 'Plan~2': 'new' }); await s.settled({ 'Plan~2': 'new' })
+  },
+  async 'g later: a long Plan~2 trashed and synced, then a short new one'(s) {
+    await s.login(); await s.put('Plan~2', long('old')); await s.sync(s.windows, s.linux)
+    await s.trash('Plan~2'); await s.sync(s.windows, s.linux)
+    await s.put(L, 'new'); await s.sync(s.windows)
+    await s.fresh({ 'Plan~2': 'new' }); await s.settled({ 'Plan~2': 'new' })
+  },
+  async 'g state: a name freed under the spelling an older state kept'(s) {
+    await s.login(); await s.put(L, long('old')); await s.sync(s.windows, s.linux)
+    await s.trash(L); await s.sync(s.windows, s.linux)
+    const id = await s.desktop.vaultId()
+    const state = JSON.parse(await s.desktop.readState(id))
+    s.windows.dispose()
+    state.freed = Object.fromEntries(Object.entries(state.freed).map(([name, revision]) => [windowsName(name), revision]))
+    await s.desktop.writeState(id, JSON.stringify(state))
+    const again = createEngine(s.desktop, 'Windows', 'win32')
+    try {
+      await again.start(); await s.put(L, 'new'); await s.sync(again)
+      await s.fresh({ 'Plan~2': 'new' })
+    } finally { again.dispose() }
+  },
+  async 'H: a folder "End." moved to where there is one'(s) {
+    await s.phonePut('End./x', 'x'); await s.phonePut('Ziel/End./y', 'y'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    const name = firstFreeName('.fnw-End．', new Set(fs.readdirSync(join(s.root, 'Ziel')).map(lowerName)))
+    s.folder('.fnw-End．', `Ziel/${name}`)
+    await s.sync(s.windows)
+    const expected = { 'Ziel/End./y': 'y', [`Ziel/${originalName(name)}/x`]: 'x' }
+    assert.ok(!name.startsWith('.fnw') || originalName(name) !== name, name)
+    await s.fresh(expected); await s.settled(expected)
+  },
+  async 'm: a new note "Map" beside the mapped one'(s) {
+    await s.phonePut('Map', 'M'); await s.phonePut('map', 'm'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    const stems = Object.keys(await s.notes(s.desktop))
+    const mapped = stems.find((stem) => stem.startsWith('.fnw'))
+    await s.trash(stems.find((stem) => stem !== mapped)); await s.sync(s.windows)
+    const occupied = withOriginalNames(new Set(fs.readdirSync(s.root).map(lowerName)))
+    const extension = kinds[s.kind].main
+    const free = firstFreeName(originalName(mapped) + extension, occupied, (candidate) => entryNameBlocked('', candidate, occupied))
+    await s.put(free.slice(0, -extension.length), 'new')
+    await s.sync(s.windows)
+    const expected = { [originalName(mapped)]: originalName(mapped) === 'Map' ? 'M' : 'm', [`${originalName(mapped)} 2`]: 'new' }
+    await s.fresh(expected); await s.settled(expected)
+  },
+  async 'l: the disk cannot be looked at, then it can'(s) {
+    await s.phonePut('Plan~2', 'P'); await s.phonePut('Wo?', 'W'); await s.sync(s.linux); await s.login(); await s.sync(s.windows)
+    const { scan } = s.windows.host
+    s.windows.host.scan = (vault, complete) => (complete ? Promise.reject(new Error('EBUSY')) : scan(vault, complete))
+    await s.trash('.fnw-Wo？'); await s.sync(s.windows, s.windows)
+    await s.fresh({ 'Plan~2': 'P', 'Wo?': 'W' })
+    s.windows.host.scan = scan
+    await s.sync(s.windows)
+    await s.fresh({ 'Plan~2': 'P' }); await s.settled({ 'Plan~2': 'P' })
+  },
+  async 't: the other spelling appears while the push runs'(s) {
+    await s.login(); await s.put('Plan~2', 'P'); await s.sync(s.windows, s.linux)
+    await s.trash('Plan~2')
+    const { scan } = s.windows.host
+    s.windows.host.scan = async (vault, complete) => { if (complete) await s.put(L, 'P'); return scan(vault, complete) }
+    await s.sync(s.windows)
+    s.windows.host.scan = scan
+    await s.fresh({ 'Plan~2': 'P' }); await s.settled({ 'Plan~2': 'P' })
+  },
+  async 'u: two Unicode forms on Linux'(s) {
+    const [one, two] = ['Prüfung'.normalize('NFC'), 'Prüfung'.normalize('NFD')]
+    await s.phonePut(one, 'P'); await s.sync(s.linux)
+    await s.phoneRename(one, 'Foo'); await s.phoneRename('Foo', two)
+    await s.sync(s.linux)
+    assert.deepEqual(Object.values(await s.fresh()), ['P'])
+    await s.sync(s.linux)
+    assert.deepEqual(Object.values(await s.fresh()), ['P'])
+  },
+}
+for (const kind of Object.keys(kinds)) {
+  for (const [name, run] of Object.entries(cases)) {
+    if (!wants(kind, name.split(/[: ]/u)[0], `${kind}:${name.split(/[: ]/u)[0]}`)) continue
+    try {
+      await scene(kind, run)
+      log(`ok   ${kind} ${name}`)
+    } catch (error) {
+      failures.push(`${kind} ${name}`)
+      log(`FAIL ${kind} ${name}\n     ${String(error?.message ?? error).split('\n').filter(Boolean).slice(0, 14).join('\n     ')}`)
+    }
+  }
+}
+if (!wants('names')) await finish()
 const a = createEngine(source, 'Source', 'linux')
 let b = createEngine(host, 'Desktop', 'win32')
 try {
@@ -250,12 +561,20 @@ try {
   a.markGone(tooLong, null)
   await sync(a, b)
   assert.deepEqual(b.getState().failed, [])
-  console.log('Windows sync names: ok')
+} catch (error) {
+  failures.push('names')
+  log(error)
 } finally {
   a.dispose()
   b.dispose()
+}
+await finish()
+
+async function finish() {
   await vite.close()
   httpServer.close()
   rmSync(dataDirectory, { recursive: true, force: true })
+  if (failures.length) log(`Windows sync names: ${failures.length} failed: ${failures.join('; ')}`)
+  else log(only.size ? `Windows sync names (${[...only]}): ok` : 'Windows sync names: ok')
+  process.exit(failures.length ? 1 : 0)
 }
-process.exit(0)

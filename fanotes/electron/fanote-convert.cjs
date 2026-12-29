@@ -14,7 +14,7 @@
 //   .fanotes/fanote-aliases.json          { v: 1, aliases } old path -> archive (synced; fanote-aliases.cjs)
 //   .fanotes/legacy-backup/<id>/<path>    every legacy file that was removed or moved into an archive
 
-const { hiddenEntry } = require('./windowsNames.mjs')
+const { changedName, hiddenEntry, windowsName } = require('./windowsNames.mjs')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
@@ -874,10 +874,13 @@ const createConverter = (config = {}) => {
     const { dir, stem } = splitStem(item.mainPath)
     const folder = ink ? dir : `${layout.PDF_SIDE_PREFIX}${dir}`
     // Room for the label, also for the name of the archive it becomes.
-    let short = stem
-    while (Buffer.byteLength(short) > 200) short = [...short].slice(0, -1).join('')
+    const labelled = (number) => changedName(stem, (whole) => {
+      let short = whole
+      while (Buffer.byteLength(whole === stem ? short : windowsName(short)) > 200) short = [...short].slice(0, -1).join('')
+      return `${short} (${ink ? OWN_PAGE : OWN_SIDE}${number === 1 ? '' : ` ${number}`})`
+    })
     for (let number = 1; number < 1000; number += 1) {
-      const name = `${folder}${short} (${ink ? OWN_PAGE : OWN_SIDE}${number === 1 ? '' : ` ${number}`})`
+      const name = `${folder}${labelled(number)}`
       const taken = ink ? [...MAIN_EXTENSIONS, layout.FANOTE_EXTENSION].map((extension) => `${name}${extension}`) : []
       let free = true
       for (const other of taken) if (await exists(await at(root, other, item.mainPath))) free = false

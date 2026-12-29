@@ -23,7 +23,7 @@ import { isAnotherNote, madeAtAnotherTime } from '../fanote/noteDate'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
-import { isUnsafeWindowsName, originalPath, WindowsNames } from '../../../electron/windowsNames.mjs'
+import { changedPath, isUnsafeWindowsName, originalPath, WindowsNames } from '../../../electron/windowsNames.mjs'
 import { stateShowsSync, storedStateShowsSync } from '../../../electron/syncHistory.mjs'
 
 /** True when the `.fanote` stores the original `document.pdf` (a PDF note). */
@@ -170,7 +170,7 @@ type LocalBase = { id: string; revision: number; sha256: string; size: number; m
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** The `pendingDeletes` that the user's own rename, move or trash set (see `markGone`). */ gone?: string[]; /** What a rename, move or trash that is running takes away (see `beginLeaving`). Still here at the next start: the app ended in the middle of it. */ leaving?: string[]; /** Names whose note the user took away here, with the revision of the delete on the server: a new note there is another one, however short. */ freed?: Record<string, number>; /** Paths where another note took the name of one that is gone, until it was uploaded (see `noteReplaced`). */ replaced?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Names the records of uploads whose answer is unknown (see `sentSlot`). Missing: nothing was sent. Older versions ignore the field and drop it. */ sentKey?: string; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; windowsMapped?: true; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** The `pendingDeletes` that the user's own rename, move or trash set (see `markGone`). */ gone?: string[]; /** What a rename, move or trash that is running takes away (see `beginLeaving`). Still here at the next start: the app ended in the middle of it. */ leaving?: string[]; /** Names on the server (`freedName`) whose note the user took away here, with the revision of the delete on the server: a new note there is another one, however short. */ freed?: Record<string, number>; /** Files that lay beside the synced file of the same name on the server (see `twinLosers`): what they hold did not come from it, or nobody knows. */ beside?: string[]; /** Paths where another note took the name of one that is gone, until it was uploaded (see `noteReplaced`). */ replaced?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Names the records of uploads whose answer is unknown (see `sentSlot`). Missing: nothing was sent. Older versions ignore the field and drop it. */ sentKey?: string; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; windowsMapped?: true; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -489,6 +489,9 @@ const PERSISTED_SYNC_PATHS: SyncPathOptions = { localAliases: true, includeRecog
 
 const SERVER_PATHS = { ...PERSISTED_SYNC_PATHS, localAliases: false }
 
+/** One key for all spellings a name can have on this disk. Older versions kept the one on the disk. */
+const freedName = (path: string) => originalPath(path).normalize('NFC')
+
 export const loadPersistedSyncState = (raw: string | null, accountId: string): PersistedState => {
   if (raw === null || raw === undefined) return emptyState(accountId)
   // What is loaded is repaired or started again, and written back clean: that the stored one showed a sync stays known.
@@ -536,7 +539,8 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       ...(parsed.skipsCounted === true ? { skipsCounted: true as const } : {}),
       ...(Array.isArray(parsed.gone) ? { gone: parsed.gone.filter((item): item is string => typeof item === 'string' && Boolean(parsed.pendingDeletes?.includes(item))) } : {}),
       ...(Array.isArray(parsed.leaving) && parsed.leaving.length ? { leaving: parsed.leaving.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1100) } : {}),
-      ...(parsed.freed && typeof parsed.freed === 'object' && !Array.isArray(parsed.freed) ? { freed: Object.fromEntries(Object.entries(parsed.freed).filter(([, revision]) => typeof revision === 'number').slice(-MAX_FREED_NAMES)) } : {}),
+      ...(parsed.freed && typeof parsed.freed === 'object' && !Array.isArray(parsed.freed) ? { freed: Object.fromEntries(Object.entries(parsed.freed).filter(([, revision]) => typeof revision === 'number').slice(-MAX_FREED_NAMES).map(([path, revision]) => [freedName(path), revision])) } : {}),
+      ...(Array.isArray(parsed.beside) ? { beside: parsed.beside.filter((item): item is string => typeof item === 'string') } : {}),
       ...(Array.isArray(parsed.replaced) ? { replaced: parsed.replaced.filter((item): item is string => typeof item === 'string' && Boolean(files[item])) } : {}),
       ...(Array.isArray(parsed.trimmed) ? { trimmed: parsed.trimmed.filter((item): item is string => typeof item === 'string' && Boolean(files[item])) } : {}),
       ...(typeof parsed.withoutAttachments === 'boolean' ? { withoutAttachments: parsed.withoutAttachments } : {}),
@@ -1077,7 +1081,7 @@ export class SyncEngine {
     const id = () => this.vaultId ?? undefined
     this.host = {
       ...host,
-      scan: () => host.scan(id()),
+      scan: (_vault, complete) => (complete ? host.scan(id(), true) : host.scan(id())),
       read: (path) => host.read(path, id()),
       // The vault id is the engine's own: the fourth argument is ignored here.
       write: (path, bytes, mtimeMs, _vault, expect) => (expect ? host.write(path, bytes, mtimeMs, id(), expect) : host.write(path, bytes, mtimeMs, id())),
@@ -3168,6 +3172,7 @@ export class SyncEngine {
       if (pending.length) {
         const scanned = await this.host.scan()
         this.scanCache = new Map(scanned.map((file) => [file.path, file]))
+        await this.followSpellings(scanned)
         this.reserveWindowsNames(scanned)
         this.twinLosers = this.findUnicodeTwins(scanned)
       }
@@ -3347,6 +3352,8 @@ export class SyncEngine {
   private async applyRemoteChecked(entry: SyncRemoteEntry, idIndex: Map<string, string>): Promise<RemoteOutcome> {
     if (!this.session || !this.host || !this.state || !this.keys) return { result: 'skipped', path: null }
     const knownPath = idIndex.get(entry.id) ?? null
+    // The file may be here under another spelling, and could not be read: neither a delete nor a new version is applied beside it.
+    if (knownPath && this.unsettledSpellings.has(knownPath)) return { result: 'deferred', path: knownPath }
 
     if (entry.deleted) {
       // Deleted, or renamed (the new name is another entry): nothing is waiting under this one any more.
@@ -3944,7 +3951,149 @@ export class SyncEngine {
       const winner = group.find((path) => this.state?.files[path]) ?? group[0]
       for (const path of group) if (path !== winner && !this.state?.files[path]) losers.set(path, winner)
     }
+    if (this.state) {
+      if (losers.size) this.state.beside = [...losers.keys()]
+      else delete this.state.beside
+    }
     return losers
+  }
+
+  /** The paths of a listing by their name on the server. One server file can have several names on this disk: `Plan~2.md` and `.fnw-Plan～2.md`, or two Unicode forms. */
+  private byServerName(entries: readonly SyncScanEntry[]) {
+    const names = new Map<string, string[]>()
+    for (const { path } of entries) {
+      const name = this.serverPath(path).normalize('NFC')
+      const paths = names.get(name)
+      if (paths) paths.push(path)
+      else names.set(name, [path])
+    }
+    return names
+  }
+
+  /** Tracked paths that are missing while a file of the same name on the server is here and could not be read. Nothing is decided about them. */
+  private unsettledSpellings = new Set<string>()
+
+  /**
+   * A tracked file is gone, and another file here has the same name on the server: only the spelling on this disk changed
+   * (renamed away and back, renamed in the Explorer). The server has one file for both, so the old spelling is no deleted
+   * file: the record goes to the one that is here. Returns the ones the user did not rename in the app.
+   */
+  private async followSpellings(scanned: readonly SyncScanEntry[]): Promise<Map<string, string>> {
+    const moved = new Map<string, string>()
+    this.unsettledSpellings.clear()
+    if (!this.state) return moved
+    const present = new Set(scanned.map((entry) => entry.path))
+    let names: Map<string, string[]> | null = null
+    for (const path of Object.keys(this.state.files)) {
+      if (present.has(path) || path.startsWith(HISTORY_PREFIX) || this.offlineFolderOf(path)) continue
+      names ??= this.byServerName(scanned)
+      const here = names.get(this.serverPath(path).normalize('NFC'))
+      if (!here) continue
+      const marked = this.isPendingDelete(path)
+      const to = await this.moveRecord(path, here)
+      if (!to) this.unsettledSpellings.add(path)
+      else if (!marked && this.state.files[to]) moved.set(path, to)
+    }
+    return moved
+  }
+
+  /** Moves the record of `path` to the file of the same server name among `here`. Null: they cannot be read now, nothing changed. */
+  private async moveRecord(path: string, here: readonly string[]): Promise<string | null> {
+    const { state } = this
+    const base = state?.files[path]
+    if (!state || !base) return null
+    const forget = () => {
+      delete state.files[path]
+      if (state.ctimes) delete state.ctimes[path]
+      if (state.replaced) state.replaced = state.replaced.filter((item) => item !== path)
+      if (state.trimmed) state.trimmed = state.trimmed.filter((item) => item !== path)
+    }
+    const tracked = here.find((other) => other !== path && state.files[other]?.id === base.id)
+    if (tracked) {
+      // Two records of one server file: the one of the file that is here stays.
+      if (state.files[tracked].revision < base.revision) this.needsReconcile = true
+      forget()
+      return tracked
+    }
+    let same: string | null = null
+    let other: string | null = null
+    for (const candidate of [...here].sort()) {
+      if (candidate === path || state.files[candidate]) continue
+      const local = await this.localSnapshot(candidate)
+      if (!local) return null
+      other ??= candidate
+      const equal = (Boolean(base.sha256) && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256)) || Boolean(base.contentSha256 && local.identity === base.contentSha256)
+      if (!equal || isAnotherNote(noteDate(candidate, local.bytes) ?? null, base.dates ?? (base.created ? [base.created] : []))) continue
+      same = candidate
+      break
+    }
+    const to = same ?? other
+    if (!to || this.state !== state || state.files[path] !== base || state.files[to]) return null
+    const wasReplaced = Boolean(state.replaced?.includes(path))
+    const wasTrimmed = Boolean(state.trimmed?.includes(path))
+    const taken = Boolean(state.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)))
+    forget()
+    // It lay beside the synced file before, or nobody knows where it is from: it can be older than what the server has. Without
+    // a record it is compared like a new file, and both versions stay.
+    if (!same && (state.beside?.includes(to) || managedKindOfPath(path) !== null || (this.isPendingDelete(path) && !taken))) {
+      this.dropBase(base.id)
+      this.log('info', `„${to}“ hat auf den anderen Geräten denselben Namen wie „${path}“, aber einen anderen Inhalt. Beide Fassungen bleiben.`)
+      return to
+    }
+    // Other content: an edit made since, or, where the user took the old note away in the app, another note of the name.
+    state.files[to] = same ? base : { ...base, mtimeMs: 0 }
+    if (wasReplaced || (!same && taken)) state.replaced = [...(state.replaced ?? []), to]
+    if (wasTrimmed) state.trimmed = [...(state.trimmed ?? []), to]
+    if (this.cleared.delete(path)) this.cleared.add(to)
+    return to
+  }
+
+  /** The last complete look at the disk before a delete, by server name; `names` is null when it failed. */
+  private diskLook: { at: number; took: number; names: Map<string, string[]> | null } | null = null
+
+  /** The files here with the server name of `path`, looked up now. Null: the look failed or was not complete, so nobody knows. */
+  private async filesOfServerName(path: string): Promise<readonly string[] | null> {
+    const last = this.diskLook
+    if (!last || Date.now() - last.at > Math.max(250, last.took * 10)) {
+      let names: Map<string, string[]> | null = null
+      const started = Date.now()
+      for (let attempt = 0; attempt < 3 && !names; attempt += 1) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 100))
+        names = await this.host!.scan(undefined, true).then((entries) => this.byServerName(entries), () => null)
+      }
+      this.diskLook = { at: Date.now(), took: Date.now() - started, names }
+    }
+    const { names } = this.diskLook!
+    return names && (names.get(this.serverPath(path).normalize('NFC')) ?? [])
+  }
+
+  /**
+   * The only way a file is deleted on the server. It is the file of all devices, so it stays while anything here still has
+   * its name, whatever the spelling on this disk: the record then moves to that file (`kept`). `unknown`: the disk could not
+   * be looked at completely; nothing is deleted, and the mark waits for the next cycle. `discarded`: the file at `path` is
+   * still there and is removed right after this.
+   */
+  private async deleteOnServer(path: string, base: LocalBase, discarded = false): Promise<number | 'kept' | 'unknown'> {
+    const here = await this.filesOfServerName(path)
+    if (!here) {
+      this.log('warn', `„${path}“ wird noch nicht auf dem Server gelöscht: Der Vault wurde unvollständig gelesen.`)
+      return 'unknown'
+    }
+    if (!discarded && here.includes(path)) {
+      // Written since this push looked at the folder. The mark stays: the next push finds out whether it is another note.
+      for (const mark of this.state!.pendingDeletes) if (path === mark || path.startsWith(`${mark}/`)) this.markedSinceScan.add(mark)
+      return 'kept'
+    }
+    if (here.some((other) => other !== path)) return await this.moveRecord(path, here) ? 'kept' : 'unknown'
+    // Two records of one server file, and neither file is here: it goes only if the user took both away.
+    const others = Object.entries(this.state!.files).filter(([other, record]) => other !== path && record.id === base.id)
+    if (others.some(([other]) => !this.isPendingDelete(other))) {
+      delete this.state!.files[path]
+      return 'kept'
+    }
+    const revision = await this.api.remove(this.session!, base.id, base.revision)
+    for (const [other] of others) delete this.state!.files[other]
+    return revision
   }
 
   /**
@@ -4006,9 +4155,11 @@ export class SyncEngine {
     // The server id hashes the NFC form of the path, so two local files whose names differ only in Unicode form
     // (NFC/NFD, e.g. from a macOS zip) share one id: the second would be refused on every cycle. The tracked one (else
     // the first in sort order) is synced; the other stays here, is listed as failed and is never changed.
+    const respelled = await this.followSpellings(scanned)
     if (this.usesWindowsNames()) this.reserveWindowsNames(scanned)
     this.twinLosers = this.findUnicodeTwins(entries)
-    for (const [loser, winner] of this.twinLosers) this.failures.set(loser, `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
+    if (respelled.size) this.options?.onExternalRenames?.(respelled)
+    for (const [loser, winner] of this.twinLosers) this.failures.set(loser, this.serverPath(loser) !== loser || this.serverPath(winner) !== winner ? `„${winner}“ hat auf den anderen Geräten denselben Namen und wird schon synchronisiert. Benenne eine der Dateien um.` : `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
     if (this.state.gone) for (const entry of entries) await this.noteReplaced(entry.path, entry)
     for (const path of this.state.replaced ?? []) if (this.acceptsPath(path) && !present.has(path) && !this.offlineFolderOf(path)) this.forgetReplaced(path)
     for (const entry of entries) {
@@ -4041,7 +4192,7 @@ export class SyncEngine {
     // A file in a linked folder that is offline is not missing: it is neither restored (that would write a second
     // copy beside the drive) nor deleted.
     // Nor is the version history: the desktop never lists it, and it was downloaded again in every cycle.
-    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !path.startsWith(HISTORY_PREFIX) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path))
+    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !path.startsWith(HISTORY_PREFIX) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path) && !this.unsettledSpellings.has(path))
     for (const folder of this.offlineFolders) this.failures.set(folder, 'Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.')
     let deleted = missing.filter((path) => this.isPendingDelete(path))
     // On a case-folding disk the other spelling of a name that is present is not vanished: restoring it would
@@ -4164,6 +4315,7 @@ export class SyncEngine {
     for (const entry of changed) if (isList(entry)) await send(entry)
     // Renamed outside the app: the old name goes once the new one is on the server. If the upload did not
     // happen the old file is put back (nothing is deleted while its content is not safe under the new name).
+    this.diskLook = null
     for (const [oldPath, newPath] of renames) {
       try {
         this.checkStop()
@@ -4175,7 +4327,7 @@ export class SyncEngine {
         // archives what it deletes. A rename that never matched by bytes (edited before it was renamed) cannot
         // be told from a new note: the old name comes back instead, a duplicate rather than a loss.
         const sent = (this.state.pendingRenames ?? []).some((item) => item.from === oldPath && item.to === newPath && item.sent)
-        if (moved && old && moved.id !== old.id && (moved.sha256 === old.sha256 || sent)) {
+        if (moved && old && (moved.id === old.id || moved.sha256 === old.sha256 || sent)) {
           if (await this.deletePath(oldPath, true) === 'deleted') deletes += 1
         } else if (moved || !this.state.files[oldPath] || !this.failures.has(newPath)) {
           // Not (or no longer) the same content under the new name: the old name comes back, nothing is deleted.
@@ -4536,7 +4688,7 @@ export class SyncEngine {
         }
         const current = error.entry && error.entry.id === id ? error.entry : null
         // Deleted by this device, because the user renamed, moved or trashed the note: this is a new one, however short.
-        if (current?.deleted && attempt === 0 && !base && this.state.freed?.[entry.path] === current.revision) {
+        if (current?.deleted && attempt === 0 && !base && this.state.freed?.[freedName(entry.path)] === current.revision) {
           freed = true
           baseRevision = current.revision
           continue
@@ -4889,7 +5041,8 @@ export class SyncEngine {
     const base = this.state.files[path]
     if (!base) return 'skipped'
     try {
-      const revision = await this.api.remove(this.session, base.id, base.revision)
+      const revision = await this.deleteOnServer(path, base)
+      if (typeof revision !== 'number') return 'skipped'
       delete this.state.files[path]
       this.dropBase(base.id)
       this.noteFreed(path, revision, renamed)
@@ -5266,8 +5419,9 @@ export class SyncEngine {
   private noteFreed(path: string, revision: number, renamed: boolean) {
     if (!this.state || managedKindOfPath(path) !== null) return
     if (!renamed && !this.state.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) return
-    const { [path]: _earlier, ...rest } = this.state.freed ?? {}
-    this.state.freed = Object.fromEntries([...Object.entries(rest).filter(([file]) => !this.state!.files[file]), [path, revision] as const].slice(-MAX_FREED_NAMES))
+    const name = freedName(path)
+    const { [name]: _earlier, ...rest } = this.state.freed ?? {}
+    this.state.freed = Object.fromEntries([...Object.entries(rest).filter(([file]) => !this.state!.files[file]), [name, revision] as const].slice(-MAX_FREED_NAMES))
   }
 
   private forgetReplaced(path: string) {
@@ -5587,7 +5741,7 @@ export class SyncEngine {
         } else {
           if (!await copiesAsShown()) return changed
           for (const pair of group.pairs) {
-            const target = await this.freeName(keptVersionPath(pair.copyPath))
+            const target = await this.freeName(changedPath(pair.copyPath, keptVersionPath))
             const bytes = await host.read(pair.copyPath)
             if (online) await this.uploadChosen(target, bytes, now)
             await host.write(target, bytes, now).then((stat) => {
@@ -5708,7 +5862,8 @@ export class SyncEngine {
       this.markDeleted(copyPath)
     } else if (base) {
       try {
-        await this.api.remove(this.session, base.id, base.revision)
+        this.diskLook = null
+        if (await this.deleteOnServer(copyPath, base, true) === 'unknown') return false
       } catch (error) {
         if (!(error instanceof SyncApiError && error.conflict && error.entry?.deleted)) {
           if (error instanceof SyncApiError && error.conflict) {
@@ -5726,10 +5881,10 @@ export class SyncEngine {
 
   private async freeName(path: string) {
     for (let number = 1; number < 1000; number += 1) {
-      const candidate = number === 1 ? path : numberedVariant(path, number)
+      const candidate = number === 1 ? path : changedPath(path, (name) => numberedVariant(name, number))
       if (!this.state?.files[candidate] && !(await this.exists(candidate))) return candidate
     }
-    return numberedVariant(path, Date.now())
+    return changedPath(path, (name) => numberedVariant(name, Date.now()))
   }
 }
 

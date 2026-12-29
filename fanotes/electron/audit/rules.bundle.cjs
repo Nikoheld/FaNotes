@@ -72,8 +72,18 @@ function originalName(name) {
     out += quoted ? c : original.get(c) ?? c;
     quoted = false;
   }
-  if (!out || out.startsWith(".") || quoted || windowsName(out, Number(match[1] || 0)) !== name) return name;
-  return out;
+  if (!out || out.startsWith(".") || quoted) return name;
+  const slot = Number(match[1] || 0);
+  if (windowsName(out, slot) === name) return out;
+  const text = name.slice(match[0].length);
+  const loose = (value) => {
+    let at = 0;
+    return [...value].map((c, i, all) => {
+      at = all[i - 1] === quote ? at + 1 : 0;
+      return at % 2 === 0 && (c === "．" || c === "␠") ? original.get(c) : c;
+    }).join("");
+  };
+  return (slot || out !== text) && loose(windowsName(out, slot || 1).replace(marker, "")) === loose(text) ? out : name;
 }
 var originalPath = (path) => path.includes(".fnw") ? path.split("/").map(originalName).join("/") : path;
 
