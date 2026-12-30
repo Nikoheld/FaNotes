@@ -174,7 +174,7 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
         if (named.isEmpty() && coming.none { extensionOf(it) in TEXT_ENDINGS }) return null
         if (pdf == null && !pdfAwaited) {
             if (famd == null || named.none { extensionOf(it) != FANOTE_EXTENSION }) return null
-            val made = runCatching { famdFacts(io, famd).pdfFrame }.getOrDefault(false)
+            val made = runCatching { famdFacts(io, famd).let { it.pdfFrame || it.pdfLayout } }.getOrDefault(false)
             if (!made) return null
         }
     }
@@ -212,7 +212,8 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     // Without a text note and without a PDF the .famd is a note of its own.
     if (texts.isEmpty()) return if (pdf == null) note(4, famd!!) else pdfGets(4)
     if (facts.pdfFrame && (typedText(facts.text).isEmpty() || pdf == null)) return pdfGets(5)
-    if (pdf == null) return note(6, texts.first())
+    // Made on a PDF that is not here yet, and nobody announced it: the same answers as with the PDF, never the note's.
+    if (pdf == null && !facts.pdfLayout) return note(6, texts.first())
     if (typedText(facts.text).isNotEmpty()) return unclear(7)
     if (typed.any { it.isEmpty() }) return unclear(8)
     if (facts.pdfLayout) return pdfGets(9)

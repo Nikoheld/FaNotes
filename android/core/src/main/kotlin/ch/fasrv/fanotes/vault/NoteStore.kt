@@ -758,7 +758,7 @@ class NoteStore(
         val famdOnDisk = io.read(famdPath)
         // What the `.famd` of a shared name holds may be the PDF's (11.3). A text is typed into the text file alone then.
         val mdOnDisk = if (markdownNote) io.read(note.path) else null
-        val another = if (markdownNote) anothersFamd(note.path, mdOnDisk, famdOnDisk) else null
+        val another = if (markdownNote) anothersFamd(note, mdOnDisk, famdOnDisk) else null
         if (another != null && onlyTextEdited(opened, document, payloadPatch)) return saveTextAlone(opened, document, text, now, guardDisk, before)
         val withMarker = attachNoteInk(markdown, note.inkId)
         // Reading takes one final newline off. An empty last line above a worksheet counts in its place: it is kept.
@@ -1050,20 +1050,24 @@ class NoteStore(
     }
 
     /**
-     * The answer of 11.3 where [famd], the bytes of the `.famd` beside the text note at [path], is not certainly this note's:
+     * The answer of 11.3 where [famd], the bytes of the `.famd` beside the text note [note], is not certainly this note's:
      * the PDF's, unclear, or not to be found out (also a file that is there and gave no bytes). Null: it is this note's. A note
      * that names its drawing is known by the bytes the save has read anyway.
      */
-    private fun anothersFamd(path: String, markdown: ByteArray?, famd: ByteArray?): FamdName? {
-        val famdPath = companionPath(path, FAMD_EXTENSION)
+    private fun anothersFamd(note: OpenNote, markdown: ByteArray?, famd: ByteArray?): FamdName? {
+        val main = note.path
+        val famdPath = companionPath(main, FAMD_EXTENSION)
         if (if (famd == null) !io.exists(famdPath) else plainlyClaimedBy(markdown, famd)) return null
-        val main = path
         val name = famdName(object : VaultIo by io {
             override fun read(path: String) = if (path == famdPath) famd else io.read(path)
             override fun readHead(path: String, maxBytes: Int) =
                 if (path == main && markdown != null && markdown.size <= maxBytes) VaultHead(markdown, complete = true) else io.readHead(path, maxBytes)
-        }, path, onlyAsked = true) ?: return null
-        return name.takeIf { it.answer.noteSide != FamdSide.NOTE || nameKey(it.answer.note ?: path) != nameKey(path) }
+        }, main, onlyAsked = true)
+        // There, and it gave no bytes when the note was opened either: it may be a PDF's that is not here yet. One that was read
+        // then is a conflict, as ever.
+            ?: return if (famd != null || note.diskStamp?.famd != null) null
+            else FamdName(famdPath, listOf(main), null, false, false, FamdOwner(FamdSide.UNCLEAR, 1, unreadable = true), holdsMarks = true)
+        return name.takeIf { it.answer.noteSide != FamdSide.NOTE || nameKey(it.answer.note ?: main) != nameKey(main) }
     }
 
     /** Nothing but the text of [note] is changed by this save: no stroke, paper, box, mark or link. */

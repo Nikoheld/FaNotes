@@ -59,6 +59,9 @@ class PdfInkConversionTest {
         /** The apps' conversion: the account first, then the vault of A, then both sync. */
         fun convert() {
             a.convertAccount(); kotlinx.coroutines.runBlocking { b.engine.recheckFanoteState() }
+            migrate()
+        }
+        fun migrate() {
             FanoteMigration(a.vault, temp.resolve("work$n").toFile().apply { mkdirs() }, ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.2", "android"), busyWaitMs = 0, hooks = syncHooksFor(a.engine)).run()
         }
         fun close() { a.close(); b.close() }
@@ -102,6 +105,40 @@ class PdfInkConversionTest {
                     assertEquals(mapOf("X.famd" to listOf("p1"), "X.md" to emptyList(), "X.pdf" to emptyList()), w.ink(d).filterKeys { it.startsWith("X") }, k.name)
                     assertEquals(file.toList(), d.vault.read("X.famd")!!.toList(), k.name)
                 }
+            } finally { w.close() }
+        }
+    }
+
+    /** The note and the PDF's file are here before the PDF, which nothing names yet. It comes after the word, before or after the conversion. */
+    @Test fun aPdfThatArrivesLastHasItsInk() {
+        val bad = kinds.filter { it.layout }.flatMap { k -> listOf(true, false).mapNotNull { pdfFirst ->
+            val w = W()
+            try {
+                w.a.vault.write("X.famd", start(k)); w.a.vault.write("X.md", "# Made-up text\n".toByteArray()); w.settle()
+                val s = w.store(w.a); val note = s.readNote("X.md"); s.save(note, note.document, "# Made-up text more\n", now, guardDisk = true); w.settle()
+                if (pdfFirst) { w.b.vault.write("X.pdf", pdf); w.settle() }
+                w.convert(); w.settle()
+                if (!pdfFirst) {
+                    val early = listOf(w.a, w.b).map { d -> w.ink(d).filterValues { "p1" in it } }
+                    if (early != listOf(mapOf("X.famd" to listOf("p1")), mapOf("X.famd" to listOf("p1")))) return@mapNotNull "${k.name}, before the PDF: $early"
+                    w.b.vault.write("X.pdf", pdf); w.settle(); w.migrate(); w.settle()
+                }
+                listOf(w.a, w.b).map { d -> w.ink(d).values.filter { "p1" in it } }.takeIf { it != listOf(listOf(listOf("PDF", "p1")), listOf(listOf("PDF", "p1"))) }?.let { "${k.name}, PDF first $pdfFirst: $it" }
+            } finally { w.close() }
+        } }
+        assertEquals(emptyList(), bad)
+    }
+
+    /** A text note brought back alone, whose file was once drawn on through a PDF: it claims the ink and keeps it. */
+    @Test fun aNoteThatClaimsItsInkKeepsItWithoutAPdf() {
+        val text = "# Made-up text\n<!-- fanotes-ink:ink-n -->\n"
+        for (k in kinds) {
+            val w = W()
+            try {
+                w.a.vault.write("X.famd", famd(text, listOf("n1"), k.layout, k.frame)); w.a.vault.write("X.md", text.toByteArray()); w.settle()
+                val s = w.store(w.a); val note = s.readNote("X.md"); s.save(note, note.document, "# More\n<!-- fanotes-ink:ink-n -->\n", now, guardDisk = true); w.settle()
+                w.convert(); w.settle()
+                for (d in listOf(w.a, w.b)) assertEquals(listOf(listOf("MARKDOWN", "n1")), w.ink(d).values.filter { "n1" in it }, k.name)
             } finally { w.close() }
         }
     }

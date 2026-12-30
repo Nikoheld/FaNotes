@@ -81,6 +81,31 @@ class PdfInkTypingTest {
         }
     }
 
+    /** The note and the PDF's file are here before the PDF, and nothing announced it: the file is not the note's either. */
+    @Test
+    fun beforeThePdfArrivesItsFileIsNotTheNotes() {
+        for (record in listOf("pdfFrame", "pdfLayout")) {
+            val before = records.getValue(record)
+            val disk = vault("X.md" to typed.encodeToByteArray(), "X.famd" to before)
+            assertEquals(FamdSide.PDF, famdOwner(disk, "X.md").owner, record)
+            val store = NoteStore(disk)
+            repeat(3) { store.type("$typed$it") }
+            assertContentEquals(before, disk.read("X.famd"), record)
+            assertEquals(listOf("X.famd", "X.md"), disk.names(), record)
+            store.draw()
+            assertContentEquals(before, disk.read(disk.copies().single()), record)
+        }
+        // Typed text in the file, or a blank note: unclear, as with the PDF here. A claim: the note's, a text brought back alone.
+        fun side(text: String, inFile: String) = famdOwner(vault("X.md" to text.encodeToByteArray(), "X.famd" to famd(inFile, layout = true)), "X.md").owner
+        assertEquals(FamdSide.UNCLEAR, side(typed, "# Older words\n"))
+        assertEquals(FamdSide.UNCLEAR, side("", pdfLine))
+        assertEquals(FamdSide.NOTE, side("# Newer words\n<!-- fanotes-ink:ink-n -->\n", named))
+        // Without a sign of a PDF the note keeps its file, as ever.
+        val plain = vault("X.md" to typed.encodeToByteArray(), "X.famd" to records.getValue("no record"))
+        NoteStore(plain).type("$typed more\n")
+        assertTrue("more" in plain.read("X.famd")!!.decodeToString())
+    }
+
     /** A note with an ink line of its own keeps it, also when the editor hands in the text without. */
     @Test
     fun theNotesOwnInkLineStays() {
@@ -152,14 +177,16 @@ class PdfInkTypingTest {
     fun whatCannotBeReadIsNeverWrittenOver() {
         for ((record, before) in records) {
             fun silent(disk: DirectoryVault) = object : VaultIo by disk { override fun read(path: String) = if (path == "X.famd") null else disk.read(path) }
-            for (openedBefore in listOf(true, false)) {
-                val disk = shared(before)
+            for (openedBefore in listOf(true, false)) for (pdfHere in listOf(true, false)) {
+                // Without the PDF, a note that was opened with the handwriting is a conflict, as ever (InkInsideTextTest).
+                if (openedBefore && !pdfHere) continue
+                val disk = if (pdfHere) shared(before) else vault("X.md" to typed.encodeToByteArray(), "X.famd" to before)
                 val store = NoteStore(silent(disk))
                 val open = (if (openedBefore) NoteStore(disk) else store).readNote("X.md")
                 store.type("$typed more\n", open)
                 assertEquals("$typed more", disk.read("X.md")!!.decodeToString().trimEnd(), record)
                 runCatching { store.draw() }
-                assertContentEquals(before, disk.read("X.famd"), "$record, opened before: $openedBefore")
+                assertContentEquals(before, disk.read("X.famd"), "$record, opened before: $openedBefore, PDF: $pdfHere")
             }
             val unlisted = shared(before)
             val store = NoteStore(object : VaultIo by unlisted {

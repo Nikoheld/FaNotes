@@ -1122,19 +1122,16 @@ class FanoteMigration(
 
     private fun madeOnPdf(famd: String): Boolean {
         val text = textOf(famd) ?: return false
-        return "\"pdfFrame\"" in text && runCatching { pdfFrameMarker(parseFamd(text, unpackPoints = false).payload) }.getOrNull() != null
+        if ("\"pdfFrame\"" !in text && "\"pdfLayout\"" !in text) return false
+        val payload = runCatching { parseFamd(text, unpackPoints = false).payload }.getOrNull()
+        return pdfFrameMarker(payload) != null || payload?.obj("ink")?.get("pdfLayout") is JsonValue.Obj
     }
 
     /**
      * A text of [prose] claims [famd], and the file says as well that it was made on the PDF beside it. Typing in the text used
      * to write its words and ink line into the PDF's file, so the claim proves nothing: all files of the name wait.
      */
-    private fun saysBoth(prose: List<String>, famd: String): Boolean {
-        if (claimant(prose, famd) == null) return false
-        val text = textOf(famd) ?: return false
-        return madeOnPdf(famd) || "\"pdfLayout\"" in text &&
-            runCatching { parseFamd(text, unpackPoints = false).payload?.obj("ink")?.get("pdfLayout") }.getOrNull() is JsonValue.Obj
-    }
+    private fun saysBoth(prose: List<String>, famd: String): Boolean = claimant(prose, famd) != null && madeOnPdf(famd)
 
     /** The text beside this .famd was converted before, without it: it is no page of its own now either. */
     private fun besideConvertedText(famd: String): Boolean {
