@@ -52,7 +52,10 @@ try {
   assert.match(persist, /writeNoteBackups\(path, listNoteBackups\(backups, path\), base\)/u)
   const { mergeListById } = await import('../electron/listMerge.mjs')
   assert.deepEqual(mergeListById([], [{ id: 'neu' }], [{ id: 'alt' }]).map(({ id }) => id), ['alt', 'neu'])
-  for (const file of ['electron/main.cjs', 'src/lib/browserApi.ts']) assert.match(read(file), /own\(mergeListById\(own\(rawBase\), backups, own\(payload\??\.noteBackups\)\)\)/u, file)
+  for (const file of ['electron/main.cjs', 'src/lib/browserApi.ts']) assert.match(read(file), /own\(mergeListById\(own\(rawBase\), backups, own\(\[\.\.\.(?:\(payload\.noteBackups \?\? \[\]\)|parseNoteBackups\(payload\?\.noteBackups\)), \.\.\.kept/u, file)
+  // Beside the handwriting of a PDF they are on this device: merged into a fresh read there too (check-famd-owner-electron.mjs clicks through it).
+  assert.match(read('electron/main.cjs'), /own\(mergeListById\(own\(rawBase\), backups, own\(await backupsWith\(notePath, loaded\?\.noteBackups\)\)\)\)/u)
+  assert.match(read('src/lib/browserApi.ts'), /own\(mergeListById\(own\(rawBase\), backups, own\(\[\.\.\.shown, \.\.\.kept\]\)\)\)/u)
   assert.match(app, /if \(!fields\) \{\s*noteBackupsReadyPathRef\.current = null\s*return\s*\}/u, 'a failed read is not an empty list')
 
   // IP1: names, rename and move retarget the link; lookup falls back to the recorded source.
