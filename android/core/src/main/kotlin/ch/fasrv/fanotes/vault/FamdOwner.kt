@@ -334,13 +334,13 @@ internal fun plainlyClaimedBy(note: ByteArray?, famd: ByteArray): Boolean {
     return !next.isLetterOrDigit() && next != '_' && next != '-' && PDF_RECORDS.all { indexOf(famd, it) < 0 }
 }
 
-/** A conflict copy [keepFamdCopy] made of the `.famd` at [famd] lies beside it. Throws when the folder cannot be listed. */
+/** A conflict copy [keepFamdCopy] made of the `.famd` at [famd] lies beside it, also when it was converted since. Throws when the folder cannot be listed. */
 internal fun hasKeptFamdCopy(io: VaultIo, famd: String): Boolean {
     val stem = stemKey(famd)
     return io.list(parentOf(famd)).any { !it.directory && KEPT_COPY.matches(nameKey(it.path.trim('/')).removePrefix(stem)) && nameKey(it.path.trim('/')).startsWith(stem) }
 }
 
-private val KEPT_COPY = Regex(""" \(konflikt [0-9a-f]{8,64}\)\.famd""")
+private val KEPT_COPY = Regex(""" \(konflikt [0-9a-f]{8,64}\)\.(?:famd|fanote)""")
 
 /** [text] without the lines that name a drawing, but for those in [keep]. As it is when there is none to take out. */
 internal fun withoutInkLines(text: String, keep: Collection<String>): String =

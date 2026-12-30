@@ -302,11 +302,13 @@ class AppGraph(context: Context) {
         override fun going(paths: List<String>) = engine.goingFrom(paths)
         override fun stayed(paths: List<String>) = engine.stayedHere(paths)
     }
+    /** What the sync has announced and not written yet: whose handwriting a shared name has is not known then (FANOTE_FORMAT.md 11.3). */
+    internal fun awaitedPaths(): Collection<String> = engine.awaitedPaths()
     /** A rename of a folder does not wait for the histories of its notes (see HistoryMoves). */
     private fun afterMove(work: () -> Unit) {
         scope.launch { work() }
     }
-    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges, afterMove = ::afterMove)
+    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges, afterMove = ::afterMove, awaited = ::awaitedPaths)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
     /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
@@ -484,6 +486,7 @@ class AppGraph(context: Context) {
                         gate = noteGate,
                         exclusive = { path, action -> fanoteWorkspace.alone(path, action) },
                         rename = { path, name -> store.rename(path, name) },
+                        awaited = ::awaitedPaths,
                     )
                 },
                 syncCycle = {
@@ -531,7 +534,7 @@ class AppGraph(context: Context) {
         fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
         pendingInserts = pendingInsertsFor(io, id)
         vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
-        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges, afterMove = ::afterMove)
+        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges, afterMove = ::afterMove, awaited = ::awaitedPaths)
     }
 
     private fun bindSafVault(io: VaultIo, treeUri: String) {
