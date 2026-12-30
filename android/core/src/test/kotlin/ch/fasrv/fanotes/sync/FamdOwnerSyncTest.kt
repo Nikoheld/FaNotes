@@ -248,6 +248,42 @@ class FamdOwnerSyncTest {
         }
     }
 
+    /** The PDF's handwriting and the note arrive, a word is typed and the note goes; only then the PDF arrives. On both devices it has its handwriting. */
+    @Test
+    fun aPdfThatArrivesLastFindsItsHandwritingEverywhere() {
+        for (act in listOf("nothing", "trash", "rename", "move", "convert")) {
+            val w = World()
+            val ink = tabletInk().also { it.obj("ink")!!.fields["pdfLayout"] = ch.fasrv.fanotes.json.parseJson("""{"column":760,"top":20,"gap":14,"border":1}""") }
+            w.laptop.put("Blatt.famd", ch.fasrv.fanotes.famd.serializeFamd("<!-- fanotes-ink:ink-p -->\n", ink))
+            w.laptop.put("Blatt.md", "# Made-up text\n")
+            w.settle()
+            val store = w.store(w.a)
+            val open = store.readNote("Blatt.md")
+            store.save(open, open.document, "# Made-up text more", guardDisk = true)
+            w.a.engine.notifyLocalChange()
+            w.settle()
+            val work = temp.resolve(unique("work")).toFile()
+            when (act) {
+                "trash" -> { store.trashEntry("Blatt.md", "t1", ch.fasrv.fanotes.famd.isoNow()); Unit }
+                "rename" -> { store.rename("Blatt.md", "Notiz"); Unit }
+                "move" -> { w.a.vault.mkdir("Ziel"); store.moveEntry("Blatt.md", "Ziel"); Unit }
+                // Only what the run does with the files: its archive is not synced by an account that does not use the format.
+                "convert" -> { ch.fasrv.fanotes.vault.FanoteMigration(w.a.vault, work, ch.fasrv.fanotes.fanote.FanoteGenerator("Test", "1", "android"), deviceName = { "T" }).run(); Unit }
+            }
+            w.a.engine.notifyLocalChange()
+            w.settle()
+            w.laptop.put("Blatt.pdf", pdfBytes)
+            w.settle()
+            for (device in listOf(w.a, w.b)) {
+                assertNotNull(device.bytes("Blatt.pdf"), act)
+                assertEquals(1, device.strokes("Blatt.famd"), act)
+                assertEquals(1, w.store(device).readNote("Blatt.pdf").document.strokes.size, act)
+                val others = visible(device.vault.walkFiles().map { it.path }).filter { it.endsWith(".famd") && it != "Blatt.famd" }
+                assertEquals(emptyList(), others, act)
+            }
+        }
+    }
+
     /** Drawn on in the note, the file is the note's too: trashed on one device, what the PDF had is still on the other. */
     @Test
     fun aNoteDrawnInAndTrashedLeavesThePdfsHandwritingOnBothDevices() {

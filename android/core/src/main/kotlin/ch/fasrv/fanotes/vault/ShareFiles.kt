@@ -75,6 +75,10 @@ private fun filesOfLink(io: VaultIo, main: String, awaited: Collection<String>):
     }
     val answer = name.answer
     val famd = name.famd ?: return ShareFiles(without, shared = true)
+    // The PDF is an archive already: the same question as where 11.3 does not ask.
+    if (!pdf && name.pdf == null && answer.owner == FamdSide.UNCLEAR) {
+        inkLeftToConvertedPdf(io, main, famd)?.let { return ShareFiles(without, inkLeftOut = it, shared = true, famdStays = true) }
+    }
     // Certainly another one's. While it is unclear, it goes along with both: the PDF still shows it too.
     val another = when (answer.owner) {
         FamdSide.NOTE -> pdf || !name.goesWithNote(main)

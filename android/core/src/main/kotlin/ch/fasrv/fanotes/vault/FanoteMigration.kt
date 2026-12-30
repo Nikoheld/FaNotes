@@ -1188,7 +1188,9 @@ class FanoteMigration(
 
     private fun madeOnPdf(famd: String): Boolean {
         val text = textOf(famd) ?: return false
-        return "\"pdfFrame\"" in text && runCatching { pdfFrameMarker(parseFamd(text, unpackPoints = false).payload) }.getOrNull() != null
+        if ("\"pdfFrame\"" !in text && "\"pdfLayout\"" !in text) return false
+        val payload = runCatching { parseFamd(text, unpackPoints = false).payload }.getOrNull() ?: return false
+        return pdfFrameMarker(payload) != null || payload.obj("ink")?.get("pdfLayout") is JsonValue.Obj
     }
 
     /** The text beside this .famd was converted before, without it: it is no page of its own now either. */

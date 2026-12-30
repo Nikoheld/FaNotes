@@ -55,6 +55,8 @@ internal class FamdName(
     val contradicts: Boolean = false,
     /** The `.famd` is of a format this version does not know: nobody writes it anew, converts or sends it. */
     val newer: Boolean = false,
+    /** The `.famd` says it was made on a PDF: one can still come, also while none is here or announced. */
+    val madeOnPdf: Boolean = false,
 ) {
     /** Converting and importing leave all files of the name as they are. */
     val waits: Boolean get() = newer || answer.unreadable || answer.owner == FamdSide.UNCLEAR
@@ -86,7 +88,7 @@ internal class FamdName(
 
     /** The file is to be kept as a conflict copy before it is changed for the note or moved away from the PDF. */
     val copyBeforeChange: Boolean
-        get() = famd != null && holdsMarks && !answer.unreadable && answer.noteSide == FamdSide.UNCLEAR && (pdf != null || pdfAwaited || contradicts)
+        get() = famd != null && holdsMarks && !answer.unreadable && answer.noteSide == FamdSide.UNCLEAR && (pdf != null || pdfAwaited || contradicts || madeOnPdf)
 
     /** As [copyBeforeChange], for a rename or move of the PDF, which leaves the file where it is. */
     val copyBeforePdfLeaves: Boolean
@@ -242,8 +244,8 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
         if (named.isEmpty() && coming.none { extensionOf(it) in TEXT_ENDINGS }) return null
         if (pdf == null && !pdfAwaited) {
             if (famd == null || named.none { extensionOf(it) != FANOTE_EXTENSION }) return null
-            val made = runCatching { famdFacts(io, famd).let { it.pdfFrame || it.damaged || it.newer } }.getOrDefault(false)
-            if (!made) return null
+            val asks = runCatching { famdFacts(io, famd).let { it.pdfFrame || it.pdfLayout || it.damaged || it.newer } }.getOrDefault(false)
+            if (!asks) return null
         }
     }
     val texts = named.filter { extensionOf(it) != FANOTE_EXTENSION || isTypedArchive(io, it) }
@@ -253,8 +255,9 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     var damaged = false
     var contradicts = false
     var newer = false
+    var made = false
     var claim: String? = null
-    fun result(answer: FamdOwner) = FamdName(famd, texts, pdf, coming.isNotEmpty(), pdfAwaited, answer, marks, damaged, claim, contradicts, newer)
+    fun result(answer: FamdOwner) = FamdName(famd, texts, pdf, coming.isNotEmpty(), pdfAwaited, answer, marks, damaged, claim, contradicts, newer, made)
     val facts: FamdFacts?
     val typed: List<String>
     try {
@@ -262,6 +265,7 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
         marks = facts?.marks == true
         damaged = facts?.damaged == true
         newer = facts?.newer == true
+        made = facts != null && (facts.pdfFrame || facts.pdfLayout)
         // Without a .famd nothing is claimed and no text decides.
         val bodies = if (facts == null) emptyList() else texts.map { it to textOfNote(io, it) }
         typed = bodies.map { typedText(it.second) }
@@ -272,7 +276,7 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
         }
         // Without a PDF, here or to come, the claim is enough: a note that was brought back alone must not wait for ever.
         // A newer format may say it was made on the PDF in a way that is not read here.
-        contradicts = claim != null && (pdf != null || coming.isNotEmpty()) && (facts!!.pdfFrame || facts.pdfLayout || facts.newer)
+        contradicts = claim != null && (pdf != null || coming.isNotEmpty()) && (made || newer)
     } catch (_: Unreadable) {
         // What cannot be read may hold marks.
         marks = famd != null
@@ -291,7 +295,8 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     // Without a text note and without a PDF the .famd is a note of its own.
     if (texts.isEmpty()) return if (pdf == null) note(4, famd!!) else pdfGets(4)
     if (facts.pdfFrame && (typedText(facts.text).isEmpty() || pdf == null)) return pdfGets(5)
-    if (pdf == null) return note(6, texts.first())
+    // A layout says the same as a pdfFrame: the PDF has not arrived, and nothing told of it yet.
+    if (pdf == null && !facts.pdfLayout) return note(6, texts.first())
     if (typedText(facts.text).isNotEmpty()) return unclear(7)
     if (typed.any { it.isEmpty() }) return unclear(8)
     if (facts.pdfLayout) return pdfGets(9)

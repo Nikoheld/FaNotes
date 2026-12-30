@@ -58,7 +58,7 @@ class FamdOwnerOperationsTest {
         val copies = after.keys - before.keys
         val conflict = copies.filter { "(Konflikt " in it }
         // A copy is kept only where a PDF of the name could want the file.
-        val pdfThere = entry.string("pdf") != null || case.awaited.any { it.endsWith(".pdf", true) }
+        val pdfThere = entry.string("pdf") != null || case.awaited.any { it.endsWith(".pdf", true) } || entry.obj("famd")?.let { it.bool("pdfLayout") == true && it.bool("damaged") != true } == true
         val expectCopy = wanted.startsWith("copy-then-") && marks && pdfThere
         if (expectCopy) {
             val hash = java.security.MessageDigest.getInstance("SHA-256").digest(original!!.toByteArray()).joinToString("") { "%02x".format(it) }.take(8)

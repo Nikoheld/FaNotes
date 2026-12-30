@@ -1111,13 +1111,13 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      get `X (2).fanote`, `X (3).fanote`. When the answer is unclear, nothing of this name is converted: the texts, the
      `.famd` and the PDF stay as they are and are listed as unclear (11.6). Other notes do not wait for them, and the name
      is not tried again on a timer: only when one of these files has changed, or at the next start.
-   - `X.famd` with a `pdfFrame` beside a text that does not claim it, and no `X.pdf`: copied before its PDF. The text is
+   - `X.famd` with a `pdfFrame` or an `ink.pdfLayout` beside a text that does not claim it, and no `X.pdf`: copied before its PDF. The text is
      converted without it. It stays loose and holds up nothing: when the PDF comes, both become one archive, and until then
      the importer lists it as unclear (11.6). Pictures it shows stay too.
    - An existing `X.fanote`: numbered name.
 
    **Whose `X.famd` is.** The question is asked only where a text note has the name of `X.pdf` (here or on its way), or of
-   a `.famd` with a `pdfFrame` or a damaged one. It does not belong into every save: a note that names the drawing of its
+   a `.famd` with a `pdfFrame` or an `ink.pdfLayout`, a damaged one or one of a newer format. It does not belong into every save: a note that names the drawing of its
    `X.famd`, and whose file says nothing of a PDF, is known by the bytes the save has read anyway. A
    rename, move, delete, trash, duplicate or share of a note with an `X.famd` reads that file once, inside the lock, right
    before the change.
@@ -1159,7 +1159,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
       contradiction beside the PDF, since what the file says of the PDF cannot be read.
    4. There is no text note: the **PDF**; without `X.pdf` the `.famd` is a note of its own.
    5. It has a `pdfFrame`, and no typed text of its own or no `X.pdf` here: the **PDF**.
-   6. There is no `X.pdf`: the first **note**.
+   6. There is no `X.pdf`, and it has no `ink.pdfLayout`: the first **note**. With one it is as with the PDF here (steps 7
+      to 9), whether or not a transfer names the PDF: a note and the handwriting can arrive before `X.pdf` without the
+      server's list naming it. So such a file is never a note's that does not claim it.
    7. It has typed text of its own: **unclear**.
    8. A text note of the name has no typed text (blank, or only an ink line): **unclear**.
    9. It has `ink.pdfLayout`: the **PDF**.
@@ -1585,7 +1587,7 @@ erased, and what cannot be put together safely is kept once as a conflict copy (
 an unclear file beside a typed archive, the app neither shows nor writes with the typed note, and leaves it where it is
 on rename, move and delete (`electron/fanote-foreign-ink.cjs`): any save, the page statistics alone, would put the note's
 text into it, and the next import would take it for this note's. The note has the `note.famd` of its archive then; a loose
-note (handwriting with `pdfFrame` whose PDF is not here) shows none, keeps its statistics on the device, and refuses
+note (handwriting with `pdfFrame` or `ink.pdfLayout` whose PDF is not here) shows none, keeps its statistics on the device, and refuses
 ink until the file has another name. Settings lists the file. Beside the archive of a PDF nothing changes: the app
 shows such a file with the PDF.
 
@@ -1626,7 +1628,7 @@ core of the Android apps has the rule (`shareFilesOf`, `inkIdSent`); the records
 (statistics stay on the device): `X.famd` keeps its bytes, so a save does not change the answer. Before the first change
 of `X.famd` by the user (a stroke, the eraser, a box, a mark), before the note is renamed, moved, deleted or trashed, and
 before the PDF is renamed or moved away (also by the button below), the file is kept byte for byte as a conflict copy
-(only when `X.pdf` is here or pending and the file holds marks: handwriting, boxes, highlights, also those in its text
+(only when `X.pdf` is here or pending, or the file says it was made on a PDF, and the file holds marks: handwriting, boxes, highlights, also those in its text
 part, annotations or links). The copy is `X (Konflikt <hash>).famd`, `<hash>` the first 8 hex digits of the SHA-256 of
 its bytes, so two devices make the same file and not two. A file of that name with other bytes is not written over: the
 copy then has the whole hash in its name. The copy is on disk and read back before the change; without it there is no

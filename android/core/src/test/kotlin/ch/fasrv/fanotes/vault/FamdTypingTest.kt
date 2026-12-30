@@ -247,6 +247,52 @@ class FamdTypingTest {
         assertEquals(1, claimed.copies().size)
     }
 
+    /** The note and the PDF's handwriting are here, the PDF is not, and nothing says that it comes. Whatever is done with the note, the PDF finds its handwriting. */
+    @Test
+    fun handwritingThatArrivedBeforeItsPdfWaitsForIt() {
+        val convert = "convert" to { store: NoteStore -> store.tree(); Unit }
+        for ((record, before) in records.filterKeys { it != "no record" }) for ((name, act) in leaving + convert) for (word in listOf(false, true)) {
+            val what = "$record, $name, typed $word"
+            val disk = vault("X.md" to typed.encodeToByteArray(), "X.famd" to before)
+            disk.mkdir("Ziel")
+            val store = NoteStore(disk)
+            assertEquals(FamdSide.PDF, famdOwner(disk, "X.md").owner, what)
+            if (word) store.type("# Made-up text more")
+            assertContentEquals(before, disk.read("X.famd"), what)
+            assertNull(shareFilesOf(disk, "X.md").files[ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD], what)
+            if (name == "convert") {
+                val work = Files.createTempDirectory("famd-typing-work").toFile()
+                fun run() = FanoteMigration(disk, work, FanoteTestVault.generator, deviceName = { "Test" }).run()
+                run()
+                assertContentEquals(before, disk.read("X.famd"), what)
+                assertTrue(disk.exists("X.fanote") && !disk.exists("X.md"), "$what ${disk.names()}")
+                disk.write("X.pdf", FanoteTestVault.pdfBytes)
+                run()
+                val pdf = disk.names().filter { it.endsWith(".fanote") }.single { openVaultFanote(disk, it)!!.use { archive -> archive.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF } }
+                assertContentEquals(before, openVaultFanote(disk, pdf)!!.use { it.read(ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD) }, what)
+                work.deleteRecursively()
+                continue
+            }
+            act(store)
+            disk.write("X.pdf", FanoteTestVault.pdfBytes)
+            assertContentEquals(before, disk.read("X.famd"), what)
+            assertEquals(emptyList(), disk.copies(), what)
+            assertEquals(1, store.readNote("X.pdf").document.strokes.size, what)
+        }
+    }
+
+    /** With typed text nobody claims, or beside a blank note, it is unclear before the PDF is here as well: a copy stays for it. */
+    @Test
+    fun unclearHandwritingBeforeItsPdfLeavesACopy() {
+        for ((text, before) in listOf(typed to famd("# Older\n", layout = true), "" to famd(pdfLine, layout = true))) for ((name, leave) in leaving) {
+            val disk = vault("X.md" to text.encodeToByteArray(), "X.famd" to before)
+            disk.mkdir("Ziel")
+            assertEquals(FamdSide.UNCLEAR, famdOwner(disk, "X.md").owner)
+            leave(NoteStore(disk))
+            assertContentEquals(before, disk.read(disk.copies().single()), name)
+        }
+    }
+
     /** The question of whose the file is does not change what a note of its own does. */
     @Test
     fun aNoteOfItsOwnWritesBothFilesAsEver() {

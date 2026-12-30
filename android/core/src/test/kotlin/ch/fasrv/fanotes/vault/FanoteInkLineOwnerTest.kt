@@ -236,9 +236,12 @@ class FanoteInkLineOwnerTest {
         }
     }
 
-    /** A list that gave the drawing to the PDF (an older version, or the text named it only later), no archive written yet. */
+    /**
+     * A list that gave the drawing to the PDF, and the text named it only later, no archive written yet. The file says it was made
+     * on the PDF: against the text's claim nobody can tell whose it is (11.3 step 3), so nothing of the name is converted.
+     */
     @Test
-    fun aListThatGaveTheDrawingToThePdfIsCorrected() {
+    fun aListThatGaveTheDrawingToThePdfIsNotFollowed() {
         val refusing = { v: Vault -> object : VaultIo by v.io {
             override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
                 if (path.endsWith(".fanote")) throw Killed()
@@ -250,7 +253,7 @@ class FanoteInkLineOwnerTest {
             assertTrue(try { v.run(refusing(v)); false } catch (_: Killed) { true })
             v.put("X$ending", edited)
             assertTrue(v.run().finished)
-            v.expect(ending, "X.fanote" to "pdf d1", "X (2).fanote" to "markdown n1")
+            v.expect(ending, side to "loose d1", "X.famd" to "loose n1", "X$ending" to "loose", "X.pdf" to "loose")
         }
     }
 
@@ -261,7 +264,7 @@ class FanoteInkLineOwnerTest {
         var arrived = false
         assertTrue(v.run(at = { if (!arrived) { arrived = true; v.put("X.md", edited) } }).finished)
         assertTrue(arrived)
-        v.expect("during the run", "A.fanote" to "markdown", "X.fanote" to "pdf", "X (2).fanote" to "markdown n1")
+        v.expect("during the run", "A.fanote" to "markdown", "X.famd" to "loose n1", "X.md" to "loose", "X.pdf" to "loose")
     }
 
     /** The drawing changed after the kill and is that of the other text now: the first one does not keep it for its line. */

@@ -308,6 +308,34 @@
    "expect": {"owner": "pdf", "step": 5, "outcome": "pdf-not-here", "pdfSays": null, "noteSays": "pdf-not-here"}
   },
   {
+   "name": "ink.pdfLayout and no PDF, here or announced: it arrived before its PDF",
+   "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
+   "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"], "pdfLayout": true},
+   "pdf": null,
+   "expect": {"owner": "pdf", "step": 9, "outcome": "pdf-not-here", "pdfSays": null, "noteSays": "pdf-not-here"}
+  },
+  {
+   "name": "ink.pdfLayout with typed text no note claims, the PDF not here",
+   "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
+   "famd": {"text": "# Alte Fassung\n", "holds": ["ink"], "pdfLayout": true},
+   "pdf": null,
+   "expect": {"owner": "unclear", "step": 7, "outcome": "unclear", "pdfSays": null, "noteSays": null}
+  },
+  {
+   "name": "ink.pdfLayout beside a blank note, the PDF not here",
+   "notes": [{"file": "Biologie.md", "text": ""}],
+   "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"], "pdfLayout": true},
+   "pdf": null,
+   "expect": {"owner": "unclear", "step": 8, "outcome": "unclear", "pdfSays": null, "noteSays": null}
+  },
+  {
+   "name": "a claim with ink.pdfLayout and no PDF, here or announced",
+   "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
+   "famd": {"text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n", "holds": ["ink"], "pdfLayout": true},
+   "pdf": null,
+   "expect": {"owner": "note", "note": "Biologie.md", "step": 3, "outcome": "no-pdf", "pdfSays": null, "noteSays": null}
+  },
+  {
    "name": "a handwriting page of its own: no note, no PDF",
    "notes": [],
    "famd": {"file": "Biologie.famd", "text": "<!-- fanotes-ink:ink-page -->\n", "holds": ["ink"]},
