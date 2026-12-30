@@ -14,6 +14,9 @@ export type KeptInkPage = { drawingJson: string; id?: string; title: string; ink
 export type KeptInkReason = 'failed' | 'unread'
 type Entry<Page extends KeptInkPage> = { page: Page; reason: KeptInkReason; save: (page: Page) => Promise<unknown>; shown: boolean; whole: boolean; stuck: boolean }
 
+/** What a save answers when the note of this name is another one by now: the page is never written there, it goes to the recovery. */
+export const ANOTHER_NOTE = Symbol('another note')
+
 const RETRY_MS = 4_000
 const RETRY_MAX_MS = 30_000
 
@@ -71,6 +74,9 @@ export class KeptInk<Page extends KeptInkPage> {
     return entry ? this.host.pathOf(entry.page) : null
   }
 
+  /** A page of this note is still to be saved again. */
+  waitsFor(path: string) { return this.entries.some((entry) => entry.reason === 'failed' && this.host.pathOf(entry.page) === path) }
+
   /** What waits. `page` null: strokes beside a PDF. */
   unsaved(): Array<{ path: string; page: Page | null }> {
     return this.entries.map((entry) => ({ path: this.host.pathOf(entry.page), page: entry.whole ? entry.page : null }))
@@ -80,8 +86,15 @@ export class KeptInk<Page extends KeptInkPage> {
     this.tries += 1
     for (const entry of [...this.entries]) {
       if (entry.reason !== 'failed' || !this.entries.includes(entry)) continue
-      try { await entry.save(entry.page) } catch (error) { entry.stuck = isUnreadableSidePages(error); continue }
+      let answer: unknown
+      try { answer = await entry.save(entry.page) } catch (error) { entry.stuck = isUnreadableSidePages(error); continue }
       if (!this.entries.includes(entry)) continue
+      if (answer === ANOTHER_NOTE) {
+        entry.reason = 'unread'
+        entry.stuck = true
+        this.host.onKept(this.host.pathOf(entry.page), entry.reason, true)
+        continue
+      }
       this.entries = this.entries.filter((candidate) => candidate !== entry)
       const path = this.host.pathOf(entry.page)
       if (!this.entries.some((candidate) => this.host.pathOf(candidate.page) === path)) this.host.onSaved(path)

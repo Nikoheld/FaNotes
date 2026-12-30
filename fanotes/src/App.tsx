@@ -211,7 +211,7 @@ import {
 import { pageStatsActivity } from './lib/accountStats'
 import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
 import { runCloseSavers, unsavedInkPages, unsavedStoryFiles } from './lib/closeSavers'
-import { KeptInk } from './lib/keptInk'
+import { ANOTHER_NOTE, KeptInk } from './lib/keptInk'
 import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
 import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
@@ -3309,7 +3309,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // A note that had no page yet gets its first one, also beside that of another device.
     if (!page.inkBase) return false
     try {
-      const stored = await readNoteInk(path, tabsRef.current.find((tab) => tab.path === path)?.content ?? '', { fresh: true, sure: true, unsaved: true })
+      const stored = await readNoteInk(path, tabsRef.current.find((tab) => tab.path === path)?.content ?? '', { fresh: true, sure: true, unsaved: false })
       return !stored || isOtherPage(page, stored)
     } catch {
       // A read that fails says nothing: the save reads the file itself, and what it cannot write waits.
@@ -7750,9 +7750,11 @@ export default function App({ startupBootstrap }: AppProps) {
         saveAndLock: async () => {
           // A board with unsaved ink is not closed: `unsaved` says so then, and nothing is taken.
           if (activePathRef.current === path && !await flushDrawing(true)) return
+          // Handwriting that could not be saved so far, as while the file was missing: it is the old note's as well.
+          if (keptInk.waitsFor(path)) await keptInk.flush()
           await prepareConflictFiles([path], { lock: true })
         },
-        unsaved: () => conflictBusyReason(path) !== null,
+        unsaved: () => conflictBusyReason(path) !== null || keptInk.waitsFor(path),
         unlock: (taken) => releaseConflictFiles([...new Set([path, taken?.notePath ?? path])]),
         leaveShares: async () => { userShares.leaveNote(path); await publicShareLive.leaveNote(path) },
         take: () => api.takeReplacedNote!(archivePath),
@@ -7778,7 +7780,7 @@ export default function App({ startupBootstrap }: AppProps) {
       busy.delete(path)
       taking.delete(path)
     }
-  }, [conflictBusyReason, flushDrawing, loadReplacedNote, oldNoteSaved, openNote, prepareConflictFiles, releaseConflictFiles, setTabHold, tabHoldsRef, toast])
+  }, [conflictBusyReason, flushDrawing, keptInk, loadReplacedNote, oldNoteSaved, openNote, prepareConflictFiles, releaseConflictFiles, setTabHold, tabHoldsRef, toast])
   const noteReplacedRef = useRef(noteReplaced)
   noteReplacedRef.current = noteReplaced
   useEffect(() => window.fanotes.onNoteReplaced?.((note) => { void noteReplacedRef.current(note) }), [])
@@ -10461,8 +10463,12 @@ export default function App({ startupBootstrap }: AppProps) {
   const keepUnsavedInk = useCallback((payload: DrawingSavePayload, reason: 'failed' | 'unread') => {
     // Kept with the page: the recovery of unsaved work writes it without this window.
     const late = lateMarksRef.current.get(payload.boardKey ?? -1)
-    keptInk.add({ ...payload, boardKey: payload.boardKey ?? -1, ...(late ? { grownMarks: late } : {}) }, reason, saveDrawingAsset)
-  }, [keptInk, saveDrawingAsset])
+    keptInk.add({ ...payload, boardKey: payload.boardKey ?? -1, ...(late ? { grownMarks: late } : {}) }, reason, async (page) => {
+      // Tried again later: another note can have the name by then.
+      const path = boardNoteNow(page)
+      return path && tabHoldsRef.current[path]?.kind !== 'deleted' && await otherNoteNow(path, page) ? ANOTHER_NOTE : saveDrawingAsset(page)
+    })
+  }, [keptInk, otherNoteNow, saveDrawingAsset, tabHoldsRef])
   keepUnsavedInkRef.current = keepUnsavedInk
   // "Leere Seiten daneben" on PDF notes (desktop): while on, the ink board covers the side pages too.
   const reloadNoteInk = useCallback((path: string) => {

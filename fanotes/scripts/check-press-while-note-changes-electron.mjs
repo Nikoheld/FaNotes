@@ -23,7 +23,7 @@
 //   trash-open, trash-missing, removed   the open note goes into the trash, its files are gone already, another device deleted it: the stroke is kept as a copy, not put on the next note
 //   finger, finger-pans   a finger, where it draws and where only the pen does
 //   no-lift, no-word, rests   the lift never comes (a hover, silence); or the pen only rested and writes on
-//   replaced, replaced-closed   another note takes the name of the one that was left (its tab closed), before the stroke is saved
+//   replaced, replaced-closed, replaced-gone   another note takes the name of the one that was left (its tab closed; the old file missing for a while), before the stroke is saved
 //   scribble, look   a scribble erases; colour, width and brush; the eraser touches neither note
 //   quit-waits the app is closed while a stroke waits for its page
 // CASE=md,half runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
@@ -664,7 +664,7 @@ for (const goesOn of [true, false]) await run(goesOn ? 'rests' : 'no-word', asyn
   ok(`${at.label}: ${goesOn ? 'what it writes on without a new press is there too' : 'a new press is a stroke of its own, on the note that is seen by then'}`, (await at.strokes('Heft')).length === heft && (await at.strokes('Feder')).length === feder, JSON.stringify(await pages(at)))
 })
 /** Another note takes the name of the one that was left while the pen writes on, so the stroke is not saved yet. */
-for (const how of ['replaced', 'replaced-closed']) await run(how, async (at) => {
+for (const how of ['replaced', 'replaced-closed', 'replaced-gone']) await run(how, async (at) => {
   const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')
   await at.begin()
   await until(async () => { try { return parseFamd(await (await store.readFanoteFile(at.inVault('Heft.fanote'))).archive.readText('note.famd')).payload.ink.strokes.length === 2 } catch { return false } }, 'the file is packed', 15_000)
@@ -674,8 +674,13 @@ for (const how of ['replaced', 'replaced-closed']) await run(how, async (at) => 
   const arriving = path.join(at.profile.temporary, 'arriving')
   fs.writeFileSync(arriving, bytes)
   // With its tab closed nobody in the window is told of the other note.
-  if (how === 'replaced') await at.during(at.choose, 'Feder', { when: 'late' })
+  if (how !== 'replaced-closed') await at.during(at.choose, 'Feder', { when: 'late' })
   else await at.during(() => { setTimeout(() => document.querySelector('.note-tab.active .note-tab-close, .note-tab.active button[aria-label*="schließen"]').click(), 0) }, null, { when: 'late' })
+  // The old file is gone for a while first: the stroke cannot be saved then, and is tried again when the other note is there.
+  if (how === 'replaced-gone') {
+    fs.rmSync(at.inVault('Heft.fanote'))
+    ok('replaced-gone: (its save fails first)', await at.says(/„Heft“ ist noch nicht gespeichert/u, 15_000), JSON.stringify(await at.said()))
+  }
   fs.renameSync(arriving, at.inVault('Heft.fanote'))
   const spot = await at.place(6)
   await at.pen('mousePressed', spot)
@@ -686,11 +691,11 @@ for (const how of ['replaced', 'replaced-closed']) await run(how, async (at) => 
     for (const name of fs.readdirSync(at.profile.vault).filter((one) => one.startsWith('Heft') && one.endsWith('.fanote'))) found[name] = parseFamd(await (await store.readFanoteFile(at.inVault(name))).archive.readText('note.famd')).payload.ink.strokes.map((one) => Math.round(one.points[0].y * 1000))
     return found
   }
-  if (how === 'replaced') ok('replaced: the copy of the old note has the stroke', await until(async () => Object.entries(await inFiles()).some(([name, places]) => name !== 'Heft.fanote' && places.length === 3), 'the copy', 20_000, 300).then(() => true, () => false), JSON.stringify([await inFiles(), await at.said()]))
+  if (how !== 'replaced-closed') ok(`${how}: the copy of the old note has the stroke`, await until(async () => Object.entries(await inFiles()).some(([name, places]) => name !== 'Heft.fanote' && places.length === 3), 'the copy', 20_000, 300).then(() => true, () => false), JSON.stringify([await inFiles(), await at.said()]))
   else ok('replaced-closed: it is said that the stroke is kept', await at.says(/„Heft“.*FaNotes behält es/u, 6000), JSON.stringify(await at.said()))
   await sleep(1500)
   ok(`${how}: the note that has its name now has nothing of it`, same((await inFiles())['Heft.fanote'], [800]), JSON.stringify(await inFiles()))
-  if (how !== 'replaced') await at.asksAndBringsBack('Heft', 1, { copy: true })
+  if (how === 'replaced-closed') await at.asksAndBringsBack('Heft', 1, { copy: true })
 }, { archive: true })
 await run('scribble', async (at) => {
   const number = await at.begin()

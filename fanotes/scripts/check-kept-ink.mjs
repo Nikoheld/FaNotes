@@ -5,7 +5,7 @@ import { createServer } from 'vite'
 
 const vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true } })
 try {
-  const { KeptInk } = await vite.ssrLoadModule('/src/lib/keptInk.ts')
+  const { ANOTHER_NOTE, KeptInk } = await vite.ssrLoadModule('/src/lib/keptInk.ts')
   const make = () => {
     const told = []
     const kept = new KeptInk({ pathOf: (page) => page.notePath, onKept: (path, reason) => told.push(`kept ${path} ${reason}`), onSaved: (path) => told.push(`saved ${path}`) })
@@ -55,6 +55,18 @@ try {
     assert.equal(kept.pageFor('a'), null)
     assert.deepEqual(kept.unsaved(), [{ path: 'a', page: strokes }])
     assert.equal(kept.stuck, 'a', 'and named to whoever cannot go on because of it')
+  }
+  {
+    // Another note took the name while the page waited: it is never written there, no board begins with it, the recovery gets it.
+    const { kept, told } = make()
+    let tries = 0
+    const old = page('a', 'of the old note')
+    kept.add(old, 'failed', async () => { tries += 1; return ANOTHER_NOTE })
+    assert.equal(kept.waitsFor('a'), true)
+    assert.equal(await kept.flush(), false)
+    await kept.flush()
+    assert.deepEqual([tries, kept.waitsFor('a'), kept.pageFor('a'), kept.stuck], [1, false, null, 'a'])
+    assert.deepEqual([kept.unsaved(), told], [[{ path: 'a', page: old }], ['kept a failed', 'kept a unread']])
   }
   {
     // A PDF and the strokes beside it wait each on their own: a board begins with the page, the other part is no page of the note.
