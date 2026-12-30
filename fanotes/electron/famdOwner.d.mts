@@ -12,6 +12,7 @@ export declare const nameKey: (path: string) => string
 export declare const typedText: (text: string) => string
 export declare const famdFacts: (text: string, payload: unknown, damaged?: boolean) => FamdFacts
 export declare const readFamdFacts: (source: string, parser: { parseFamd: (source: string, options?: { unpack?: boolean }) => { payload: unknown }; stripFamdPayload: (source: string) => string }) => FamdFacts
+export declare const famdHolds: (there: string, mine: string, parser: { parseFamd: (source: string, options?: { unpack?: boolean }) => { payload: unknown }; stripFamdPayload: (source: string) => string }) => boolean
 export declare const newerFamd: (source: string) => boolean
 export declare const unknownFamdHeader: (source: string) => boolean
 export declare const famdClosed: (famd: FamdFacts | null | undefined) => boolean

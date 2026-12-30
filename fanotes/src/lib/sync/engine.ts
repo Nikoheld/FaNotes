@@ -15,8 +15,8 @@ import { trackActivity } from '../stallMonitor'
 import { ageWord, baseReason, baseWord, kindOfSyncPath, platformWord, sizeWord, syncErrorWord, type ConflictFacts, type MergeWhy, type SyncDiagnosticEvent } from './conflictInfo'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
-import { conflictFamdName, extensionOfName, famdOwner, folderKey, nameKey, readFamdFacts, typedText } from '../../../electron/famdOwner.mjs'
-import { canonicalSyncBytes, identitySyncBytes, inkHasMarks, isFamdSyncPath, isFanoteSyncPath, noteIsNewer, parseFamd, stripFamdPayload, type NoteSyncKind } from '../famd'
+import { conflictFamdName, extensionOfName, famdHolds, famdOwner, folderKey, nameKey, readFamdFacts, typedText } from '../../../electron/famdOwner.mjs'
+import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, isFanoteSyncPath, noteIsNewer, parseFamd, stripFamdPayload, type NoteSyncKind } from '../famd'
 import { isOnlyZeros, isZeroedFile } from '../zeroedFile'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
 import { baseCreated, fanoteBaseParts, fanoteCreated, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
@@ -171,18 +171,8 @@ export type SyncPublicState = {
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** CRC-32 of the `preview.pdf` of a `.fanote` at the last sync: a changed preview alone is uploaded, a changed statistic is not. */ previewCrc?: number; /** The date in the manifest of the `.fanote` here at the last sync, "-" for none. Missing: a record of an older version. */ created?: string; /** All dates this note is known by when there is more than one, the common version's first: it was converted twice (see `noteDates`). */ dates?: string[]; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
 /** How long another PDF of the same name is told from the one that handwriting lay beside. Later it is one that was saved again. */
 const OLD_INK_MS = 7 * 24 * 60 * 60 * 1000
-/** Whether `other` has every stroke of `ink` and its words. In doubt it does not. */
-const holdsInk = (other: Uint8Array, ink: Uint8Array): boolean => {
-  try {
-    const [there, mine] = [other, ink].map((bytes) => parseFamd(new TextDecoder().decode(bytes)))
-    const marks = (list: unknown) => (Array.isArray(list) ? list : []).map((mark) => JSON.stringify(mark))
-    const { strokes, ...rest } = (mine.payload?.ink ?? {}) as Record<string, unknown>
-    // Strokes under a folded section are not looked for one by one.
-    if (inkHasMarks(rest)) return false
-    const known = new Set([...marks((there.payload?.ink as Record<string, unknown> | undefined)?.strokes), ...marks(there.payload?.textFields), ...marks(there.payload?.annotations)])
-    return [...marks(strokes), ...marks(mine.payload?.textFields), ...marks(mine.payload?.annotations)].every((mark) => known.has(mark)) && typedText(there.markdown).includes(typedText(mine.markdown))
-  } catch { return false }
-}
+/** Whether `other` has all that somebody drew, set or typed in `ink` (electron/famdOwner.mjs). In doubt it does not. */
+const holdsInk = (other: Uint8Array, ink: Uint8Array): boolean => famdHolds(new TextDecoder().decode(other), new TextDecoder().decode(ink), { parseFamd, stripFamdPayload })
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
@@ -3326,6 +3316,8 @@ export class SyncEngine {
     if (!state) return
     const { files } = state
     const learning = this.inkPairsOf !== state
+    // Handwriting that waits to be sent on top of its delete has no hash until the server has it (`sha256: ''`): then what was kept says it.
+    const contentOf = (ink: string) => files[ink]?.contentSha256 || files[ink]?.sha256 || state.heldInk?.[ink]?.content || this.inkPairs.get(ink)?.content || null
     if (learning) { this.inkPairs.clear(); this.inkParted.clear() }
     this.inkPairsOf = state
     const old = state.oldInk ?? {}, pdfs = new Map<string, string>()
@@ -3334,15 +3326,18 @@ export class SyncEngine {
     for (const [ink, { at }] of Object.entries(old)) if (Date.now() - at > OLD_INK_MS && (!files[ink] || pdfs.has(ink))) delete old[ink]
     const parted = [...this.inkPairs].filter(([ink, { pdf }]) => pdfs.has(ink) ? pdfs.get(ink) !== pdf : files[ink])
     for (const [ink, before] of parted) {
-      const was = files[ink]?.contentSha256 || files[ink]?.sha256 || before.content
+      // Changed here and deleted elsewhere, and the app started again since: its content is read from the disk (`lookAtPdfs`). Until
+      // then the entry has none, so the state still says which PDF it was.
+      const was = contentOf(ink) ?? (files[ink] ? '' : null)
       // Of several PDFs one after the other, the first is the one it was made on.
-      if (!was || old[ink]?.content === was) continue
+      if (was === null || old[ink] && (!was || old[ink].content === was)) continue
       const own = !pdfs.has(ink) && [...this.inkPairs.keys()].some((other) => other !== ink && pdfs.has(other) && nameKey(other) === nameKey(ink) && folderKey(other.slice(0, other.lastIndexOf('/') + 1)) === folderKey(ink.slice(0, ink.lastIndexOf('/') + 1)))
       old[ink] = { pdf: before.pdf, content: was, at: Date.now(), ...(own ? { own: true as const } : {}) }
       this.inkParted.add(ink)
     }
     for (const ink of this.inkPairs.keys()) if (!pdfs.has(ink) && !files[ink]) this.inkPairs.delete(ink)
-    for (const [ink, pdf] of pdfs) this.inkPairs.set(ink, { pdf, content: files[ink]?.contentSha256 || files[ink]?.sha256 || this.inkPairs.get(ink)?.content || null })
+    for (const [ink, pdf] of pdfs) this.inkPairs.set(ink, { pdf, content: contentOf(ink) })
+    if (learning) for (const [ink, { content }] of Object.entries(old)) if (!content) this.inkParted.add(ink)
     if (Object.keys(old).length) state.oldInk = old
     else delete state.oldInk
     if (state.noteInk) {
@@ -5724,6 +5719,8 @@ export class SyncEngine {
       // uploaded again). Forgetting the base here made the push put the unchanged copy back on top of the tombstone,
       // and the deleted note came back on every device.
       if (remote?.deleted && remote.revision > base.revision && remote.revision > this.state.cursor) continue
+      // Kept here although it was deleted there, and not sent on top of that delete yet: the record is all that says so.
+      if (remote?.deleted && remote.revision === base.revision && !base.sha256) continue
       if (this.isPendingDelete(path)) continue
       delete this.state.files[path]
       reset += 1

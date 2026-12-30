@@ -845,6 +845,113 @@ try {
     assert.deepEqual(wrong, [], 'ended after a step and started again')
     for (const engine of [A, B]) engine.dispose()
   }
+  // Handwriting that was sent back to the others, and the app ends before the server has it (or before it knows so): the saved state has
+  // no hash of it then. Another PDF of the name comes after the next start. `sends` false: this device is offline for sending all the time.
+  const drawnAt = (famd, y, add = false) => { const { markdown, payload } = parseFamd(famd); const strokes = payload.ink.strokes.map((stroke) => ({ ...stroke, points: points.map((point) => ({ ...point, y })) })); return serializeFamd(markdown, { ...payload, ink: { ...payload.ink, strokes: add ? [...payload.ink.strokes, ...strokes] : strokes } }) }
+  await Promise.all([false, true].map(async (sends) => {
+    const id = sends ? '7' : '6', hostA = createHost(`a${id}`), hostB = createHost(`b${id}`), wrong = []
+    const A = createEngine(hostA, 'A'), B = createEngine(hostB, 'B')
+    const ready = (engine) => { engine.archivesAllowed = async () => true; engine.inkDeleteWaitMs = 0; return engine }
+    for (const [engine, how] of [[A, 'register'], [B, 'login']]) { await ready(engine).start(); await engine[how](`again${id}@example.com`, 'korrektes pferd batterie') }
+    const take = (name, ...kinds) => { for (const kind of kinds) if (hostA.files.delete(`S/${name}.${kind}`)) A.markGone(`S/${name}.${kind}`, []) }
+    const other = (name) => hostA.put(`S/${name}.pdf`, `%PDF-1.4 another ${name}`)
+    // name -> the steps of A, a pull of B after each; then the handwriting B has. `=` under the name, `*` in a copy, with where it was drawn: o(ld), m(eanwhile on B), n(ew PDF).
+    const SCENES = {
+      gesendet: [[(n) => take(n, 'md', 'famd'), other], '*o'],
+      nurtinte: [[(n) => take(n, 'famd'), other], '*o'],
+      zweipdf: [[(n) => take(n, 'md', 'famd'), other, (n) => hostA.put(`S/${n}.pdf`, `%PDF-1.4 a third ${n}`)], '*o'],
+      gleichespdf: [[(n) => take(n, 'md', 'famd')], '=o'],
+      neuetinte: [[(n) => take(n, 'md', 'famd'), (n) => { other(n); hostA.put(`S/${n}.famd`, drawnAt(inkOf(`ink-neu-${n}`), 0.9)) }], sends ? '*n *o' : '*o =n'],
+      // Drawn on B before it heard of the delete, so it is sent back as an edit. Deleted once more after the other PDF came.
+      weitergemalt: [[(n) => { take(n, 'famd'); hostB.put(`S/${n}.famd`, drawnAt(inkOf(`ink-${n}`), 0.4, true)) }, other, (n) => take(n, 'famd')], sends ? '*om' : '=om'],
+    }
+    const names = Object.keys(SCENES)
+    for (const name of names) { hostA.put(`S/${name}.md`, words(name)); hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`); hostA.put(`S/${name}.famd`, inkOf(`ink-${name}`)) }
+    for (const engine of [A, B, A, B]) await engine.syncNow()
+    const only = (host) => { host.net.hold = (method, route) => { if (method !== 'GET' && route.startsWith('/files')) throw new Error('only reading') } }
+    const saved = [], keep = () => { const host = createHost(`again${id}-${saved.length}`); hostB.copyTo(host); saved.push(host) }
+    if (!sends) only(hostB)
+    // Killed between the saved state and the upload, too.
+    else hostB.net.hold = (method, route) => { if (method !== 'GET' && route.startsWith('/files')) keep() }
+    hostB.onStep = keep
+    let twice = 0, asked = 0
+    for (let step = 0; step < 3; step += 1) {
+      for (const [name, [steps]] of Object.entries(SCENES)) steps[step]?.(name)
+      await A.syncNow(); await B.syncNow(); await B.syncNow()
+    }
+    hostB.onStep = () => undefined
+    if (sends) hostB.net.hold = null
+    const drawn = (text) => parseFamd(text).payload.ink.strokes.map((stroke) => ({ 0.1: 'o', 0.4: 'm', 0.9: 'n' })[stroke.points[0].y]).join('')
+    const see = (host) => Object.fromEntries(names.map((name) => [name, [...host.files.keys()].filter((path) => path.startsWith(`S/${name}`) && path.endsWith('.famd')).map((path) => (path.includes('(Konflikt') ? '*' : '=') + drawn(host.text(path))).sort().join(' ')]))
+    for (const [name, [, end]] of Object.entries(SCENES)) if (see(hostB)[name] !== end) wrong.push(`without a crash, ${name}: "${see(hostB)[name]}" instead of "${end}"`)
+    for (let from = 0; from < saved.length; from += 8) await Promise.all(saved.slice(from, from + 8).map(async (host, index) => {
+      const engine = ready(createEngine(host, 'B')); only(host)
+      const unsent = Object.values(JSON.parse(await host.readState(await host.vaultId())).files).some((base) => !base.sha256)
+      await engine.start()
+      // A state saved in the middle of the pull that brings the other PDF says at once what the handwriting was: a version before this one reads that too.
+      const { files: known, heldInk } = engine.state
+      if (heldInk?.['S/gesendet.famd'] && known['S/gesendet.pdf'] && !engine.state.oldInk?.['S/gesendet.famd']) {
+        const saves = structuredClone(engine.state)
+        engine.rememberPdfs(); known['S/gesendet.pdf'].sha256 = '0'.repeat(64); engine.rememberPdfs()
+        if (engine.state.oldInk?.['S/gesendet.famd']?.content !== heldInk['S/gesendet.famd'].content) wrong.push(`started again from step ${from + index + 1}: the state does not say what the handwriting was`)
+        engine.state = saves; asked += 1
+      }
+      for (let time = 0; time < 3; time += 1) await engine.syncNow()
+      const got = see(host), SEEN = Object.fromEntries(names.map((name) => [name, SCENES[name][1]]))
+      // Ended before it heard of the delete at all, it gets everything at once: a delete with other handwriting after it is an edit then,
+      // and what was drawn here meanwhile was drawn on the PDF before.
+      if (!sends && !unsent) { SEEN.neuetinte = '=n'; SEEN.weitergemalt = '*om' }
+      // Ended between the ordinary conflict copy and the state that knows of it: that copy is made once more.
+      if (got.neuetinte === '*o *o =n') { twice += 1; got.neuetinte = '*o =n'; }
+      for (const [name, end] of Object.entries(SEEN)) if (got[name] !== end) wrong.push(`ended after step ${from + index + 1} of ${saved.length}, ${name}: "${got[name]}" instead of "${end}"`)
+      engine.dispose()
+    }))
+    assert.ok(twice < 2, `${twice} conflict copies twice`)
+    assert.ok(asked > 0, 'handwriting that was kept')
+    assert.ok(saved.length > 10, `${saved.length} steps`)
+    assert.deepEqual(wrong, [], `sent back, ${sends ? 'then' : 'never'} on the server, ended and started again`)
+    for (const engine of [A, B]) engine.dispose()
+  }))
+  // Other handwriting comes while a delete waits: what lies here is kept beside it, whatever it is made of, unless the other file has all of it.
+  {
+    const hostA = createHost('a8'), hostB = createHost('b8'), wrong = []
+    const A = createEngine(hostA, 'A'), B = createEngine(hostB, 'B')
+    for (const [engine, how] of [[A, 'register'], [B, 'login']]) { engine.archivesAllowed = async () => true; engine.inkDeleteWaitMs = 60_000; await engine.start(); await engine[how]('kinds@example.com', 'korrektes pferd batterie') }
+    const bare = (text, rest = {}) => serializeFamd(text, { ...emptyFamdPayload(AT), ink: null, pdfFrame: 2, ...rest })
+    const link = (from) => ({ noteLinks: [{ id: 'link-1', sourcePath: from, targetPath: 'S/Ziel.md', page: 1, x: 0.2, y: 0.3, style: 'arrow', label: 'Ziel' }] })
+    const box = { textFields: [{ id: 'box-1', page: 1, x: 0.1, y: 0.1, width: 0.3, fontSize: 16, text: 'Feld', updatedAt: 5 }] }
+    const line = '<!-- fanotes-ink:draw-web -->\n', sheet = '<!-- fanotes-worksheet:sheet-1 -->\n', mark = '<!-- fanotes-pdf-marks-v1\n[{"id":"m1","page":1,"quote":"Kern","kind":"highlight"}]\n-->\n'
+    // name -> the file here, whether a copy is wanted, and the other file (else new strokes alone).
+    const KINDS = {
+      Strich: [inkOf('ink-alt'), 1],
+      // All that the web app writes for a PDF: the strokes are in the record this line names.
+      Webzeile: [bare(line), 1],
+      Blatt: [bare(sheet), 1],
+      Verweis: [bare('', link('S/Verweis.pdf')), 1],
+      Markiert: [bare(mark), 1],
+      Feld: [bare('', box), 1],
+      Neueres: [bare(line).replace('fanotes-famd:v1', 'fanotes-famd:v3').replaceAll('fanotes-famd-v1', 'fanotes-famd-v3'), 1],
+      Statistik: [bare(''), 0],
+      // The other file has all of it, only written otherwise: no copy.
+      Alles: [bare(`${line}${sheet}${mark}`, { ...link('S/Alles.pdf'), ...box }), 0, (() => { const { payload } = parseFamd(drawnAt(inkOf('ink-neu'), 0.9)); return serializeFamd(`<!--fanotes-ink:draw-web-->\n${mark}\n${sheet}`, { ...payload, ...link('S/anders.pdf'), ...box }) })()],
+      Zeileeingebettet: [inkOf('draw-web', line), 0, drawnAt(inkOf('draw-web', ''), 0.9, false) && (() => { const { payload } = parseFamd(inkOf('draw-web', '')); const { payload: more } = parseFamd(drawnAt(inkOf('draw-web', ''), 0.9)); return serializeFamd('', { ...payload, ink: { ...payload.ink, strokes: [...payload.ink.strokes, ...more.ink.strokes] } }) })()],
+    }
+    for (const [name, [famd]] of Object.entries(KINDS)) { hostA.put(`S/${name}.md`, words(name)); hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`); hostA.put(`S/${name}.famd`, famd) }
+    for (const engine of [A, B, A, B]) await engine.syncNow()
+    for (const [name, [famd]] of Object.entries(KINDS)) assert.equal(hostB.text(`S/${name}.famd`), famd, name)
+    for (const name of Object.keys(KINDS)) for (const kind of ['md', 'famd']) { hostA.files.delete(`S/${name}.${kind}`); A.markGone(`S/${name}.${kind}`, []) }
+    await A.syncNow(); await B.syncNow()
+    for (const [name, [, , next]] of Object.entries(KINDS)) hostA.put(`S/${name}.famd`, next ?? drawnAt(inkOf(`ink-neu-${name}`), 0.9))
+    for (const engine of [A, B, A, B, A]) await engine.syncNow()
+    for (const [name, [famd, wanted, next]] of Object.entries(KINDS)) for (const [device, host] of [['A', hostA], ['B', hostB]]) {
+      const copies = [...host.files.keys()].filter((path) => path.startsWith(`S/${name} (Konflikt`)).map((path) => host.text(path))
+      if (copies.length !== wanted) wrong.push(`${name}, ${device}: ${copies.length} copies instead of ${wanted}`)
+      if (copies.some((text) => stripFamdPayload(text) !== stripFamdPayload(famd) || (name !== 'Neueres' && JSON.stringify(parseFamd(text).payload.noteLinks ?? []) !== JSON.stringify(parseFamd(famd).payload.noteLinks ?? [])))) wrong.push(`${name}, ${device}: the copy lacks something`)
+      if (host.text(`S/${name}.famd`) !== (next ?? drawnAt(inkOf(`ink-neu-${name}`), 0.9))) wrong.push(`${name}, ${device}: the other file is not there`)
+    }
+    assert.deepEqual(wrong, [], 'what waits for its delete is kept beside other handwriting')
+    for (const engine of [A, B]) engine.dispose()
+  }
   console.log('check-sync-famd-owner: ok')
 } finally {
   await vite.close()
