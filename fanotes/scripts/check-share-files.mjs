@@ -131,6 +131,7 @@ try {
 
   // ── share.ts: owner key, file upload once, extras ───────────────────────
   shareFiles.enableShareFiles()
+  await (await import('./lib/share-pdf-owner.mjs')).checkPdfOwner({ share, shareFiles, vite, origin, stroke, ok })
   const entry = await shareFiles.describeShareFile('Mathe/Blatt.pdf').catch(() => null)
   void entry
   const hash = createHash('sha256').update(PDF).digest('hex')
