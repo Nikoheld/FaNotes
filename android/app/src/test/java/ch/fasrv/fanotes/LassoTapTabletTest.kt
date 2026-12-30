@@ -236,6 +236,11 @@ class LassoTapTabletTest {
 
     @Test fun aPalmThatTookTheInkAlongGivesItBackToThePen() {
         val page = page(bar(0.4, 0.2))
+        val session = page.ink.session!!
+        session.selectIndices(setOf(0))
+        session.deleteSelection(isoNow())
+        assertTrue(session.undo())
+        val changes = session.changeCount
         tap(page, 0.45, 0.2)
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3))
         clock = SystemClock.uptimeMillis()
@@ -248,6 +253,35 @@ class LassoTapTabletTest {
         send(page, MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), listOf(palm, Triple(1, pen, screen(page, 0.2, 0.3))), down)
         assertEquals("back at its place", 0.4, left(page, 0), 1e-9)
         send(page, MotionEvent.ACTION_CANCEL, listOf(palm, Triple(1, pen, screen(page, 0.2, 0.3))), down)
+        assertEquals(changes, session.changeCount)
+        assertFalse(session.canUndo)
+        assertTrue(session.redo())
+        assertTrue(strokes(page).isEmpty())
+        assertFalse(session.canRedo)
+    }
+
+    @Test fun cancellingATurnInTheSplitLeavesTheRedoAlone() {
+        val page = page(bar(0.4, 0.2))
+        page.ink.splitPane = true
+        val session = page.ink.session!!
+        session.selectIndices(setOf(0))
+        session.deleteSelection(isoNow())
+        assertTrue(session.undo())
+        session.selectIndices(setOf(0))
+        val before = strokes(page)
+        val handle = InkSurfaceView::class.java.getDeclaredMethod("rotateHandlePoint").apply { isAccessible = true }.invoke(page.ink) as Pair<*, *>
+        val start = handle.first as Float to handle.second as Float
+        clock = SystemClock.uptimeMillis()
+        val down = clock
+        send(page, MotionEvent.ACTION_DOWN, listOf(Triple(0, finger, start)), down)
+        val turned = Triple(0, finger, start.first + 50f to start.second)
+        send(page, MotionEvent.ACTION_MOVE, listOf(turned), down)
+        assertTrue(strokes(page).first().points.first().y != 0.2)
+        send(page, MotionEvent.ACTION_CANCEL, listOf(turned), down)
+        assertEquals(before, strokes(page))
+        assertEquals(setOf(0), held(page))
+        assertTrue(session.redo())
+        assertTrue(strokes(page).isEmpty())
     }
 
     @Test fun inkOnATextBoxIsDraggedAndATapOpensTheBox() {
