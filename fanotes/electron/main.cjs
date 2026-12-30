@@ -6114,7 +6114,15 @@ function registerUnsavedHandlers() {
     if (!isPlainObject(report) || !win) return null
     if (report.stage === 'saving') {
       // Saves that still run, or text of a paused tab: kept in memory for the case that the window hangs.
-      if (win === mainWindow) closeSnapshot = report
+      if (win === mainWindow) {
+        closeSnapshot = report
+        // A slow insertion can still be handing strokes to the new board. Keep the native choice to wait or quit.
+        if (report.waitingForInsert === true && closeFallbackTimer && !sessionEnding) {
+          clearTimeout(closeFallbackTimer)
+          closeFallbackTimer = null
+          scheduleCloseWarning(60_000)
+        }
+      }
       return null
     }
     // The main window is closing and asked its pop-out to save: what failed is captured and asked about once, there.
@@ -6338,7 +6346,7 @@ async function showCloseWarning(windowForDialog, cycle) {
   scheduleCloseWarning()
 }
 
-function scheduleCloseWarning() {
+function scheduleCloseWarning(delay = CLOSE_WARNING_DELAY_MS) {
   if (
     closeFallbackTimer ||
     closeWarningDialogOpen ||
@@ -6355,7 +6363,7 @@ function scheduleCloseWarning() {
   const timer = setTimeout(() => {
     if (closeFallbackTimer === timer) closeFallbackTimer = null
     void showCloseWarning(windowForDialog, cycle)
-  }, CLOSE_WARNING_DELAY_MS)
+  }, delay)
   closeFallbackTimer = timer
 }
 

@@ -39,6 +39,10 @@ export type CloseGuard = {
 const SNAPSHOT_AFTER_MS = 5_000
 const SNAPSHOT_AFTER_SESSION_MS = 700
 
+function reportSnapshot(snapshot: NonNullable<Options['snapshot']>) {
+  try { void window.fanotes.unsaved?.report({ ...snapshot(), stage: 'saving' }).catch(() => undefined) } catch { /* the saves go on */ }
+}
+
 export function useCloseGuard(options: Options): CloseGuard {
   const [active, setActive] = useState(false)
   const [summary, setSummary] = useState<UnsavedSummary | null>(null)
@@ -64,9 +68,7 @@ export function useCloseGuard(options: Options): CloseGuard {
     progress.current = true
     setActive(true)
     const { snapshot, flush, afterSaved } = optionsRef.current
-    const late = snapshot ? window.setTimeout(() => {
-      try { void api.unsaved?.report({ ...snapshot(), stage: 'saving' }).catch(() => undefined) } catch { /* the saves go on */ }
-    }, request.sessionEnding ? SNAPSHOT_AFTER_SESSION_MS : SNAPSHOT_AFTER_MS) : 0
+    const late = snapshot ? window.setTimeout(() => reportSnapshot(snapshot), request.sessionEnding ? SNAPSHOT_AFTER_SESSION_MS : SNAPSHOT_AFTER_MS) : 0
     let failure: CloseFailure | null
     try {
       failure = await flush(request)
@@ -105,8 +107,12 @@ export function useCloseGuard(options: Options): CloseGuard {
   }, [progress, reset])
 
   useEffect(() => window.fanotes?.onBeforeClose?.((request) => {
-    if (progress.current) return
-    void run(request ?? {})
+    if (!progress.current) void run(request ?? {})
+    // Logoff can overtake a long close. Main takes the window in three seconds, before the next ordinary snapshot.
+    else if (request?.sessionEnding && optionsRef.current.snapshot) {
+      const snapshot = optionsRef.current.snapshot
+      window.setTimeout(() => reportSnapshot(snapshot), SNAPSHOT_AFTER_SESSION_MS)
+    }
   }), [progress, run])
 
   const retry = useCallback(() => {
