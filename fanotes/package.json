@@ -446,6 +446,7 @@
     "check:android-recognition-host": "node scripts/check-android-recognition-host.mjs",
     "check:android-section-fixtures": "node scripts/check-android-section-fixtures.mjs",
     "check:math-corrector": "node scripts/check-math-corrector.mjs",
+    "check:formula-layout": "node scripts/check-formula-layout.mjs",
     "check:enhanced-math": "node scripts/check-enhanced-math.cjs",
     "check:efficiency": "node scripts/check-efficiency.mjs",
     "check:startup-critical-path": "node scripts/check-startup-critical-path.cjs",
