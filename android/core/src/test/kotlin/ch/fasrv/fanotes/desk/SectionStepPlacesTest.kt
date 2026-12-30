@@ -202,6 +202,52 @@ class SectionStepPlacesTest {
         }
     }
 
+    /** Sections, some inside others, folded and opened in any order until all are open; then moved anywhere, and every step undone and redone. */
+    @Test fun aMoveOutlivesAnyNumberOfFoldsAtItsHeight() {
+        var moved = 0; var elsewhere = 0
+        for (seed in 1..900) {
+            val random = kotlin.random.Random(seed)
+            val page = Page(ink = (0 until 6).map { line(0.05 + it * 0.15) } + if (seed % 3 == 0) listOf(margin(0.02, 0.93)) else emptyList())
+            for (y in listOf(270.0, 810.0, 1350.0)) page.insert(y)
+            val inside = random.nextDouble(0.25, 0.95)
+            if (seed % 2 == 0 && insertSubsectionWithPictures(page.doc, inside).changed) page.edit { doc, pictures, boxes -> insertSubsectionWithPictures(doc, inside, pictures, textBoxes = boxes) }
+            val bands = sectionsOf(page.doc).map { it.top * page.doc.sourceHeight to it.bodyTop * page.doc.sourceHeight }.sortedBy { it.first }
+            fun home(y: Double) = bands.indexOfLast { it.first <= y }.takeIf { it >= 0 && y >= bands[it].second }
+            fun spot(): Double { while (true) { val y = random.nextDouble(5.0, page.doc.sourceHeight - 200); if (home(y) != null) return y } }
+            for (id in listOf("one", "two", "still")) page.add(id, spot())
+            fun places() = page.boxes.associate { it.id to page.box(it.id) } + page.sheets.associate { "${it.id} picture" to page.picture(it.id) }
+            val layout = Triple(places(), page.doc.sourceHeight, page.doc.strokes.map { it.bounds().toList() })
+            var steps = 0
+            fun toggle(id: String) { page.toggle(id); steps++ }
+            repeat(1 + random.nextInt(6)) { toggle(sectionsOf(page.doc).random(random).id) }
+            while (true) toggle((sectionsOf(page.doc).firstOrNull { it.collapsed } ?: break).id)
+            fun near(a: Map<String, BoxPlace>, b: Map<String, BoxPlace>) = a.all { (id, at) -> at.near(b.getValue(id)) }
+            // An empty body opens one px high: such a page really is another one.
+            if (page.doc.sourceHeight != layout.second || !near(layout.first, places())) continue
+            for (id in listOf("one", "two")) { val was = home(page.box(id).top); page.drag(id, spot()); moved++; if (home(page.box(id).top) != was) elsewhere++ }
+            val meant = places()
+            repeat(2) {
+                repeat(steps) { page.undo() }; assertTrue(near(meant, places()), "seed $seed undone: $meant, ${places()}")
+                repeat(steps) { page.redo() }; assertTrue(near(meant, places()), "seed $seed redone: $meant, ${places()}")
+            }
+        }
+        assertTrue(moved > 200 && elsewhere > 100, "$moved $elsewhere")
+    }
+
+    /** Put into a section that is folded away in the steps undone: shown meanwhile, and back where the user put it. */
+    @Test fun whatIsShownForWantOfItsPlaceKeepsItsHome() {
+        val page = Page(ink = listOf(line(0.1), line(0.45), line(0.8)))
+        val one = page.insert(300.0); val two = page.insert(1100.0)
+        val body = sectionsOf(page.doc).first { it.id == one }.bodyTop * page.doc.sourceHeight
+        page.add("b", sectionsOf(page.doc).first { it.id == two }.bodyTop * page.doc.sourceHeight + 200)
+        page.toggle(one); page.toggle(two); page.toggle(one); page.toggle(two)
+        page.drag("b", body + 60)
+        repeat(3) { page.undo() }
+        assertTrue(page.shown("b"))
+        page.undo(); page.assertAt("b", 90.0, body + 60, "undone")
+        repeat(4) { page.redo() }; page.assertAt("b", 90.0, body + 60, "redone")
+    }
+
     @Test fun aWidthAtTheLimitIsKept() {
         for (width in listOf(0.12, 0.92, 0.5)) for (grown in listOf(false, true)) {
             val page = Page("low" to 1000.0)
@@ -248,7 +294,7 @@ class SectionStepPlacesTest {
         val (page, _) = opened()
         val turns = page.boxTurns()
         val place = BoxPlace(90.0, 900.0, 270.0)
-        fun over(folds: Set<String>, turns: SectionTurns) = placeOverStep(place, null, null, false, null, null, 32.0, turns, true, folds, sheet, sheet)
+        fun over(folds: Set<String>, turns: SectionTurns) = placeOverStep(place, SectionTurns.Landing(place.top), null, null, null, null, false, null, 32.0, turns, true, folds, sheet, sheet)
         assertEquals(place, over(emptySet(), turns).place); assertEquals(null, over(emptySet(), turns).fold)
         assertNotEquals(null, over(sectionsOf(page.doc).mapTo(HashSet()) { it.id }, turns).fold)
         assertEquals(place, over(emptySet(), SectionTurns.NONE).place)

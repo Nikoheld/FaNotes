@@ -22,6 +22,8 @@ class SectionTextBoxHistory(private val limit: Int = 50) {
     /** The boxes on both sides; undo and redo renew them, as the ink session does with the page. */
     private class Step(var before: BoxSide, var after: BoxSide, val turns: SectionTurns)
 
+    /** What the last step, undo or redo left: it knows the homes of those shown elsewhere. */
+    private var last: BoxSide? = null
     private val undo = ArrayDeque<Entry>()
     private val redo = ArrayDeque<Entry>()
 
@@ -32,6 +34,7 @@ class SectionTextBoxHistory(private val limit: Int = 50) {
         this.key = key
         undo.clear()
         redo.clear()
+        last = null
     }
 
     /**
@@ -49,9 +52,11 @@ class SectionTextBoxHistory(private val limit: Int = 50) {
      * that moved no box: the user can still drag one out of the section it opened.
      */
     fun record(session: InkSession, fields: List<NoteTextField>, edit: SectionPicturesEdit) {
-        val before = SheetFrame(session.pageBehind ?: return)
+        val before = BoxSide.of(session.pageBehind ?: return, fields, last)
         val after = noteTextFieldsAfterSectionMoves(fields, edit.textBoxMoves, edit.document.sourceWidth, edit.document.sourceHeight)
-        add(moved(session.undoStamp, fields, after, Step(BoxSide(before, fields), BoxSide(SheetFrame(edit.document), after), edit.turns)))
+        val now = BoxSide.of(edit.document, after)
+        add(moved(session.undoStamp, fields, after, Step(before, now, edit.turns)))
+        last = now
     }
 
     private fun moved(inkStamp: Long, before: List<NoteTextField>, after: List<NoteTextField>, step: Step?): Entry {
@@ -98,11 +103,11 @@ class SectionTextBoxHistory(private val limit: Int = 50) {
 
     private fun over(step: Step, back: Boolean, left: InkDocument, session: InkSession, fields: List<NoteTextField>): Map<String, Place> {
         val to = session.document
-        val next = if (back) boxesOverStep(fields, step.after, step.before, step.turns, true, left, to) else boxesOverStep(fields, step.before, step.after, step.turns, false, left, to)
-        val was = BoxSide(SheetFrame(left), fields)
-        val now = BoxSide(SheetFrame(to), next.fields)
-        step.before = if (back) now else was
-        step.after = if (back) was else now
+        val now = BoxSide.of(left, fields, last)
+        val next = boxesOverStep(fields, now, if (back) step.after else step.before, if (back) step.before else step.after, step.turns, back, to)
+        step.before = if (back) next.side else now
+        step.after = if (back) now else next.side
+        last = next.side
         session.updateDocument(withFolded(to, next.folds, emptyMap()))
         return next.fields.associate { it.id to Place(it.y, it.aspect, it.x, it.width) }
     }

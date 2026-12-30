@@ -30,9 +30,9 @@ class PageStep(var before: BoxSide, var after: BoxSide, private val turns: Secti
         }
     }
 
-    /** [now], the boxes on the page [from], as they lie on the other side of the step, on the page [to]: core's rule for both apps. */
-    fun boxes(now: List<NoteTextField>, back: Boolean, from: InkDocument, to: InkDocument): BoxesOverStep =
-        boxesOverStep(now, if (back) after else before, if (back) before else after, turns, back, from, to)
+    /** The boxes [fields], [now], as they lie on the other side of the step, on the page [to]: core's rule for both apps. */
+    fun boxes(fields: List<NoteTextField>, now: BoxSide, back: Boolean, to: InkDocument): BoxesOverStep =
+        boxesOverStep(fields, now, if (back) after else before, if (back) before else after, turns, back, to)
 }
 
 /**
@@ -43,7 +43,14 @@ class PageSteps {
     private val steps = LinkedHashMap<Long, PageStep>()
 
     operator fun get(id: Long): PageStep? = steps[id]
-    fun clear() = steps.clear()
+    fun clear() { steps.clear(); last = null }
+
+    /** The boxes as the last step, undo or redo left them. */
+    private var last: BoxSide? = null
+    fun left(side: BoxSide) { last = side }
+
+    /** The boxes [fields] on [page] now, with their homes. */
+    fun now(page: InkDocument, fields: List<NoteTextField>): BoxSide = BoxSide.of(page, fields, last)
 
     /**
      * The new step [id]. Those the ink no longer [holds] go: a new step or stroke ended their redo, or the ink history let go
@@ -52,5 +59,6 @@ class PageSteps {
     fun add(id: Long, step: PageStep, holds: (Long) -> Boolean) {
         steps.keys.removeAll { !holds(it) }
         steps[id] = step
+        last = step.after
     }
 }

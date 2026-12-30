@@ -36,7 +36,7 @@ class SectionTurns internal constructor(private val turns: List<Turn>) {
                 if (!reaches(y, turn.top)) continue
                 if (turn.opens != back) y += height
                 else if (reaches(y, turn.bottom)) y -= height
-                else return Landing(y, turn.section, ((y - turn.top) / height).coerceIn(0.0, 1.0))
+                else return Landing(0.0, turn.section, ((y - turn.top) / height).coerceIn(0.0, 1.0))
             }
             is Order -> turn.bands.firstOrNull { band ->
                 val moved = if (back) band.by else 0.0

@@ -245,6 +245,45 @@ class SectionUndoTest {
         assertEquals("reopened", meant, reopen(editor, "Opened").boxes())
     }
 
+    @Test fun aBoxMovedAfterSeveralFoldsKeepsItsHeightThroughAllUndos() {
+        for ((n, case) in listOf(Triple(500.0, 700.0, "aabb"), Triple(500.0, 700.0, "abab"), Triple(1600.0, 1520.0, "bb"), Triple(1600.0, 1100.0, "bb"), Triple(1600.0, 100.0, "aabb"), Triple(1600.0, 100.0, "abab")).withIndex()) {
+            val (from, to, folds) = case
+            val editor = open("Folds$n", two(), listOf(box("x", from / 1800, "x")))
+            folds.forEach { editor.toggleSection(it.toString()) }
+            assertEquals(px(from), editor.boxes().single()[2])
+            editor.dragBox("x", to)
+            val meant = editor.boxes()
+            repeat(2) {
+                repeat(folds.length) { editor.undo() }; assertEquals("$case undone", meant, editor.boxes())
+                repeat(folds.length) { editor.redo() }; assertEquals("$case redone", meant, editor.boxes())
+            }
+            repeat(folds.length) { editor.undo() }
+            assertEquals("$case reopened", meant, reopen(editor, "Folds$n").boxes())
+        }
+    }
+
+    /** Sections folded and opened in any order until the page is as it was; then boxes moved anywhere, and every step undone and redone. */
+    @Test fun boxesMovedAfterAnyFoldsKeepTheirHeight() {
+        var moved = 0
+        for (seed in 1..30) {
+            val random = kotlin.random.Random(seed)
+            val editor = open("Any$seed", two(), (1..4).map { box("b$it", random.nextDouble(0.1, 0.9), "b$it") })
+            val before = editor.page()
+            var steps = 0
+            fun toggle(id: String) { editor.toggleSection(id); steps++ }
+            repeat(1 + random.nextInt(5)) { toggle(listOf("a", "b").random(random)) }
+            while (true) toggle((sectionsOf(editor.doc()).firstOrNull { it.collapsed } ?: break).id)
+            if (editor.page() != before) continue
+            for (i in 1..3) { editor.dragBox("b$i", random.nextDouble(10.0, 1650.0)); moved++ }
+            val meant = editor.boxes()
+            repeat(2) {
+                repeat(steps) { editor.undo() }; assertEquals("$seed undone", meant, editor.boxes())
+                repeat(steps) { editor.redo() }; assertEquals("$seed redone", meant, editor.boxes())
+            }
+        }
+        assertTrue("$moved", moved > 40)
+    }
+
     /** Made narrow by the user, a title's box is no longer as the dissolve made it: the undo leaves it. */
     @Test fun aTitlesBoxMadeNarrowStaysThroughTheUndo() {
         val editor = open("NarrowTitle", two())
