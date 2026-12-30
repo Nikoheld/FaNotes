@@ -19,7 +19,7 @@ const { ok, failed, count } = createReporter()
 const { emptyFamdPayload, parseFamd, serializeFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
 
 const AT = '2026-11-24T10:00:00.000Z'
-const profile = createProfile('late-lists-', { autosaveDelay: 300, experimentalNoteBackup: true })
+const profile = createProfile('late-lists-', { storiesEnabled: true, autosaveDelay: 300, experimentalNoteBackup: true })
 const at = (name) => path.join(profile.vault, name)
 const stroke = (y, color) => ({ id: `s-${color.slice(1)}`, tool: 'pen', color, size: 3, points: [0.2, 0.3, 0.4, 0.5].map((x) => ({ x, y, pressure: 0.5, t: 0 })) })
 const inkOf = (...strokes) => ({ schemaVersion: 1, title: 'Handschrift', paperStyle: 'lines', sourceWidth: 900, sourceHeight: 1273, createdAt: AT, updatedAt: AT, strokes })

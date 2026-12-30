@@ -1,3 +1,4 @@
+import { originalPath } from '../../electron/windowsNames.mjs'
 import { type CSSProperties, useMemo } from 'react'
 import {
   ArrowUpRight,
@@ -510,7 +511,7 @@ export function VaultOverview({
                     <button
                       className="vault-overview__recent-item"
                       key={tab.path}
-                      title={tab.path}
+                      title={originalPath(tab.path)}
                       data-path={tab.path}
                       type="button"
                       onClick={() => openAndClose(tab.path)}

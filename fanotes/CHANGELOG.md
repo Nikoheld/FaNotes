@@ -1,5 +1,15 @@
 # Änderungsverlauf
 
+## 2026.12.2-beta.8
+
+- Notes and folders with characters like "?" or ":" in their name now sync to Windows. Your other devices keep the original name. (#2489)
+- Stories are now optional: turn them on in Settings under Editor. Stories you already have stay in your file list and open as before. The command list no longer picks a command just because the mouse rests on it. (#2488)
+- Converting a handwritten page now handles columns, boxed notes, sketches and formulas: the text comes in reading order, with fractions, exponents and roots. (#2487)
+- The 3D models of drawing tablets and pens now show the real shapes, keys, rings and dials of each device, and six more tablets are included. (#2486)
+- PDF form fields are on by default. You can type beside short numbered or lettered exercises even without printed answer lines. (#2485)
+- Pin files and folders to the top of their folder, including the top level of your vault. (#2484)
+- In Kanti+, a new event starts in the calendar you used last, and no longer in a hidden one. (#2483)
+
 ## 2026.12.2-beta.7
 
 - Android: When notes are converted, handwriting stays with its note even if another program changed the text and a PDF has the same name. (#2479)

@@ -1,5 +1,7 @@
 'use strict'
 
+const { hiddenEntry } = require('./windowsNames.mjs')
+
 // The importer for old-format notes (docs/FANOTE_FORMAT.md 11.6): loose .md/.markdown, .famd, .pdf (+ .famd) and
 // .story folders found in a vault become .fanote archives. It is the one reader of loose notes that stays for a few
 // stables after the conversion (fanote-convert.cjs) is gone; that file takes its helpers from here.
@@ -138,7 +140,7 @@ const createLocator = async (root, rawMap = {}) => {
 }
 
 /** Names that are never notes: hidden files, lock files, temp files. */
-const skippedName = (name) => name.startsWith('.') || name.startsWith('~$') || /\.(?:tmp|part|crdownload|lock)$/iu.test(name) || name.endsWith('~')
+const skippedName = (name) => hiddenEntry(name) || name.startsWith('~$') || /\.(?:tmp|part|crdownload|lock)$/iu.test(name) || name.endsWith('~')
 
 const newMigrationId = () => crypto.randomBytes(16).toString('hex')
 

@@ -120,7 +120,7 @@ const boot = async () => {
     const settings = { vaultSync: false }
     device.engine = new SyncEngine(new SyncApi(ORIGIN))
     device.engine.attach(device.host, {
-      platform: 'linux', deviceName: () => device.name, automatic: () => false,
+      platform: device.platform, deviceName: () => device.name, automatic: () => false,
       vaultSync: () => settings.vaultSync, setVaultSync: () => undefined, onApplied: () => undefined,
     })
     device.shares = new UserShareManager(device.engine, new SyncApi(ORIGIN))
@@ -138,7 +138,7 @@ const boot = async () => {
     for (const share of device.shares.getState().shares) await device.shares.syncShare(share.id)
   }
   const device = async (name, username, roots = ['/a', '/b'], options = {}) => {
-    const self = { name, host: createHost(roots), told: [], gone: [] }
+    const self = { name, platform: options.platform ?? 'linux', host: createHost(roots), told: [], gone: [] }
     self.settle = () => idle(self)
     /** Saved in the app: the share manager hears of it and pushes after its pause. */
     self.saved = async () => { self.engine.notifyLocalChange(); await sleep(1_700); await idle(self) }
@@ -206,6 +206,46 @@ const FOLDER = {
 }
 
 const scenes = {
+  async 'Windows aliases in a two-way share'({ device }) {
+    const anna = await device('anna', 'Anna_F')
+    const ben = await device('ben', 'Ben_K', ['/a'], { platform: 'win32' })
+    const name = 'Plan?/Mond?.md'
+    anna.host.put('/a', name, 'Nacht am See')
+    const id = await anna.shares.share({ path: 'Plan?', kind: 'folder', username: 'Ben_K', permission: 'edit' })
+    await ben.settle()
+    await ben.shares.respond(id, true)
+    await anna.settle()
+    await ben.settle()
+    const received = ben.shares.firstNotePath(id)
+    assert.ok(received?.endsWith('/.fnw-Mond？.md'), received)
+    assert.equal(ben.host.text('/a', received), 'Nacht am See')
+    const saved = [...ben.host.state.values()].map((raw) => JSON.parse(raw)).find((value) => value.shares?.[id]?.windowsFiles)
+    assert.deepEqual(saved.shares[id].files, {}, 'a downgrade cannot take a hidden alias for a deletion')
+    await ben.restart()
+    ben.host.put('/a', received, 'Nacht am See, Vollmond')
+    await ben.settle()
+    await anna.settle()
+    assert.deepEqual(anna.host.all('/a'), [name + ': Nacht am See, Vollmond'])
+  },
+  async 'Windows shares an original note name and receives edits'({ device }) {
+    const anna = await device('anna', 'Anna_F', ['/a'], { platform: 'win32' })
+    const ben = await device('ben', 'Ben_K')
+    const name = '.fnw-Plan？/.fnw-Mond？.md'
+    anna.host.put('/a', name, 'Nacht am See')
+    const id = await anna.shares.share({ path: name, kind: 'note', username: 'Ben_K', permission: 'edit' })
+    await ben.settle()
+    await ben.shares.respond(id, true)
+    await anna.settle()
+    await ben.settle()
+    const received = ben.shares.firstNotePath(id)
+    assert.ok(received?.endsWith('/Mond?.md'), received)
+    assert.equal(ben.host.text('/a', received), 'Nacht am See')
+    await anna.restart()
+    ben.host.put('/a', received, 'Nacht am See, Halbmond')
+    await ben.settle()
+    await anna.settle()
+    assert.deepEqual(anna.host.all('/a'), [name + ': Nacht am See, Halbmond'])
+  },
   async 'note: opening B leaves B alone'(app) {
     const { anna } = await setup(app)
     const before = anna.host.all('/b')
