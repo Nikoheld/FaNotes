@@ -119,7 +119,7 @@ private val INK_LINES = Regex("""<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->"
 private const val PDF_MARKS_COMMENT = "<!-- fanotes-pdf-marks-"
 
 private fun plain(text: String) = text.replace("\r\n", "\n").trim { it.isWhitespace() || it == '\uFEFF' }
-private fun typedText(text: String) = plain(text.replace(HIDDEN_COMMENT, ""))
+internal fun typedText(text: String) = plain(text.replace(HIDDEN_COMMENT, ""))
 internal fun inkLines(text: String) = INK_LINES.findAll(text).map { it.groupValues[1] }.toList()
 
 /** What the rule needs of a `.famd`. */
@@ -194,6 +194,14 @@ private fun factsOf(bytes: ByteArray): FamdFacts {
         marks = parsed != null && documentHasMarks(parsed.document) || filled("textFields") || filled("noteLinks") || annotations || PDF_MARKS_COMMENT in text ||
             ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(text).isNotEmpty(),
     )
+}
+
+/** Marks or typed words, or nobody can tell: what a person may miss when the `.famd` [bytes] is gone. */
+internal fun famdHoldsSomething(bytes: ByteArray): Boolean = try {
+    // A line that names a drawing counts too, as on the computer: the strokes can be beside the file.
+    factsOf(bytes).let { it.marks || inkLines(it.text).isNotEmpty() || typedText(it.text).isNotEmpty() }
+} catch (_: Exception) {
+    true
 }
 
 private fun textOfNote(io: VaultIo, path: String): String = readable(path) {

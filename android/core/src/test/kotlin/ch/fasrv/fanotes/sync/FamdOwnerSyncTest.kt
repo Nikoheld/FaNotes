@@ -200,9 +200,9 @@ class FamdOwnerSyncTest {
         w.store(w.a).rename("Blatt.md", "Notiz")
         w.a.engine.notifyLocalChange()
         w.settle()
-        // The computer keeps the file a minute longer beside the PDF that stays (11.6): what an arriving delete may take.
+        // The devices that get the delete keep the file beside the PDF that stays (11.6), and send it again after a minute.
         for ((name, files) in w.everywhere()) assertEquals(
-            listOf("Blatt (Konflikt h).famd", "Blatt.famd", "Blatt.pdf", "Notiz.famd", "Notiz.md").filter { it != "Blatt.famd" || name == "desktop" },
+            listOf("Blatt (Konflikt h).famd", "Blatt.famd", "Blatt.pdf", "Notiz.famd", "Notiz.md").filter { it != "Blatt.famd" || name == "desktop" || name == "B" },
             files.map { it.replace(Regex("Konflikt [0-9a-f]{8}"), "Konflikt h") }, name,
         )
         val copy = w.b.vault.walkFiles().single { it.path.startsWith("Blatt (Konflikt") }.path
@@ -244,8 +244,9 @@ class FamdOwnerSyncTest {
             w.settle()
             for (device in listOf(w.a, w.b)) {
                 val kept = visible(device.vault.walkFiles().map { it.path }).filter { it == "Blatt.famd" || it.startsWith("Blatt (Konflikt ") }
-                assertEquals(1, kept.size, what)
-                assertTrue(before.contentEquals(device.bytes(kept.single())), what)
+                // Unclear without a layout: the note took it and left a copy, and the other device keeps the file as well (11.6).
+                assertEquals(if (layout || device === w.a) 1 else 2, kept.size, what)
+                for (file in kept) assertTrue(before.contentEquals(device.bytes(file)), what)
                 if (layout) assertEquals("Blatt.famd", kept.single(), what)
                 assertNull(device.bytes("Blatt.md"), what)
             }
@@ -318,7 +319,7 @@ class FamdOwnerSyncTest {
     /**
      * A device with an older release beside a new one. Its rename and deletion of the PDF still take `X.famd` along, also the
      * note's: the sync cannot tell that from the user's wish. What is left of the handwriting is then in the older device's
-     * trash (unless it deleted for good) and in the note's drawing record; a device that gets the deletion keeps no copy.
+     * trash (unless it deleted for good), in the note's drawing record, and in the trash of a device that gets the deletion.
      */
     @Test
     fun anOlderReleaseDeletingThePdfStillTakesTheNotesFileAndTheNoteShowsItsRecord() {
@@ -331,7 +332,7 @@ class FamdOwnerSyncTest {
         w.b.engine.notifyLocalChange()
         w.settle()
         assertNull(w.a.bytes("Blatt.famd"))
-        assertEquals(emptyList(), w.store(w.a).listTrash(), "a deletion that arrives by sync leaves no trash entry here")
+        assertEquals(listOf("Blatt.famd"), w.store(w.a).listTrash().map { it.path }, "a deletion that arrives by sync never ends handwriting for good")
         assertNotNull(w.a.bytes(record), "the drawing record stays")
         assertEquals(1, w.store(w.a).readNote("Blatt.md").document.strokes.size, "the note still shows its drawing, from the record")
     }

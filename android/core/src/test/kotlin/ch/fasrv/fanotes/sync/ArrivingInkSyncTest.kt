@@ -1,0 +1,397 @@
+package ch.fasrv.fanotes.sync
+
+import ch.fasrv.fanotes.famd.emptyFamdPayload
+import ch.fasrv.fanotes.famd.parseFamd
+import ch.fasrv.fanotes.famd.serializeFamd
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.parseJson
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.TestInstance
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * A delete of `X.famd` that arrives from another device (FANOTE_FORMAT.md 11.6, points 1 to 13), with the real server. B is the
+ * device that deletes, the way the versions before this did it: the handwriting of the PDF goes along with the note. A receives.
+ * Made-up data.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class ArrivingInkSyncTest {
+    private var driver: DesktopDriver? = null
+    private lateinit var temp: Path
+    private val opened = mutableListOf<AutoCloseable>()
+    private val counter = AtomicInteger()
+    private val password = "korrektes Pferd Batterie Äpfel"
+    private fun pdf(what: String = "one") = "%PDF-1.7\n% $what\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n".toByteArray()
+
+    @BeforeAll
+    fun startDriver() {
+        val missing = DesktopDriver.unavailableReason()
+        if (missing != null && System.getenv("FANOTES_CROSS_SYNC") == "required") throw AssertionError("cannot run: $missing")
+        assumeTrue(missing == null, "skipped: $missing")
+        temp = Files.createTempDirectory("fanotes-arriving-ink-")
+        driver = DesktopDriver.start()
+    }
+
+    @AfterAll
+    fun stopDriver() {
+        opened.asReversed().forEach { runCatching { it.close() } }
+        driver?.close()
+        if (::temp.isInitialized) temp.toFile().deleteRecursively()
+    }
+
+    private fun unique(prefix: String) = "$prefix${counter.incrementAndGet()}${System.nanoTime() % 100_000}"
+
+    private inner class World(vararg files: Pair<String, ByteArray>) {
+        val laptop = Desktop(driver!!, unique("Laptop"), "linux")
+        private val username = unique("ada.").also { laptop.createAccount(it, password); laptop.setVaultSync(true) }
+        val a = device("A")
+        val b = device("B")
+        fun device(name: String) =
+            AndroidDevice(driver!!.origin, unique(name), "android", temp.resolve(unique("d")), mergeBases = true).also { opened += it; it.login(username, password) }
+
+        init {
+            for ((path, bytes) in files) b.put(path, bytes)
+            settle()
+        }
+
+        fun settle() { repeat(3) { b.sync(); a.sync() } }
+
+        /** What an older version did on B: these files are gone there, all told to its sync. */
+        fun gone(vararg paths: String) {
+            for (path in paths) b.vault.delete(path)
+            b.engine.goneHere(paths.toList())
+            b.engine.notifyLocalChange()
+        }
+
+        /** What a new device is given: the account's state. */
+        fun server(): AndroidDevice = device("N").also { it.sync(); it.sync() }
+    }
+
+    private fun ink(vararg strokes: String, words: String = "", id: String = "ink-p", layout: Boolean = true) = serializeFamd("$words<!-- fanotes-ink:$id -->\n", emptyFamdPayload("2026-12-28T08:00:00.000Z").also { payload ->
+        val list = strokes.joinToString(",") { """{"id":"$it","tool":"pen","color":"#111111","size":3,"createdAt":"2026-12-28T08:00:00.000Z","points":[{"x":0.2,"y":0.2,"t":0,"p":0.5},{"x":0.4,"y":0.3,"t":9,"p":0.5}]}""" }
+        payload.fields["ink"] = parseJson("""{"version":1,"id":"$id","title":"t","paperStyle":"blank","sourceWidth":900,"sourceHeight":1200,"createdAt":"2026-12-28T08:00:00.000Z","updatedAt":"2026-12-28T08:00:00.000Z",${if (layout) """"pdfLayout":{"column":760,"top":20,"gap":14,"border":1},""" else ""}"strokes":[$list]}""")
+    }).encodeToByteArray()
+
+    /** The note's own: it names the drawing, and nothing says it was made on a PDF. */
+    private fun noteInk() = ink("n1", id = "ink-n", layout = false)
+
+    private fun strokes(bytes: ByteArray?): List<String>? =
+        bytes?.let { parseFamd(it.decodeToString()).payload!!.obj("ink")!!.array("strokes")!!.items.map { one -> (one as JsonValue.Obj).string("id")!! } }
+    private fun AndroidDevice.strokes(path: String) = strokes(bytes(path))
+    private fun AndroidDevice.visible() = files().filterNot { it.startsWith(".") }.map { it.replace(Regex("Konflikt [0-9a-f]{8}"), "Konflikt h") }
+    private fun AndroidDevice.copy() = files().single { "(Konflikt " in it }
+    private fun AndroidDevice.trashed() = files().filter { it.startsWith(".fanotes/trash/") && it.endsWith(".famd") }.map { strokes(it) }
+
+    private val note = "# Made-up text\n".encodeToByteArray()
+    private fun pdfAndNote() = World("X.pdf" to pdf(), "X.famd" to ink("s1"), "X.md" to note)
+
+    /** Points 2 and 3. */
+    @Test
+    fun handwritingOfAPdfThatStaysStaysAndGoesBackToTheServer() {
+        val w = pdfAndNote()
+        w.gone("X.md", "X.famd")
+        w.b.sync()
+        w.a.sync()
+        assertEquals(listOf("X.famd", "X.pdf"), w.a.visible())
+        assertEquals(listOf("X.pdf"), w.server().visible(), "not sent back before the minute is over")
+        w.a.inkWaitMs = 0
+        w.a.sync()
+        w.settle()
+        for (device in listOf(w.a, w.b, w.server())) {
+            assertEquals(listOf("X.famd", "X.pdf"), device.visible())
+            assertEquals(listOf("s1"), device.strokes("X.famd"))
+        }
+    }
+
+    /** Point 3: all signs are missing, the note may have drawn it. In doubt it stays too. */
+    @Test
+    fun unclearHandwritingStays() {
+        val w = World("X.pdf" to pdf(), "X.famd" to ink("s1", layout = false), "X.md" to note)
+        w.a.inkWaitMs = 0
+        w.gone("X.md", "X.famd")
+        w.settle()
+        for (device in listOf(w.a, w.b, w.server())) assertEquals(listOf("X.famd", "X.pdf"), device.visible())
+    }
+
+    /** What is certainly the note's goes at once, and this device can still bring it back. */
+    @Test
+    fun handwritingOfTheNoteGoesWithItIntoTheTrash() {
+        val w = World("X.pdf" to pdf(), "X.famd" to noteInk(), "X.md" to "$NOTE_LINE\n".encodeToByteArray())
+        w.gone("X.md", "X.famd")
+        w.b.sync()
+        w.a.sync()
+        assertEquals(listOf("X.pdf"), w.a.visible())
+        assertEquals(listOf(listOf("n1")), w.a.trashed())
+        w.settle()
+        assertEquals(listOf("X.pdf"), w.server().visible())
+    }
+
+    /** The note went in one pull and its handwriting in the next: it was the note's while the note was here. */
+    @Test
+    fun handwritingOfTheNoteGoesAlsoInALaterPull() {
+        for (restart in listOf(false, true)) {
+            val w = World("X.pdf" to pdf(), "X.famd" to noteInk(), "X.md" to "$NOTE_LINE\n".encodeToByteArray())
+            w.gone("X.md")
+            w.b.sync()
+            w.a.sync()
+            if (restart) w.a.restart()
+            w.gone("X.famd")
+            w.b.sync()
+            w.a.sync()
+            assertEquals(listOf("X.pdf"), w.a.visible(), "restart $restart")
+        }
+    }
+
+    /** Point 1: the PDF goes too, whichever delete is listed first. */
+    @Test
+    fun whereThePdfGoesTooTheHandwritingGoes() {
+        for (order in listOf(listOf("X.famd", "X.pdf"), listOf("X.pdf", "X.famd"))) {
+            val w = pdfAndNote()
+            for (path in order) { w.gone(path); w.b.sync() }
+            w.a.sync()
+            assertEquals(listOf("X.md"), w.a.visible(), "$order")
+            assertEquals(listOf(listOf("s1")), w.a.trashed(), "$order")
+            w.settle()
+            assertEquals(listOf("X.md"), w.server().visible(), "$order")
+        }
+    }
+
+    /** Renamed elsewhere: the same handwriting is here under the new name, so the trash gets none. */
+    @Test
+    fun aRenameElsewhereLeavesNothingInTheTrash() {
+        val w = pdfAndNote()
+        w.b.vault.move("X.pdf", "Y.pdf")
+        w.b.vault.move("X.famd", "Y.famd")
+        w.b.engine.goneHere(listOf("X.pdf", "X.famd"))
+        w.b.engine.notifyLocalChange()
+        w.settle()
+        assertEquals(listOf("X.md", "Y.famd", "Y.pdf"), w.a.visible())
+        assertEquals(0, w.a.trashed().size)
+    }
+
+    /** Point 4: the delete of the PDF comes after the handwriting was sent back. */
+    @Test
+    fun theLateDeleteOfThePdfTakesTheHandwritingThatWasSentBack() {
+        for (changed in listOf(false, true)) for (restart in listOf(false, true)) {
+            val what = "changed $changed, restart $restart"
+            val w = pdfAndNote()
+            w.a.inkWaitMs = 0
+            w.gone("X.md", "X.famd")
+            w.b.sync()
+            w.a.sync()
+            assertEquals(listOf("s1"), w.a.strokes("X.famd"), what)
+            if (restart) w.a.restart()
+            if (changed) { w.a.put("X.famd", ink("s1", "s2")); w.a.sync() }
+            // B never got it back: it was interrupted between its two deletes.
+            w.gone("X.pdf")
+            w.b.sync()
+            w.a.sync()
+            w.a.sync()
+            assertEquals(if (changed) listOf("X.famd") else emptyList(), w.a.visible(), what)
+            assertEquals(if (changed) listOf("X.famd") else emptyList(), w.server().visible(), what)
+            if (!changed) assertEquals(listOf(listOf("s1")), w.a.trashed(), what)
+        }
+    }
+
+    /** Points 5 and 6: drawn on here since, with its page open. The strokes are sent at once. */
+    @Test
+    fun strokesOfAnOpenPageAreNotHeldBack() {
+        for (drawn in listOf(false, true)) {
+            val w = pdfAndNote()
+            w.a.inkWaitMs = 0
+            if (drawn) w.a.put("X.famd", ink("s1", "s2"))
+            w.gone("X.md", "X.famd")
+            w.b.sync()
+            w.a.busy = setOf("X.famd", "X.pdf")
+            w.a.sync()
+            assertEquals(if (drawn) listOf("s1", "s2") else listOf("s1"), w.a.strokes("X.famd"), "drawn $drawn")
+            w.a.busy = emptySet()
+            w.settle()
+            assertEquals(if (drawn) listOf("s1", "s2") else listOf("s1"), w.server().strokes("X.famd"), "drawn $drawn")
+        }
+    }
+
+    /** An open page holds back a delete that would take its file. */
+    @Test
+    fun anOpenPageKeepsItsFileUntilItIsClosed() {
+        val w = pdfAndNote()
+        w.gone("X.pdf", "X.famd")
+        w.b.sync()
+        w.a.busy = setOf("X.famd")
+        w.a.sync()
+        assertEquals(listOf("s1"), w.a.strokes("X.famd"))
+        w.a.busy = emptySet()
+        w.a.sync()
+        assertEquals(listOf("X.md"), w.a.visible())
+    }
+
+    /** Points 7, 8 and 11: another PDF has the name. When the change of the PDF comes, and an end of the app between, make no difference. */
+    @Test
+    fun handwritingNeverStaysOnAnotherPdf() {
+        for (story in listOf("together", "within the minute", "after it was sent again", "without a PDF between")) for (unsent in listOf(false, true)) for (restart in listOf(false, true)) {
+            val what = "$story, unsent $unsent, restart $restart"
+            val w = pdfAndNote()
+            val had = if (unsent) listOf("s1", "s2") else listOf("s1")
+            fun other() { w.b.put("X.pdf", pdf("another")); w.b.sync() }
+            fun receive() { w.a.sync(); if (restart) w.a.restart() }
+            if (unsent) { w.a.vault.write("X.famd", ink("s1", "s2")) }
+            when (story) {
+                "together" -> { w.gone("X.md", "X.famd", "X.pdf"); w.b.sync(); other() }
+                "within the minute" -> { w.gone("X.md", "X.famd"); w.b.sync(); if (!unsent) receive(); other() }
+                "after it was sent again" -> { w.a.inkWaitMs = 0; w.gone("X.md", "X.famd"); w.b.sync(); receive(); other() }
+                else -> { w.gone("X.pdf"); w.b.sync(); if (!unsent) receive(); w.gone("X.md", "X.famd"); other() }
+            }
+            receive()
+            w.a.sync()
+            if (story == "after it was sent again" && unsent) {
+                // The strokes went up before the other PDF came, as a change after the delete: nobody deleted those.
+                continue
+            }
+            assertNull(w.a.bytes("X.famd"), what)
+            assertEquals(had, w.a.strokes(w.a.copy()), what)
+            w.settle()
+            for (device in listOf(w.a, w.b, w.server())) {
+                assertEquals(listOf("X (Konflikt h).famd", "X.pdf"), device.visible(), what)
+                assertEquals(had, device.strokes(device.copy()), what)
+            }
+        }
+    }
+
+    /** The desktop keeps the same bytes under the same name. */
+    @Test
+    fun theCopyIsTheDesktopsCopy() {
+        val w = pdfAndNote()
+        w.laptop.sync()
+        w.gone("X.md", "X.famd", "X.pdf")
+        w.b.sync()
+        w.b.put("X.pdf", pdf("another"))
+        w.b.sync()
+        w.a.trySync()
+        w.laptop.sync()
+        val copy = w.a.copy()
+        assertContentEquals(w.a.bytes(copy), assertNotNull(w.laptop.bytes(copy)))
+        w.settle()
+        w.laptop.sync()
+        assertEquals(1, w.laptop.files().count { "(Konflikt " in it })
+    }
+
+    /** Point 9. */
+    @Test
+    fun aPdfThatWasOnlySavedAgainKeepsItsHandwriting() {
+        val w = pdfAndNote()
+        w.b.put("X.pdf", pdf("saved again"))
+        w.settle()
+        assertEquals(listOf("X.famd", "X.md", "X.pdf"), w.a.visible())
+        assertEquals(listOf("s1"), w.a.strokes("X.famd"))
+    }
+
+    /** Point 10. */
+    @Test
+    fun newHandwritingLeavesTheWaitingOneBesideIt() {
+        for (more in listOf(false, true)) {
+            val w = pdfAndNote()
+            w.gone("X.md", "X.famd")
+            w.b.sync()
+            w.a.sync()
+            w.b.put("X.famd", if (more) ink("s1", "s2") else ink("t1"))
+            w.b.sync()
+            w.a.sync()
+            assertEquals(if (more) listOf("s1", "s2") else listOf("t1"), w.a.strokes("X.famd"))
+            assertEquals(if (more) emptyList() else listOf(listOf("s1")), w.a.files().filter { "(Konflikt " in it }.map { w.a.strokes(it) })
+        }
+    }
+
+    /** Point 12, on a disk that tells the two spellings apart. */
+    @Test
+    fun aPdfRenamedOnlyInItsCapitalsTakesItsHandwritingAlong() {
+        val w = World("plan.pdf" to pdf(), "plan.famd" to ink("s1"))
+        w.a.inkWaitMs = 0
+        w.b.vault.move("plan.pdf", "Plan.pdf")
+        w.b.vault.move("plan.famd", "Plan.famd")
+        w.b.engine.goneHere(listOf("plan.pdf", "plan.famd"))
+        w.b.engine.notifyLocalChange()
+        w.settle()
+        for (device in listOf(w.a, w.server())) assertEquals(listOf("Plan.famd", "Plan.pdf"), device.visible())
+        assertEquals(listOf("s1"), w.a.strokes("Plan.famd"))
+    }
+
+    /** Point 13. */
+    @Test
+    fun oneFileThatCannotBeTakenAwayHoldsBackNothingElse() {
+        val w = World("X.pdf" to pdf(), "X.famd" to ink("s1"), "Z.md" to note)
+        w.a.stuck = setOf("X.famd")
+        w.a.put("Mine.md", "# From A\n")
+        w.gone("X.pdf", "X.famd", "Z.md")
+        w.b.put("New.md", "# From B\n")
+        w.b.sync()
+        w.a.sync()
+        assertEquals(listOf("Mine.md", "New.md", "X.famd"), w.a.visible())
+        assertEquals(listOf("Mine.md", "New.md"), w.server().visible())
+        w.a.stuck = emptySet()
+        w.a.sync()
+        assertEquals(listOf("Mine.md", "New.md"), w.a.visible())
+    }
+
+    /** A pull of other files looks at no PDF and at no handwriting. */
+    @Test
+    fun otherFilesCostNothingMore() {
+        val w = World("X.pdf" to pdf(), "X.famd" to ink("s1"), "Z.md" to note, "Old.md" to note)
+        w.b.put("Z.md", "# Changed\n")
+        w.gone("Old.md")
+        w.b.put("New.pdf", pdf("new"))
+        w.b.sync()
+        w.a.reads.clear()
+        w.a.sync()
+        assertEquals(emptyList(), w.a.reads.filter { it.startsWith("X.") })
+    }
+
+    /** The app ends after any one step of the pull and starts again: the same files, and no stroke is lost or on another PDF. */
+    @Test
+    fun anEndAtAnyStepDecidesTheSame() {
+        val stories = mapOf<String, (World) -> Unit>(
+            "stays" to { w -> w.gone("X.md", "X.famd"); w.b.sync() },
+            "goes" to { w -> w.gone("X.pdf", "X.famd"); w.b.sync() },
+            "another" to { w -> w.gone("X.md", "X.famd", "X.pdf"); w.b.sync(); w.b.put("X.pdf", pdf("another")); w.b.sync() },
+        )
+        for ((story, act) in stories) {
+            var end = 0
+            var expected: List<String>? = null
+            while (true) {
+                val w = pdfAndNote()
+                w.a.inkWaitMs = 0
+                act(w)
+                if (end > 0) w.a.endAfter = end
+                val before = w.a.changes
+                w.a.trySync()
+                val ended = end > 0 && w.a.endAfter <= 0
+                val steps = w.a.changes - before
+                w.a.restart()
+                w.settle()
+                val what = "$story, ended after $end of $steps"
+                if (expected == null) expected = w.a.visible() else assertEquals(expected, w.a.visible(), what)
+                assertEquals(expected, w.server().visible(), what)
+                when (story) {
+                    "stays" -> assertEquals(listOf("s1"), w.a.strokes("X.famd"), what)
+                    "goes" -> assertTrue(listOf("s1") in w.a.trashed(), what)
+                    else -> assertEquals(listOf("s1"), w.a.strokes(w.a.copy()), what)
+                }
+                if (end > 0 && !ended) break
+                end += 1
+            }
+            assertEquals(when (story) { "stays" -> listOf("X.famd", "X.pdf"); "goes" -> listOf("X.md"); else -> listOf("X (Konflikt h).famd", "X.pdf") }, expected, story)
+            assertTrue(end > 2, "$story: $end")
+        }
+    }
+
+    private companion object { const val NOTE_LINE = "<!-- fanotes-ink:ink-n -->" }
+}

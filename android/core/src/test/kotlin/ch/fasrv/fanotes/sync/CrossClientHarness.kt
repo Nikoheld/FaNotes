@@ -191,14 +191,26 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     private val http = OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") })
     private val counting = object : SyncTransport {
         private fun count(request: SyncHttpRequest) { if (request.method == "PUT" && "/files/" in request.url) uploads.incrementAndGet(); if (request.method == "GET" && "/files/" in request.url) { downloads.incrementAndGet(); duringDownload?.let { duringDownload = null; it() } } }
-        override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse { count(request); return http.execute(request) }
-        override suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse { count(request); return http.executeTo(request, open) }
+        override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse { alive(); count(request); return http.execute(request) }
+        override suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse { alive(); count(request); return http.executeTo(request, open) }
     }
     val api = SyncApi(
         counting,
         origin,
         clientHeader = { syncClientHeader(if (platform == "android-phone") "kantiplus" else "tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) },
     )
+    /** The changes the sync made to this disk: a file written or taken away, its own state saved. */
+    @Volatile var changes = 0
+        private set
+    /** The app ends right after so many more [changes]; nothing reaches the disk or the server until [restart]. */
+    @Volatile var endAfter = Int.MAX_VALUE
+    private fun alive() { if (endAfter <= 0) throw java.io.IOException("the app has ended") }
+    private inline fun <T> change(block: () -> T): T { alive(); return block().also { changes += 1; endAfter -= 1 } }
+    /** Files that cannot be taken away now. */
+    @Volatile var stuck: Set<String> = emptySet()
+    /** How long a delete of a PDF's handwriting waits; null: as in the apps. */
+    var inkWaitMs: Long? = null
+        set(value) { field = value; value?.let { engine.inkDeleteWaitMs = it } }
     /** Notes "open in an editor": the sync leaves them alone. */
     @Volatile var busy: Set<String> = emptySet()
     /** Runs after each look of the sync at the whole folder, before the sync goes on with what it saw. */
@@ -220,15 +232,16 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     private fun record(slot: String) = java.io.File(recordDir, sha256Hex(slot.toByteArray()) + ".json")
     private val host = object : SyncHost {
         override suspend fun vaultId(): String = "vault-$name"
-        override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }.also { afterScan?.invoke() }
-        override suspend fun read(path: String): ByteArray { reads += path; return vault.read(path) ?: throw NoSuchElementException(path) }
+        override suspend fun scan(): List<SyncScanEntry> = alive().let { vault }.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }.also { afterScan?.invoke() }
+        override suspend fun read(path: String): ByteArray { alive(); reads += path; return vault.read(path) ?: throw NoSuchElementException(path) }
         override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
-            vault.write(path, bytes)
+            change { vault.write(path, bytes) }
             return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
-        override suspend fun remove(path: String) { vault.delete(path) }
+        override suspend fun remove(path: String) { if (path in stuck) throw java.io.IOException("in use"); change { vault.delete(path) } }
         override suspend fun trash(path: String) {
-            ch.fasrv.fanotes.vault.trashVaultFile(vault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
+            if (path in stuck) throw java.io.IOException("in use")
+            change { ch.fasrv.fanotes.vault.trashVaultFile(vault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow()) }
         }
         override suspend fun readMergeBase(slot: String): String? {
             if (recordsUnreadable) throw java.io.IOException("Input/output error")
@@ -239,7 +252,7 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
         override suspend fun readState(vaultId: String): String? = stateDir.resolve("state.json").toFile().takeIf { it.isFile }?.readText()
         override suspend fun writeState(vaultId: String, json: String?) {
             val file = stateDir.resolve("state.json").toFile()
-            if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.toByteArray())
+            change { if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.toByteArray()) }
         }
         override suspend fun readSecrets(): String? = secrets
         override suspend fun writeSecrets(json: String?) { secrets = json }
@@ -265,7 +278,9 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
             kept.forEach { (name, bytes) -> java.io.File(recordDir, name).writeBytes(bytes) }
         }
         stateDir.resolve("state.json").toFile().let { file -> if (file.isFile) file.writeText(state(file.readText())) }
+        endAfter = Int.MAX_VALUE
         engine = newEngine()
+        inkWaitMs?.let { engine.inkDeleteWaitMs = it }
         engine.attach(host)
         runBlocking { engine.start(syncNow = false) }
     }
@@ -316,6 +331,9 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
         if (state.status != SyncStatus.IDLE) throw AssertionError("android $name sync ended ${state.status}: ${state.error}\n${log()}")
         state
     }
+
+    /** A cycle that may fail: the app ends in it ([endAfter]). */
+    fun trySync() = runBlocking { runCatching { withTimeout(180_000) { engine.syncNow("manual") } }; Unit }
 
     fun log() = engine.state.value.log.joinToString("\n") { "${it.level}: ${it.text}" }
 
