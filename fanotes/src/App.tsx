@@ -8861,7 +8861,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const running = findRunningShare(parseShareDirectory(settingsRef.current.shareRecent), relativePath, mode, await currentShareVaultId().catch(() => null))
         const followed = running && (mode === 'live' || publicShareLive.following().some((binding) => binding.shareId === running.id))
         if (running && followed && await readShare({ id: running.id, port: createFetchSharePort(), origin: resolveShareOrigin() }).then(Boolean, () => false)) {
-          setShareLinkDialog({ link: running.link, mode, title: running.title, reused: true })
+          setShareLinkDialog({ path: relativePath, link: running.link, mode, title: running.title, reused: true })
           return
         }
       }
@@ -8899,7 +8899,7 @@ export default function App({ startupBootstrap }: AppProps) {
         source,
       })
       applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
-      setShareLinkDialog({ link: published.record.link, mode: shareMode, title: published.record.title })
+      setShareLinkDialog({ path: relativePath, link: published.record.link, mode: shareMode, title: published.record.title })
       if (skippedNotes.length > 0) toast(skippedNotes.length === 1 ? uiText('1 Notiz wurde ausgelassen: Sie wurde verschoben oder gelöscht.', '1 note was left out: it was moved or deleted.') : uiFormat('{p1} Notizen wurden ausgelassen: Sie wurden verschoben oder gelöscht.', '{p1} notes were left out: they were moved or deleted.', { p1: skippedNotes.length }), 'info')
       if (incomplete.length > 0) toast(INCOMPLETE_NOTES_MESSAGE, 'info')
       if (shareMode === 'edit') void startOwnerLiveShare(published.payload, relativePath, published.record.source)

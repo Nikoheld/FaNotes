@@ -830,8 +830,17 @@ const justRefused = async (at) => {
 }
 const KEPT = (stem) => new RegExp(`„${stem}“.*FaNotes behält es`, 'u')
 const MEMORY = (stem) => new RegExp(`„${stem}“.*nur noch in diesem Fenster`, 'u')
+// The reporter cuts details after 300 characters. Keep the recovery evidence separate from the long question at quit.
+const recoveryPages = (at) => {
+  const directory = path.join(at.profile.userData, 'unsaved')
+  const { createUnsavedStore } = createRequire(import.meta.url)('../electron/unsaved-work.cjs')
+  return createUnsavedStore({ directory }).list().map(({ items }) => items.map(({ path, kind, data, base }) => {
+    if (kind !== 'ink') return [path, kind]
+    return [path, base, JSON.parse(data.drawingJson).strokes.map((stroke) => Math.round(stroke.points[0].y * 1000))]
+  }))
+}
 /** Closes the app: whether it asks, whether the next start offers something, and what is in the files after that. `killed`: it is not closed, it is gone. */
-const endAndRestore = async (at, { killed = false } = {}) => {
+const endAndRestore = async (at, { killed = false, inspect = false } = {}) => {
   let asked = false, question = ''
   if (!killed) {
     await at.close()
@@ -839,6 +848,7 @@ const endAndRestore = async (at, { killed = false } = {}) => {
     if (asked) { question = (await at.page().locator(DIALOG).first().innerText()).replace(/\s+/gu, ' '); await at.page().locator(DIALOG).first().getByRole('button', { name: 'Ohne Speichern beenden', exact: true }).click().catch(() => undefined); await at.gone(20_000) }
   }
   await at.stop({ killed })
+  const atExit = inspect ? recoveryPages(at) : undefined
   at.disk(null)
   await at.start()
   const offered = await at.page().locator(RECOVERY).first().waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)
@@ -847,7 +857,7 @@ const endAndRestore = async (at, { killed = false } = {}) => {
     await at.page().locator(RECOVERY).first().waitFor({ state: 'detached', timeout: 15_000 }).catch(() => undefined)
     await still(async () => JSON.stringify(await found(at)), 1200, 15_000)
   }
-  return { asked, question, offered, files: await found(at) }
+  return { asked, question, offered, files: await found(at), atExit }
 }
 const text = (value) => JSON.stringify(value)
 /** What the sync of this app writes when another device has a newer version. */
@@ -1154,10 +1164,12 @@ for (const how of ['killed-retry', 'killed-apart', 'quit-retry', 'quit-apart', '
   if (/apart/u.test(how)) { at.disk(null); await at.says(KEPT('Heft'), 60_000) }
   if (how === 'killed-retry') await until(() => { try { return fs.readdirSync(at.profile.configHome, { recursive: true }).some((name) => /unsaved[\\/][^\\/]+[\\/]batch\.json$/u.test(name)) } catch { return false } }, 'the page is stored after the second try', 40_000).catch(() => undefined)
   if (how === 'quit-shown') { await goTo(at, 'Heft'); await at.ready(); await at.draw(6) }
-  const end = await endAndRestore(at, { killed: how.startsWith('killed') })
+  const end = await endAndRestore(at, { killed: how.startsWith('killed'), inspect: true })
   const mine = number + (how === 'quit-shown' ? 2 : 1)
   if (!how.startsWith('killed')) ok(`${how}: the app asks before it closes`, end.asked, text(end))
-  ok(`${how}: the next start brings it back, once`, end.offered && (apart ? same(copiesOf(end.files, 'Heft').map((list) => list.length), [mine]) && same(end.files['Heft.famd'], [800]) : end.files['Heft.famd'].length === mine && !copiesOf(end.files, 'Heft').length), text(end))
+  const restored = end.offered && (apart ? same(copiesOf(end.files, 'Heft').map((list) => list.length), [mine]) && same(end.files['Heft.famd'], [800]) : end.files['Heft.famd']?.length === mine && !copiesOf(end.files, 'Heft').length)
+  if (!restored) console.log(`${how}: recovery`, text({ offered: end.offered, files: end.files, atExit: end.atExit, remaining: recoveryPages(at) }))
+  ok(`${how}: the next start brings it back, once`, restored)
 })
 /** Notes as the app makes them, with their title only: the title is the name of the file, so it says nothing about which note this is. */
 for (const how of ['title-ink', 'title-ink-draw', 'title-bare']) await run(how, async (at) => {

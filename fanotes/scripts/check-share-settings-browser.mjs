@@ -27,6 +27,12 @@ try {
   const after = await page.evaluate(() => window.__requests)
   // StrictMode may run the first effect twice; re-rendering the parent must add nothing.
   assert.ok(after <= first, `re-rendering the parent refetched the shares: ${first} -> ${after} requests`)
+  const select = page.getByLabel('Notiz oder Ordner')
+  const hint = page.getByText('Dieses PDF wird ohne Handschrift geteilt.')
+  await select.selectOption('X.pdf')
+  await hint.waitFor()
+  await select.selectOption('X.md')
+  await hint.waitFor({ state: 'hidden' })
   const other = 'Wird nicht aktualisiert: Unter diesem Namen liegt vielleicht eine andere Notiz. Der letzte Stand bleibt geteilt.'
   const lines = async () => (await page.locator('[data-share-paused]').evaluateAll((nodes) => nodes.map((node) => `${node.parentElement.querySelector('b').textContent}: ${node.textContent}`))).sort()
   const paused = await lines()

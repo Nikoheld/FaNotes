@@ -33,6 +33,10 @@ make('Papier', 'pdf')
 make('Fach/Papier', 'pdf')
 make('Heft', 'note')
 make('Offen', 'unclear')
+fs.writeFileSync(inVault('Offen.famd'), serializeFamd('Private draft', {
+  ...emptyFamdPayload(), ink: { ...payload.ink, strokes: [payload.stroke] },
+  textFields: [{ ...payload.textField, text: 'Geheimfeld' }],
+}))
 make('Allein', 'note', false)
 make('Zu', 'pdf')
 // The PDF is an archive already and the note is not: without a sign, the handwriting beside them waits for the PDF (11.3).
@@ -83,6 +87,18 @@ try {
   await is('Heft.pdf', 'note', false)
   const open = await ask('Offen.md')
   ok('Offen.md: nobody can say, so it is not somebody else\'s', open?.outcome === 'unclear', JSON.stringify(open))
+  await is('Offen.pdf', 'unclear', false)
+  const visible = await connected.page.evaluate(async () => {
+    const api = window.fanotes
+    const pdf = await api.readNoteCompanion('Offen.pdf', true)
+    return {
+      text: await api.readFile('Offen.famd'), ink: Boolean(pdf?.ink || await api.readFamdInk('Offen.pdf')),
+      boxes: pdf?.textFields?.length ?? 0,
+      hits: (await api.search('Geheimfeld')).map((hit) => hit.relativePath),
+    }
+  })
+  ok('the PDF readers return no text, strokes or boxes', !visible.text && !visible.ink && !visible.boxes, JSON.stringify(visible))
+  ok('only the note is found by the text box', visible.hits.join() === 'Offen.md', JSON.stringify(visible.hits))
   ok('Allein.md: no question', await ask('Allein.md') === null)
   ok('Fehlt.md: no question about a file that is not there', !(await ask('Fehlt.md'))?.withFamd)
   if (process.getuid?.() !== 0) {

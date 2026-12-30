@@ -8,7 +8,7 @@ import { parseShareDirectory, serializeShareDirectory, type SharePort, type Shar
 
 const w = window as unknown as { fanotes?: Record<string, unknown>; __requests: number; __directory: string; __renewal: { found: number | null; path?: string; title?: string; answer: ShareRenewalAnswer; accepted: string[] } }
 const OPEN = 'a'.repeat(32)
-w.fanotes = { platform: 'web', sync: { vaultId: async () => OPEN } }
+w.fanotes = { platform: 'web', famdOwner: async () => ({ outcome: 'unclear', withFamd: false }), sync: { vaultId: async () => OPEN } }
 w.__requests = 0
 const port: SharePort = {
   exchange: async () => { w.__requests += 1; return { status: 404, headers: {}, body: '' } as never },
@@ -29,6 +29,7 @@ w.__renewal = { found: 3, answer: 'ok', accepted: [] }
 const pathOf = (id: string) => links.find((link) => link.id === id)?.rootPath ?? ''
 function Host() {
   const [stored, setStored] = useState(serializeShareDirectory({ shares: [record, ...links] } as never))
+  const [selected, setSelected] = useState('')
   const [tick, setTick] = useState(0)
   w.__directory = stored
   const renewal = {
@@ -46,7 +47,7 @@ function Host() {
     <>
       <button id="rerender" type="button" onClick={() => setTick(tick + 1)}>render {tick}</button>
       <ShareSettingsPage
-        mode="copy" onModeChange={() => undefined} directory={parseShareDirectory(stored)} targets={[]} selectedPath="" onSelectPath={() => undefined}
+        mode="copy" onModeChange={() => undefined} directory={parseShareDirectory(stored)} targets={[{ path: 'X.pdf', kind: 'file' }, { path: 'X.md', kind: 'file' }]} selectedPath={selected} onSelectPath={setSelected}
         publishing={false} lastLink="" notice="" onPublish={() => undefined} onDirectory={(next) => setStored(serializeShareDirectory(next))}
         renewal={renewal} port={port} origin="https://example.invalid"
       />

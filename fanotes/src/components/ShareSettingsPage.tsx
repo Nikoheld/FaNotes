@@ -1,3 +1,4 @@
+import { PdfShareHint } from './PdfShareHint'
 import { readableError } from '../lib/fileErrors'
 import { Check, Copy, Share2, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -158,7 +159,7 @@ export function ShareSettingsPage({
             <small>Eine Kopie bleibt so, wie sie hochgeladen wurde.</small>
             <small>Eine Live-Freigabe zeigt spätere Änderungen.</small>
             <small>Eine gemeinsame Freigabe kann gleichzeitig bearbeitet werden.</small>
-            <small className="share-mode-hint">{shareModeHint(mode)}</small>
+            <small className="share-mode-hint">{shareModeHint(mode)}<PdfShareHint path={selectedPath} /></small>
             <small>Der private Vault-Sync bleibt verschlüsselt und ist kein öffentlicher Link.</small>
           </div>
           <div className="setting-control">
