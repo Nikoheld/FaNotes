@@ -45,7 +45,8 @@
   ],
   "allowLocations": [
     "src/lib/aiConstruct/prompt.ts:Dreieck aus",
-    "src/lib/aiConstruct/prompt.ts:Thaleskreis über"
+    "src/lib/aiConstruct/prompt.ts:Thaleskreis über",
+    "src/components/SettingsModal.tsx:pix2text-mfr · MIT"
   ],
   "webOnlyFiles": [
     "src/lib/browserApi.ts",

@@ -147,6 +147,8 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Personalized recognition | `src/lib/personalizedTextRecognition.ts` | `fusePersonalizedTextRecognition` |
 | Native OCR IPC | `electron/preload.cjs` | `recognizeInkLine` |
 | Enhanced math model | `src/lib/enhancedMathRecognition.ts` | `renderEnhancedMathImage` |
+| Formula rows of a page conversion | `src/lib/inkFormulaModel.ts` | `formulaChars` |
+| Formula row model settings | `src/components/FormulaRowModelCard.tsx` | `FormulaRowModelCard` |
 | Qwen vision | `src/lib/qwenVisionRecognition.ts` | `renderQwenVisionImage` |
 
 ## Math solver / corrector

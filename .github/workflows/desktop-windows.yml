@@ -10,6 +10,8 @@ on:
       - 'fanotes/electron/**'
       - 'fanotes/scripts/check-local-mcp.mjs'
       - 'fanotes/scripts/check-sync-windows-names.mjs'
+      - 'fanotes/scripts/check-formula-sidecar.cjs'
+      - 'fanotes/native-ocr/**'
       - 'fanotes/src/lib/sync/engine.ts'
       - 'fanotes/scripts/check-vault-watch.cjs'
       - 'fanotes/scripts/check-new-folder-visible.mjs'
@@ -85,5 +87,7 @@ jobs:
       - run: node scripts/check-vault-watch.cjs
       - run: node scripts/check-new-folder-visible.mjs
       - run: node scripts/check-sync-windows-names.mjs
+      # Starts the committed fanotes-ocr.exe with ONNX Runtime and a tiny stand-in for the formula model.
+      - run: node scripts/check-formula-sidecar.cjs
       # The journal on this device: files, rights and paths differ here.
       - run: npm run -s check:audit

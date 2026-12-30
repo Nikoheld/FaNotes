@@ -63,8 +63,9 @@ const besideBar = (boxes: readonly InkBox[], members: readonly number[], bar: nu
 }
 
 /** Fractions among `members`, the widest first; a fraction inside another one is part of it. `size` is the height of a digit. */
-const fractionsIn = (boxes: readonly InkBox[], members: readonly number[], size: number): Fraction[] => {
-  const bars = members.filter((index) => isFlat(boxes[index]) && width(boxes[index]) >= size * 0.85)
+const fractionsIn = (paths: readonly InkPath[], boxes: readonly InkBox[], members: readonly number[], size: number): Fraction[] => {
+  // A long root with its roof is flat as well.
+  const bars = members.filter((index) => isFlat(boxes[index]) && width(boxes[index]) >= size * 0.85 && rootHook(paths[index], boxes[index], size) === null)
     .sort((first, second) => width(boxes[second]) - width(boxes[first]))
   const found: Fraction[] = []
   const used = new Set<number>()
@@ -136,7 +137,8 @@ const rootsIn = (paths: readonly InkPath[], boxes: readonly InkBox[], members: r
         const joined = [...along, ...(roofPath[0].x <= roofPath[roofPath.length - 1].x ? roofPath : [...roofPath].reverse())]
         strokes = [sign, roof]
         box = boxAround([box, boxes[roof]])
-        foot = rootHook(joined, box, size)
+        // The tip of the hook is as high as its roof; the arch of a `g` before a plus stands above the bar.
+        foot = boxes[roof].top - box.top <= size * 0.15 ? rootHook(joined, box, size) : null
       }
     }
     if (foot === null) continue
@@ -178,7 +180,7 @@ export const digitHeight = (boxes: readonly InkBox[], members: readonly number[]
 
 /** The outermost fractions and roots of a row or a page, from left to right. What is inside one of them is found when it is read. */
 export const formulaParts = (paths: readonly InkPath[], boxes: readonly InkBox[], members: readonly number[], size: number): FormulaPart[] => {
-  const fractions = fractionsIn(boxes, members, size)
+  const fractions = fractionsIn(paths, boxes, members, size)
   const inFraction = new Set(fractions.flatMap(partStrokes))
   const roots = rootsIn(paths, boxes, members.filter((index) => !inFraction.has(index)), size)
   // A root over a whole fraction holds it: look again with the fraction as part of the root.
@@ -191,13 +193,18 @@ export const formulaParts = (paths: readonly InkPath[], boxes: readonly InkBox[]
   ].sort((first, second) => first.box.left - second.box.left)
 }
 
+/** The bar of a `5` drawn as a stroke of its own: at the top of the body, going on to its right. */
+export const topOfFive = (body: InkBox, bar: InkBox, size: number) => height(bar) < size * 0.6 && width(bar) > height(bar) * 1.3 && width(bar) > size * 0.3
+  && height(body) > size * 0.7 && width(body) < size * 1.2 && !isFlat(body)
+  && Math.abs(centerY(bar) - body.top) < size * 0.35 && bar.left > body.left - size * 0.1 && bar.left < body.right + size * 0.15 && bar.right > body.right
+
 /** Groups of small strokes standing raised right behind a character: exponents. Each from left to right. */
 export const raisedGroups = (boxes: readonly InkBox[], members: readonly number[], size: number): number[][] => {
   const order = [...members].sort((first, second) => boxes[first].left - boxes[second].left)
   const raised = new Set<number>()
   for (const index of order) {
     const box = boxes[index]
-    if (isFlat(box) || height(box) < size * 0.28 || height(box) > size * 1.5) continue
+    if (isFlat(box) || height(box) < size * 0.28 || height(box) > size * 1.5 || order.some((other) => other !== index && topOfFive(boxes[other], box, size))) continue
     // The character it belongs to: the nearest one at its left that stands on the line.
     const before = order.filter((other) => other !== index && !raised.has(other) && !isFlat(boxes[other]) && height(boxes[other]) >= size * 0.4
       && centerX(boxes[other]) < centerX(box) && boxes[other].right < box.left + width(box) * 0.6 + size * 0.1)
@@ -221,6 +228,15 @@ export const raisedGroups = (boxes: readonly InkBox[], members: readonly number[
     right = Math.max(right, boxes[index].right)
   }
   return groups
+}
+
+/** Drawn as one line, not as a flat `v`. */
+const isStraight = (path: InkPath, box: InkBox) => {
+  const [first, last] = [path[0], path[path.length - 1]]
+  const length = Math.hypot(last.x - first.x, last.y - first.y)
+  if (height(box) <= width(box) * 0.35) return true
+  if (length < width(box) * 0.7) return false
+  return path.every((point) => Math.abs((last.x - first.x) * (first.y - point.y) - (first.x - point.x) * (last.y - first.y)) / length <= length * 0.22)
 }
 
 export type InkSign = { char: '=' | '+' | '±' | '-' | '·' | '|' | '(' | ')'; strokes: number[]; box: InkBox }
@@ -302,14 +318,14 @@ export const inkSigns = (paths: readonly InkPath[], boxes: readonly InkBox[], me
   if (!formula) return found
   const over = (index: number, room: number) => others(index).some((other) => boxes[other].left < boxes[index].right - room && boxes[other].right > boxes[index].left + room)
   for (const index of rest) {
-    if (taken.has(index)) continue
+    if (taken.has(index) || others(index).some((other) => topOfFive(boxes[other], boxes[index], size))) continue
     const box = boxes[index]
     // The nearest strokes at both sides tell where the line of writing is.
     const near = others(index).filter((other) => height(boxes[other]) >= size * 0.5 && Math.max(boxes[other].left - box.right, box.left - boxes[other].right) < size * 2.5)
     if (!near.length) continue
     const foot = quantile(near.map((other) => boxes[other].bottom), 0.5)
     const above = foot - centerY(box)
-    if (flat.includes(index) && width(box) >= size * 0.25 && above > size * 0.15 && above < size * 0.95 && !over(index, width(box) * 0.25)) place('-', index)
+    if (flat.includes(index) && isStraight(paths[index], box) && width(box) >= size * 0.25 && above > size * 0.15 && above < size * 0.95 && !over(index, width(box) * 0.25)) place('-', index)
     else if (width(box) < size * 0.25 && height(box) < size * 0.25 && above > size * 0.28 && above < size * 0.8 && !over(index, -size * 0.12)) place('·', index)
   }
   return found

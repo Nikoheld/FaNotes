@@ -82,6 +82,8 @@ export const createProfile = (prefix, extraSettings = {}) => {
     settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true, whatsNewSeenVersion: '9999.0.0', ...extraSettings },
     onboarding: { version: 1, completed: true },
   }, null, 2)}\n`, { mode: 0o600 })
+  // FANOTES_FORMULA_MODEL=<folder with the files of pix2text-mfr>: the profile has the optional formula model installed.
+  if (process.env.FANOTES_FORMULA_MODEL) fs.cpSync(process.env.FANOTES_FORMULA_MODEL, path.join(profile.userData, 'models', 'pix2text-mfr'), { recursive: true })
   profile.answerDialogs = (answers) => fs.writeFileSync(profile.dialogs, JSON.stringify(answers))
   profile.dispose = () => removeFolder(temporary)
   return profile

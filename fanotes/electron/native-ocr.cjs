@@ -137,6 +137,7 @@ function verifyExecutableDigest(executable, size) {
 }
 
 /**
+ * With `decoder` the model is the encoder of a formula model and each request is the picture of one row (384 × 384).
  * @param {{ executable: string, model: { path: string, size: number, sha256: string }, runtime?: string | null,
  *   spawnImpl?: typeof spawn }} options
  */
@@ -149,6 +150,8 @@ function createNativeOcrHost({
   inputName = 'x',
   outputName = 'probabilities',
   minWidth = 32,
+  decoder = null,
+  requestTimeoutMs = REQUEST_TIMEOUT_MS,
 }) {
   if (
     !path.isAbsolute(executable)
@@ -159,7 +162,8 @@ function createNativeOcrHost({
     || (runtime !== null && !path.isAbsolute(runtime))
     || !Number.isSafeInteger(modelHeight)
     || modelHeight < 16
-    || modelHeight > 256
+    || modelHeight > (decoder ? 384 : 256)
+    || (decoder && (!path.isAbsolute(decoder.path ?? '') || !Number.isSafeInteger(decoder.size) || decoder.size <= 0 || !/^[a-f0-9]{64}$/u.test(decoder.sha256)))
     || !/^[\w.\-/]{1,64}$/u.test(inputName)
     || !/^[\w.\-/]{1,64}$/u.test(outputName)
   ) throw new Error('Ungültige native OCR-Konfiguration.')
@@ -206,6 +210,7 @@ function createNativeOcrHost({
 
   const start = () => {
     const args = ['--model', model.path, '--size', String(model.size), '--sha256', model.sha256]
+    if (decoder) args.push('--decoder', decoder.path, '--decoder-size', String(decoder.size), '--decoder-sha256', decoder.sha256)
     if (runtime) args.push('--runtime', runtime)
     const spawned = spawnImpl(checkedExecutable(executable), args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     stderrTail = ''
@@ -264,7 +269,7 @@ function createNativeOcrHost({
         const error = new Error('Die native OCR-Erkennung hat das Zeitlimit überschritten.')
         stop(error)
         reject(error)
-      }, REQUEST_TIMEOUT_MS)
+      }, requestTimeoutMs)
       pending.set(id, { resolve, reject, timeout })
       child.stdin.write(frame)
     })

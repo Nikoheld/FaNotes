@@ -4,7 +4,9 @@
 //
 // Needs the toolchain from rust-toolchain.toml; win32-x64 cross-compiles with the
 // x86_64-pc-windows-gnu target and mingw-w64. Packaging does not run this: electron-builder ships the
-// committed sidecar next to ONNX Runtime from the pinned onnxruntime-node package.
+// committed sidecar next to ONNX Runtime from the pinned onnxruntime-node package. The `helpers` job of rust.yml builds them
+// again and compares. For the same bytes the paths of the Rust toolchain, this checkout and mingw-w64 have to stand in this order
+// (/home, /srv, /usr): the linker for Windows sorts the imported DLLs that way.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'

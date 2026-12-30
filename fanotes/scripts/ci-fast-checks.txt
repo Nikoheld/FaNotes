@@ -188,6 +188,8 @@ check-motion.cjs
 check-study-annotations.cjs
 check-trocr-integration.cjs
 check-native-ocr.cjs
+check-formula-sidecar.cjs
+check-formula-rows.mjs
 check-trackpad-after-pen.mjs
 check-wacom-buttons.mjs
 check-toolbar-unified.mjs

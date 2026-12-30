@@ -10,11 +10,13 @@
 //! Electron reaches it through the `fanotes-ocr` sidecar (`src/bin/fanotes-ocr.rs`), spoken to over
 //! the frames in [`protocol`].
 
+mod formula;
 mod model;
 pub mod protocol;
 mod runtime;
 mod session;
 
+pub use formula::{FormulaSession, FORMULA_SIDE, MAX_FORMULA_TOKENS, VALUES_PER_TOKEN};
 pub use model::{verify_model_file, ModelDescriptor};
 pub use runtime::{default_runtime_file, exit_process, load_runtime};
 pub use session::{Prediction, PylaiaSession};

@@ -14,6 +14,8 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "fanotes/native-ocr/**"
+      - "fanotes/scripts/build-native-ocr.mjs"
       - ".github/workflows/rust.yml"
   workflow_dispatch:
 
@@ -71,6 +73,51 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace --no-fail-fast -- $TEST_SKIPS
+
+  # The helper programs in fanotes/native-ocr are committed. Built again from this source they must be the same, byte for byte.
+  # The linker and the C start-up files are part of them, so this runs on the Debian they are built on. The linker for Windows
+  # sorts the imported DLLs by the paths of the files they come from: the Rust library, the build folder and
+  # mingw-w64 have to stand in this order, as /home, /srv and /usr do.
+  helpers:
+    name: Committed helper programs match their source
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 30
+    env:
+      RUSTUP_HOME: /home/rust/.rustup
+      CARGO_HOME: /home/rust/.cargo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git gcc libc6-dev gcc-mingw-w64-x86-64-posix
+          ln -sf x86_64-w64-mingw32-gcc-posix /usr/bin/x86_64-w64-mingw32-gcc
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$toolchain" --target x86_64-pc-windows-gnu
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - name: Build them again
+        run: |
+          cp -r . /srv/fanotes
+          cd /srv/fanotes
+          (cd fanotes && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund --ignore-scripts)
+          sha256sum fanotes/native-ocr/*/fanotes-ocr* > before.txt
+          node fanotes/scripts/build-native-ocr.mjs
+          sha256sum --check before.txt
+      - name: Keep the ones built here when they differ
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: helper-programs
+          path: /srv/fanotes/fanotes/native-ocr/*/fanotes-ocr*
+          retention-days: 3
 
   windows:
     name: Rust (windows)

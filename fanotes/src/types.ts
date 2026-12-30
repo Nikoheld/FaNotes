@@ -434,6 +434,18 @@ export type BackgroundUpdateInfo = {
   lastMessage: string | null
 }
 
+export type FormulaRowModelState = {
+  supported: boolean
+  installed: boolean
+  downloading: boolean
+  removing: boolean
+  /** Bytes of the running download. */
+  received: number
+  size: number
+  license: string
+  homepage: string
+}
+
 export type EnhancedMathRecognitionState = {
   supported: boolean
   installed: boolean
@@ -1048,6 +1060,12 @@ export type FaNotesApi = {
     errorBefore: number | null
     errorAfter: number | null
   }>
+  /** Desktop only: the optional model for the formula rows of a page conversion. `remove` also ends a running download. */
+  formulaRowModel?: (request: { action: 'state' | 'install' | 'remove' }) => Promise<FormulaRowModelState>
+  /** Reads the picture of one formula row (see inkFormulaModel). Null: the model is not installed. */
+  recognizeFormulaRow?: (request: { input: Float32Array; threads: number }) => Promise<{
+    tokens: Array<{ text: string; confidence: number; other: { text: string; confidence: number } }>
+  } | null>
   getEnhancedMathRecognitionState?: () => Promise<EnhancedMathRecognitionState>
   installEnhancedMathRecognitionModel?: (request: { acceptLicense: true }) => Promise<EnhancedMathRecognitionState>
   recognizeEnhancedMath?: (request: {

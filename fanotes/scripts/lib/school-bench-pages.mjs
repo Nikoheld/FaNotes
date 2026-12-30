@@ -286,3 +286,11 @@ SchoolPage.prototype.sortLines = function sortLines(first) {
   this.lines = order.map((from) => this.lines[from])
   for (const stroke of this.strokes) if (stroke.line >= 0) stroke.line = place.get(stroke.line)
 }
+
+/** A page with one row; `parts` as above, e.g. `['x = ', { over: ['1'], under: ['2x'] }]`. `tight`: no blanks between words. */
+export const rowPage = (parts, glyphs, { hasty = 0, seed = 1, gap = 1 } = {}) => {
+  const page = new SchoolPage(seed, glyphs, hasty)
+  page.gap = gap
+  page.row(parts, 120, 300, 22)
+  return page.done('row', 'row')
+}
