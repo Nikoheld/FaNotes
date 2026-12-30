@@ -55,6 +55,7 @@ test('the reason of a failed write is one of the fixed words', () => {
   assert.equal(failureReason(failure('EIO')), 'offline')
   assert.equal(failureReason(new Error('etwas anderes')), 'other')
   assert.equal(failureReason(null), 'slow')
+  assert.equal(failureReason(new Error('NOTE_UNSURE: nobody can say whether a.md is the note this handwriting was made on.')), 'unclear')
 })
 
 test('strokes for a note whose own handwriting is damaged become a copy beside it; another failed read keeps them stored', async () => {
@@ -118,6 +119,43 @@ test('a sealed batch stays when the same session saves again', (t) => {
   store.save({ vaultPath: '/v', items: [text('b.md', 'zwei', '')] })
   store.discardSession()
   assert.deepEqual(createUnsavedStore({ directory }).list().map((batch) => batch.items[0].path), ['a.md'])
+})
+
+test('a book in a window of its own closes with its own work: the pages of the main window are neither forgotten nor stored twice', (t) => {
+  const directory = temporary(t)
+  const store = createUnsavedStore({ directory })
+  const page = (key) => ({ ...text(`${key}.md`, key, ''), key })
+  const left = () => createUnsavedStore({ directory }).list().flatMap((batch) => batch.items.map((item) => item.path)).sort()
+  assert.equal(store.keep('m', { vaultPath: '/v', items: [page('m')], owner: 'main' }), true)
+  assert.equal(store.keep('b', { vaultPath: '/v', items: [page('b')], owner: 'book' }), true)
+  store.save({ vaultPath: '/v', items: [page('b')], owner: 'book' })
+  assert.deepEqual(left(), ['b.md', 'm.md'], 'each once')
+  assert.equal(store.sessionIds('book').length, 1)
+  store.sealSession('book')
+  // The main window goes on: a later state of its page takes the place of the one before, and saved it goes.
+  store.keep('m', { vaultPath: '/v', items: [{ ...page('m'), data: { content: 'neuer' } }], owner: 'main' })
+  assert.deepEqual(left(), ['b.md', 'm.md'], 'still once')
+  store.keep('m', { vaultPath: '/v', items: [], owner: 'main' })
+  assert.deepEqual(left(), ['b.md'], 'the page of the main window is saved, what the book left behind stays')
+  store.discardSession('book')
+  assert.deepEqual(left(), ['b.md'])
+})
+
+test('the main window asks for both: its batch takes the place of what the book had stored, once', (t) => {
+  const directory = temporary(t)
+  const store = createUnsavedStore({ directory })
+  const page = (key) => ({ ...text(`${key}.md`, key, ''), key })
+  store.save({ vaultPath: '/v', items: [page('b')], owner: 'book' })
+  store.save({ vaultPath: '/v', items: [page('m'), page('b')] })
+  assert.deepEqual(createUnsavedStore({ directory }).list().flatMap((batch) => batch.items.map((item) => item.path)).sort(), ['b.md', 'm.md'])
+})
+
+test('a window that hangs is closed with its own writes only', () => {
+  const capture = createWriteCapture((_channel, args) => ({ kind: 'text', key: args[0], path: args[0], data: {} }))
+  capture.settled(capture.started('write', ['main'], 'main'), failure('EACCES'))
+  capture.started('write', ['book'], 'book')
+  assert.deepEqual(capture.items({ hung: true, only: 'book' }).map((item) => item.key), ['book'])
+  assert.deepEqual(capture.items({ hung: true }).map((item) => item.key).sort(), ['book', 'main'])
 })
 
 test('a profile that cannot be written is reported, not hidden', (t) => {

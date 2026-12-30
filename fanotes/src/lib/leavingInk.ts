@@ -1,4 +1,5 @@
-import { keepGesture, type CarriedInk, type KeptGesture } from './carriedInk'
+import { keepGesture, roomFor, type CarriedInk, type KeptGesture } from './carriedInk'
+import { keepHiddenSectionInkOnPage, keepSectionEdgesOnPage, type InkSection } from './inkSections'
 import { inkAfterPause, inkPointerSessionFromSample, pausedInkPointer, shouldHardEndInkPointerSession, touchInkPointerSession } from './inkPointerSession'
 import { DRAWING_CHROME_SELECTOR, drawingChromeFromHit } from './overlayInteract'
 
@@ -32,14 +33,15 @@ export type LeavingSheet<Item, Page> = {
    * Puts the stroke on the page this board has, also when the board is gone: what it gives back then writes that page the way the
    * board's last save did. Null: this board cannot say what the page is (not read yet, taken over by another one). `marksFollow`:
    * the host knows the places of the note's boxes and links, should this page be saved as large as it had grown on the screen.
+   * `mayGrow`: and it can move them, should the page grow for this stroke.
    */
-  join: (stroke: Item, marksFollow: boolean) => LateSave | null
+  join: (stroke: Item, marksFollow: boolean, mayGrow: boolean) => LateSave | null
 }
 /**
  * `save` never fails: a page that cannot be written is handed on by the board, as after its last save. `handOn`: does that now,
- * while a save hangs. `gone`: the board is no longer there.
+ * while a save hangs. `gone`: the board is no longer there. `grown`: its page grew for the stroke, without a sheet on the screen.
  */
-export type LateSave = { save: () => Promise<void>; handOn: () => void; gone: () => boolean }
+export type LateSave = { save: () => Promise<void>; handOn: () => void; gone: () => boolean; grown?: { from: { width: number; height: number }; to: { width: number; height: number; padX: number; padY: number } } }
 export type Leaving = {
   /** The old note was on the screen when this press was made, and the press is on it. */
   owns: (event: PointerEvent) => boolean
@@ -209,17 +211,29 @@ export const watchLeavingSheet = <Item, Page>({ sheet, view, onStroke, onRefused
   }
 }
 
-type Drawing = { strokes: unknown[]; sourceWidth: number; sourceHeight: number; sourceOriginX?: number; sourceOriginY?: number; updatedAt: string; sections?: unknown[] }
-/** A stored page with strokes that no board has put on it yet, for the recovery of unsaved work. */
-export const pageWithStrokes = <S extends { points: Array<{ x: number; y: number }> }>(json: string, ink: CarriedInk<S>, join: (page: readonly S[], ink: CarriedInk<S>, frame: { w: number; h: number; ox: number; oy: number }, fixed: boolean) => { strokes: S[] }, { pdf, now }: { pdf: boolean; now: string }) => {
+type Band = { top?: unknown; bodyTop?: unknown }
+type Drawing = { strokes: unknown[]; sourceWidth: number; sourceHeight: number; sourceOriginX?: number; sourceOriginY?: number; updatedAt: string; sections?: Band[]; pdfLayout?: { column: number; left?: number } }
+/** A stored page with strokes that no board has put on it yet, for the recovery of unsaved work. It grows for them, and all the rest stays where it is. */
+export const pageWithStrokes = <S extends { points: Array<{ x: number; y: number }> }>(json: string, ink: CarriedInk<S>, join: (page: readonly S[], ink: CarriedInk<S>, frame: { w: number; h: number; ox: number; oy: number }) => { strokes: S[] }, { now }: { now: string }) => {
   const drawing = JSON.parse(json) as Drawing
-  const frame = { w: drawing.sourceWidth, h: drawing.sourceHeight, ox: drawing.sourceOriginX ?? 0, oy: drawing.sourceOriginY ?? 0 }
-  let { strokes } = join(drawing.strokes as S[], ink, frame, pdf)
-  // The sheet had grown under the pen, and its page was not saved like that.
-  // The bands of a page are places on it as well: there the stroke goes to the end of the page instead.
-  const reach = pdf ? 1 : strokes.reduce((most, stroke) => stroke.points.reduce((low, point) => Math.max(low, point.y), most), 1)
-  const lowest = Math.ceil(frame.h * reach) / frame.h
-  if (lowest > 1 && drawing.sections?.length) strokes = join(drawing.strokes as S[], ink, frame, true).strokes
-  else if (lowest > 1) strokes = strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, y: point.y / lowest })) }))
-  return JSON.stringify({ ...drawing, sourceHeight: drawing.sections?.length ? frame.h : frame.h * lowest, strokes, updatedAt: now, inkHistory: undefined })
+  const [w, h, ox, oy] = [drawing.sourceWidth, drawing.sourceHeight, drawing.sourceOriginX ?? 0, drawing.sourceOriginY ?? 0]
+  const page = new Set(drawing.strokes as S[])
+  let { strokes } = join(drawing.strokes as S[], ink, { w, h, ox, oy })
+  const room = roomFor(strokes.filter((stroke) => !page.has(stroke)), { w, h })
+  const more: Partial<Drawing> = {}
+  if (room) {
+    const across = { prev: w, next: room.w, pad: room.padX }
+    const y = (value: number) => (value * h + room.padY) / room.h
+    strokes = strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: (point.x * w + room.padX) / room.w, y: y(point.y) })) }))
+    Object.assign(more, { sourceWidth: room.w, sourceHeight: room.h }, room.padX ? { sourceOriginX: ox + room.padX } : {}, room.padY ? { sourceOriginY: oy + room.padY } : {})
+    // The pages of a PDF stand in the middle of their sheet, unless it says otherwise.
+    if (drawing.pdfLayout && room.w !== w) more.pdfLayout = { ...drawing.pdfLayout, left: (drawing.pdfLayout.left ?? (w - drawing.pdfLayout.column) / 2) + room.padX }
+    if (Array.isArray(drawing.sections)) {
+      more.sections = drawing.sections.map((band) => (band && typeof band.top === 'number' && typeof band.bodyTop === 'number' ? { ...band, top: y(band.top), bodyTop: y(band.bodyTop) } : band))
+      const bands = more.sections.filter((band) => typeof band?.top === 'number') as unknown as InkSection[]
+      if (room.w !== w) keepSectionEdgesOnPage(bands, across)
+      if (room.padX) keepHiddenSectionInkOnPage(bands, room.padX)
+    }
+  }
+  return JSON.stringify({ ...drawing, ...more, strokes, updatedAt: now, inkHistory: undefined })
 }

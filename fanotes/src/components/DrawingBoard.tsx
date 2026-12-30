@@ -258,6 +258,7 @@ import { holdInk, type HeldInk } from '../lib/heldInk'
 import { isPenKeyFromList } from '../lib/penKeysFromList'
 import { beginWithoutInk } from '../lib/inkNote'
 import { isAnotherNote, newPageKey } from '../lib/unsavedInk'
+import type { ApartWhy } from '../lib/inkStore'
 import { holdInkClip, INK_CLIP_TYPE, inkClipOnPage, selectionAfterStep } from '../lib/inkClipboard'
 import { followPointerAngle, normalizeTurnSnap, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
 import { SelectionBar } from './SelectionBar'
@@ -519,7 +520,7 @@ import {
 } from '../lib/paperGrow'
 import { readSavedInkStrokes } from '../lib/inkDocument'
 import type { LeavingSheet } from '../lib/leavingInk'
-import { carriedStroke, insertStep, keepGesture, lastPenStroke, withCarriedInk, type CarriedInk, type InkFrame, type KeptGesture } from '../lib/carriedInk'
+import { boxOfStrokes, carriedStroke, insertStep, keepGesture, lastPenStroke, roomFor, withCarriedInk, type CarriedInk, type InkFrame, type KeptGesture } from '../lib/carriedInk'
 import { arrivedStrokeScale, boardEditedSince, externalInkRetryDelay, planExternalInk, strokesNotOnBoard, type ModelMap } from '../lib/inkExternalReload'
 import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
@@ -1167,6 +1168,8 @@ export type DrawingSavePayload = {
   pageKey?: string
   pageHolds?: string[]
   late?: boolean
+  /** Set apart: why it can go into no note (lib/inkStore.ts). */
+  why?: ApartWhy
 }
 
 export type InkActivity =
@@ -1230,6 +1233,8 @@ export type DrawingBoardHandle = {
   handOver: (carry: (ink: CarriedInk<InkStroke>) => void) => void
   /** Another note has the name of this board's: gives its page away as it is, and saves nothing any more. Null: there is none. */
   setAside: () => DrawingSavePayload | null
+  /** The version of its note this board stands on, null while it has something of its own. */
+  inkName: () => { inkBase?: string; pageKey: string } | null
   /** The strokes on the page now, by their id in the live document. Null: the page is not in one (yet), or something is still being drawn. */
   liveStrokes: () => ReadonlySet<string> | null
   /**
@@ -8380,6 +8385,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // The pages of a PDF are as wide as the window lets them: only the stored size of its sheet stays what it is.
     const stored = isPdf && inkReadyRef.current && !inkHydratingRef.current && !inkLoadPendingRef.current
     const [rotation, plain] = [viewRotationRef.current, plainPenRef.current()]
+    // Placed pictures move by themselves when paper is added on the left or above, on the screen only.
+    const pictures = Number(paper.dataset.worksheetCount ?? 0) > 0 || paper.classList.contains('has-worksheet')
     let source = storedFrame()
     const look = () => {
       if (!paper.isConnected) return null
@@ -8401,15 +8408,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       })
       // The lift has no pressure of its own.
       const last = gesture.events.at(-1)?.event.type
-      // Beside the sheet an open board makes the sheet larger. That is over for this one: the stroke goes to the edge it was drawn at.
-      if (!isPdf && points.length) {
-        const [xs, ys] = [points.map((point) => point.x), points.map((point) => point.y)]
-        const dx = Math.max(-Math.min(...xs), Math.min(0, 1 - Math.max(...xs))), dy = Math.max(0, -Math.min(...ys))
-        const by = { x: Math.min(...xs) < 0 || Math.max(...xs) > 1 ? dx : 0, y: dy }
-        if (by.x || by.y) for (const point of points) { point.x += by.x; point.y += by.y }
-      }
+      // Beside the sheet the page grows for it (`join`), as on an open board. That of a PDF does not, nor one that is as large as pages get.
+      const box = boxOfStrokes([{ points }])
+      const room = isPdf ? null : roomFor([{ points }], frame)
+      const beside = isPdf ? box.right < 0 || box.left > 1 || box.bottom < 0 || box.top > 1 : room !== null && (room.w > MAX_SOURCE_WIDTH || room.h > MAX_SOURCE_HEIGHT)
       if (points.length > 1 && last === 'pointerup') points[points.length - 1].pressure = points[points.length - 2].pressure
-      return points.length ? { stroke: { ...newStrokeRef.current(gesture.pointerId), points }, frame, ...(stored ? { stored } : {}), ...(inkMode === 'writing' && last !== 'pointercancel' ? { mayErase: true } : {}) } : null
+      return points.length ? { stroke: { ...newStrokeRef.current(gesture.pointerId), points }, frame, ...(stored ? { stored } : {}), ...(beside ? { beside } : {}), ...(inkMode === 'writing' && last !== 'pointercancel' ? { mayErase: true } : {}) } : null
     }
     return {
       look,
@@ -8436,7 +8440,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         for (const ref of refs) ref.current = []
         try { return drawingPayloadRef.current() } finally { strokesRef.current = strokes as InkStroke[]; undoRef.current = undo as InkStroke[][]; redoRef.current = redo as InkStroke[][] }
       },
-      join: (item, marksFollow) => {
+      join: (item, marksFollow, mayGrow) => {
         // Whatever keeps its own saves from the file: a stroke taken here would be in none.
         if (!inkReadyRef.current || inkPendingRef.current || inkLoadBlocksSave() || heldRef.current || handedOverRef.current || insertStep.running || exportingCanvasRef.current) return null
         const late = {
@@ -8458,7 +8462,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         const now = storedFrame()
         const { frame } = item
         const sheet = { w: frame.w * now.w / source.w, h: frame.h * now.h / source.h, ox: now.ox * frame.w / source.w, oy: now.oy * frame.h / source.h }
-        const { strokes, steps } = withCarriedInk(strokesRef.current, [item], sheet, true, now, scribbledOver)
+        const { strokes, steps } = withCarriedInk(strokesRef.current, [item], sheet, false, now, scribbledOver)
+        const page = sheetPx()
+        const before = new Set(strokesRef.current)
+        const room = isPdf ? null : roomFor(strokes.filter((stroke) => !before.has(stroke)), { w: page.width, h: page.height }, { x: WRITE_MARGIN_X, y: WRITE_MARGIN_Y })
+        if (room && (!mayGrow || (pictures && (room.padX || room.padY)))) return null
         for (const step of steps) pushInkUndoStep(undoRef.current, step)
         redoRef.current = []
         strokesRef.current = strokes
@@ -8466,7 +8474,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         inkRevisionRef.current += 1
         revisionRef.current += 1
         dirtyRef.current = true
-        return late
+        if (!room) return late
+        // As `setPageExtent` does it, for a page that is on no screen any more.
+        const to = { width: Math.min(MAX_SOURCE_WIDTH, room.w), height: Math.min(MAX_SOURCE_HEIGHT, room.h), padX: room.padX, padY: room.padY }
+        forEachTrackedPoint((point) => {
+          point.x = (point.x * page.width + to.padX) / to.width
+          point.y = (point.y * page.height + to.padY) / to.height
+        })
+        if (to.padX) keepHiddenSectionInkOnPage(sectionsRef.current, to.padX)
+        if (to.width !== page.width) keepSectionEdgesOnPage(sectionsRef.current, { prev: page.width, next: to.width, pad: to.padX })
+        sourceWidthRef.current = to.width
+        sourceHeightRef.current = to.height
+        sourceOriginXRef.current += to.padX
+        sourceOriginYRef.current += to.padY
+        paintedLayoutRef.current = { w: to.width, h: to.height }
+        return { ...late, grown: { from: page, to } }
       },
     }
   }
@@ -10665,6 +10687,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const carried = own ?? takeCarriedInkRef.current?.()
     if (!carried) return
     settleLoadedPdfInkRef.current()
+    const before = new Set(strokesRef.current)
     const { strokes, steps } = withCarriedInk(strokesRef.current, carried, inkFrame(), Boolean(resolvePaperElement()?.classList.contains('is-pdf-note')), storedFrame(), scribbledOver)
     for (const step of steps) pushInkUndoStep(undoRef.current, step)
     endInkRedo()
@@ -10673,6 +10696,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     bumpInkRevision()
     setDirty(true)
     updateHistoryState()
+    // Written left of the sheet or above it: paper is added there, as under a pen.
+    const page = sheetPx()
+    const onPdf = Boolean(resolvePaperElement()?.classList.contains('is-pdf-note'))
+    const room = onPdf ? null : roomFor(strokes.filter((stroke) => !before.has(stroke)), { w: page.width, h: page.height })
+    if (room && (room.padX || room.padY)) {
+      const padX = room.padX && mayGrowLeft(room.padX) ? room.padX : 0
+      if (padX || room.padY) setPageExtent(page.height + room.padY, page.width + padX, padX, room.padY)
+    }
     fitPageToInk()
   }
 
@@ -11351,6 +11382,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setDirty(false)
       return page
     },
+    inkName: () => (dirtyRef.current || handAtWork() || pendingInkPointerRef.current.length ? null : { pageKey, ...(inkVersionRef.current ? { inkBase: inkVersionRef.current } : {}) }),
     loadedDepth: () => (inkHydratingRef.current || inkLoadPendingRef.current ? null : loadedDepthRef.current),
     joinCarried: () => {
       if (keepStepInk()) {

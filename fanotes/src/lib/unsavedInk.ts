@@ -1,4 +1,5 @@
 import { isUnreadableSidePages } from '../../electron/sidePagesMerge.mjs'
+import type { ApartWhy } from './inkStore'
 
 /**
  * Pages of handwriting that are in no file and on no board that saves them: the board has closed and its save failed, or the
@@ -8,7 +9,7 @@ import { isUnreadableSidePages } from '../../electron/sidePagesMerge.mjs'
  * note can have it by the time the page is saved. So a page is replaced only by a later state of itself, and it goes only when
  * exactly this page is saved.
  */
-export type UnsavedPage = { drawingJson: string; id?: string; title: string; inkBase?: string; notePath?: string; noteTurn?: number; pageKey?: string; pageHolds?: string[] }
+export type UnsavedPage = { drawingJson: string; id?: string; title: string; inkBase?: string; notePath?: string; noteTurn?: number; pageKey?: string; pageHolds?: string[]; why?: ApartWhy }
 /**
  * `retry`: saved again until it works; a board that opens for its note begins with it. `apart`: another note has the name, its
  * note is gone, or nobody knows which page these strokes were made on: the recovery of unsaved work makes a copy with it.
@@ -21,10 +22,15 @@ type Entry<Page> = { key: string; page: Page; state: UnsavedState; save: (page: 
 const RETRY_MS = 4_000
 const RETRY_MAX_MS = 30_000
 /** The error of a save that met another note under the name (electron/ink-identity.cjs), in the words for the user. */
-export class AnotherNoteError extends Error {}
+export class AnotherNoteError extends Error {
+  readonly why: ApartWhy
+  constructor(message: string, why: ApartWhy = 'replaced') { super(message); this.why = why }
+}
+export const apartWhy = (error: unknown): ApartWhy => (error instanceof AnotherNoteError ? error.why : 'replaced')
 export const isAnotherNote = (error: unknown) => error instanceof AnotherNoteError || (error instanceof Error && error.message.includes('ANOTHER_NOTE'))
-/** Nobody can say yet whether it is: the save is tried again. */
+/** Nobody can say whether it is. `isUnreadNote`: something is not read yet, which says nothing. The save is tried again. */
 export const isUnsureNote = (error: unknown) => error instanceof Error && error.message.includes('NOTE_UNSURE')
+export const isUnreadNote = (error: unknown) => error instanceof Error && error.message.includes('NOTE_WAITS')
 
 let pages = 0
 /** The key of a board's page. */
@@ -73,10 +79,11 @@ export class UnsavedInk<Page extends UnsavedPage> {
     return this.entries.filter((entry) => entry.state === 'retry' && entry.whole && this.host.pathOf(entry.page) === path).at(-1) ?? null
   }
 
-  setApart(key: string) {
+  setApart(key: string, why: ApartWhy = 'replaced') {
     const entry = this.entries.find((one) => one.key === key)
     if (!entry || entry.state === 'apart') return
     entry.state = 'apart'
+    entry.page = { ...entry.page, why }
     entry.stored = false
     void this.keep(entry)
     this.host.onChange(this.host.pathOf(entry.page))
@@ -163,7 +170,7 @@ export class UnsavedInk<Page extends UnsavedPage> {
         if (!this.entries.includes(entry)) continue
         entry.tries += 1
         entry.stuck = isUnreadableSidePages(error)
-        if (isAnotherNote(error)) this.setApart(entry.key)
+        if (isAnotherNote(error)) this.setApart(entry.key, apartWhy(error))
         else if (!entry.stored) await this.keep(entry)
         continue
       }

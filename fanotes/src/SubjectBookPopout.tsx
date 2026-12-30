@@ -1,4 +1,4 @@
-import { LoaderCircle } from 'lucide-react'
+import { CheckCircle2, CircleAlert, LoaderCircle, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
@@ -6,7 +6,9 @@ import { useDesktopTheme } from './lib/desktopTheme'
 import { parseSubjectBooks, patchSubjectBookPage, subjectBookMountRecord, subjectBookPopoutPath, type SubjectBookRecord } from './lib/subjectBook'
 import type { AppSettings, BootstrapData } from './types'
 import { UnsavedAtCloseDialog } from './components/UnsavedWorkDialogs'
+import { useBookInk } from './lib/bookInk'
 import { runCloseSavers } from './lib/closeSavers'
+import type { BookInk } from './lib/inkStore'
 import { useCloseGuard } from './lib/useCloseGuard'
 
 const SubjectBookPane = lazy(() => import('./components/SubjectBookPane').then((module) => ({ default: module.SubjectBookPane })))
@@ -101,11 +103,14 @@ export default function SubjectBookPopout({ startupBootstrap }: { startupBootstr
     }
   }, [theme, cssVars, settings.reduceMotion])
 
+  const inkRef = useRef<BookInk | null>(null)
+  const { ink, notices, dismiss, unsaved } = useBookInk(inkRef)
   // This window saves its ink before it closes, and asks here when that is not possible.
   const closeGuard = useCloseGuard({
     flush: async () => {
       const { failed } = await runCloseSavers()
-      return failed.length ? { activePath: bookPath, notes: [], failed } : null
+      const pages = await unsaved()
+      return failed.length || pages.length ? { activePath: bookPath, notes: [], ink: pages, failed } : null
     },
   })
 
@@ -123,8 +128,9 @@ export default function SubjectBookPopout({ startupBootstrap }: { startupBootstr
   return (
     <div className="subject-book-popout-root">
       <Suspense fallback={<div className="subject-book-loading"><LoaderCircle className="spin" size={18} /> Buch wird geladen …</div>}>
-        <SubjectBookPane book={book} settings={settings} popout onPageChange={handlePage} />
+        <SubjectBookPane book={book} settings={settings} ink={ink} inkRef={inkRef} popout onPageChange={handlePage} />
       </Suspense>
+      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{notices.filter(({ kind }) => kind !== 'error' || !closeGuard.active).map(({ id, kind, text }) => <div className={`toast ${kind}`} role={kind === 'error' ? 'alert' : 'status'} key={id}>{kind === 'success' ? <CheckCircle2 size={16} /> : <CircleAlert size={16} />}<span>{text}</span><button type="button" aria-label="Meldung schließen" onClick={() => dismiss(id)}><X size={13} /></button></div>)}</div>
       <UnsavedAtCloseDialog guard={closeGuard} popout />
     </div>
   )

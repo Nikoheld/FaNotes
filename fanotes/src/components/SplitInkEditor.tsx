@@ -8,7 +8,7 @@ import { isAnotherNote } from '../lib/unsavedInk'
 import { externalInkRetryDelay } from '../lib/inkExternalReload'
 import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
-/** Pen editor for the focused split pane. It keeps its own undo stack and autosave. */
+/** Pen editor for the focused split pane and for a subject book. It keeps its own undo stack and autosave. */
 /** `unsaved`: also a stroke that is still under the pen. `replace`: another note has the name: its page takes the place of the board, `aside` right before. */
 export type SplitInkFlush = { unsaved: () => boolean; flush: () => Promise<void>; board: () => DrawingBoardHandle | null; replace: (aside: () => void) => Promise<void> }
 
@@ -24,6 +24,8 @@ export function SplitInkEditor({
   onOtherNote,
   takeCarriedInk,
   flushRef,
+  inputActive = true,
+  sectionsEnabled = true,
 }: {
   path: string
   /** Stays the same when the note is renamed or moved: its board stays too. */
@@ -40,6 +42,9 @@ export function SplitInkEditor({
   takeCarriedInk: DrawingBoardProps['takeCarriedInk']
   /** What the rest of the app asks before the note or the app closes; null while no board is shown here. */
   flushRef: { current: SplitInkFlush | null }
+  /** False: the page is only shown. */
+  inputActive?: boolean
+  sectionsEnabled?: boolean
 }) {
   const [loaded, setLoaded] = useState<SplitInkLoaded<DrawingLibraryDocument> | null>(null)
   /** Counts the pages read while the board is open: their new strokes join it. */
@@ -195,11 +200,11 @@ export function SplitInkEditor({
         packedInk={document?.packedInk}
         inkVersion={document ? document.inkVersion : null}
         inkPageKey={document?.pageKey}
-        title={`Handschrift · ${title}`}
+        title={title}
         inline
-        inputActive
+        inputActive={inputActive}
         pagePaperStyle={paper}
-        sectionsEnabled
+        sectionsEnabled={sectionsEnabled}
         // Never the board of the open note: a save that ends when the note has become that one sends its board to the file.
         boardKey={-1}
         notePath={path}

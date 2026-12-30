@@ -7,8 +7,8 @@
 export type InkFrame = { w: number; h: number; ox: number; oy: number }
 type Stroke = { points: Array<{ x: number; y: number }> }
 /** `stored`: the frame is that of the stored page, not of the sheet as it was laid out: the stroke can come back long after, on a sheet of another width.
- * `mayErase`: written over handwriting it can be a scribble that erases it. */
-export type CarriedInk<S extends Stroke = Stroke> = Array<{ stroke: S; frame: InkFrame; stored?: boolean; mayErase?: boolean }>
+ * `mayErase`: written over handwriting it can be a scribble that erases it. `beside`: it lies off a page that cannot grow for it. */
+export type CarriedInk<S extends Stroke = Stroke> = Array<{ stroke: S; frame: InkFrame; stored?: boolean; mayErase?: boolean; beside?: boolean }>
 
 /** When the last pen stroke began (`event.timeStamp`), on whichever board. An undo pressed before it must not take it back. */
 export const lastPenStroke = { at: 0 }
@@ -68,10 +68,10 @@ export const carriedStroke = <S extends Stroke>(stroke: S, frame: InkFrame): Car
   stroke: { ...stroke, points: stroke.points.map((point) => ({ ...point })) }, frame: { ...frame },
 })
 
-/** Positions are fractions of the sheet; the same place on another sheet. `fixed`: a sheet that cannot grow for the stroke. */
+/** Positions are fractions of the sheet; the same place on another sheet. `fixed`: a sheet that got shorter and cannot grow: what was on its end stays on it. */
 const place = <S extends Stroke>({ stroke, frame: from }: CarriedInk<S>[number], to: InkFrame, fixed: boolean): S => {
   const points = stroke.points.map((point) => ({ ...point, x: (point.x * from.w - from.ox + to.ox) / to.w, y: (point.y * from.h - from.oy + to.oy) / to.h }))
-  const below = fixed ? Math.max(0, points.reduce((lowest, point) => Math.max(lowest, point.y), 0) - 1) : 0
+  const below = fixed && points.every((point) => point.y > 1) ? points.reduce((lowest, point) => Math.max(lowest, point.y), 1) - 1 : 0
   if (below) for (const point of points) point.y -= below
   return { ...stroke, points }
 }
@@ -86,4 +86,21 @@ export const withCarriedInk = <S extends Stroke>(page: readonly S[], carried: Ca
     strokes = (item.mayErase && erase?.(strokes, stroke)) || [...strokes, stroke]
   }
   return { strokes, steps }
+}
+
+/** The box of these strokes, in fractions of the sheet. */
+export const boxOfStrokes = (strokes: readonly Stroke[]) => {
+  const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity }
+  for (const { points } of strokes) for (const { x, y } of points) {
+    box.left = Math.min(box.left, x); box.top = Math.min(box.top, y)
+    box.right = Math.max(box.right, x); box.bottom = Math.max(box.bottom, y)
+  }
+  return box
+}
+/** The page (px) that has room for these strokes where they are, null when they are on it. `margin`: the free paper after them. */
+export const roomFor = (strokes: readonly Stroke[], { w, h }: { w: number; h: number }, margin = { x: 0, y: 0 }) => {
+  const { left, top, right, bottom } = boxOfStrokes(strokes)
+  const [padX, padY] = [left < 0 ? Math.ceil(-left * w) : 0, top < 0 ? Math.ceil(-top * h) : 0]
+  const [width, height] = [(right > 1 ? Math.ceil(right * w - 1e-6) + margin.x : w) + padX, (bottom > 1 ? Math.ceil(bottom * h - 1e-6) + margin.y : h) + padY]
+  return padX || padY || width > w || height > h ? { w: width, h: height, padX, padY } : null
 }

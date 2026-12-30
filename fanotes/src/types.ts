@@ -874,10 +874,10 @@ export type PdfiumRasterResult = {
 /** Why the main process asks a window to close. `quiet`: save and answer, but ask nothing (the main window does). */
 export type CloseRequest = { sessionEnding?: boolean; quiet?: boolean }
 
-export type UnsavedReason = 'vault-missing' | 'read-only' | 'disk-full' | 'offline' | 'missing' | 'changed' | 'slow' | 'other'
+export type UnsavedReason = 'vault-missing' | 'read-only' | 'disk-full' | 'offline' | 'missing' | 'changed' | 'slow' | 'replaced' | 'gone' | 'unclear' | 'unread' | 'beside' | 'other'
 
 /** What a closing window could not save. Ink, text boxes and worksheets are known to the main process from their failed writes. */
-export type UnsavedSidePages = { path: string; source: string; known: string | null; pageKey?: string; apart?: boolean }
+export type UnsavedSidePages = { path: string; source: string; known: string | null; pageKey?: string; apart?: boolean; why?: string }
 
 export type UnsavedReport = {
   /** `saving`: the saves still run; a snapshot for the case that they never end. */
@@ -1148,6 +1148,8 @@ export type FaNotesApi = {
   readBareInk?: (relativePath: string, unread?: boolean) => Promise<string | null>
   /** Desktop only: whether the note at this path is the one the version `base` belongs to. */
   readInkJudgement?: (relativePath: string, base: string) => Promise<'same' | 'other' | 'unsure'>
+  /** The open tab shows the text of this file now (`shown`: its fingerprint, null for a PDF). `seen`: the versions of its pages without unsaved strokes. */
+  inkNoteTaken?: (relativePath: string, shown: string | null, seen: string[]) => Promise<void>
   /** The search's readings of handwritten pages on this device, named by their ink (`inkReadingKey`). Desktop only. */
   hasInkReading?: (key: string) => Promise<boolean>
   saveInkReading?: (key: string, text: string) => Promise<void>

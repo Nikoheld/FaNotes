@@ -211,8 +211,9 @@ import {
 import { pageStatsActivity } from './lib/accountStats'
 import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
 import { runCloseSavers, unsavedInkPages, unsavedStoryFiles } from './lib/closeSavers'
-import { AnotherNoteError, isAnotherNote, isUnsureNote, UnsavedInk } from './lib/unsavedInk'
-import { inkBaseNow, inkBaseOf, judgeInkNote, noteHasInk, noteWithoutInk } from './lib/inkNote'
+import { AnotherNoteError, apartWhy, isAnotherNote, isUnreadNote, isUnsureNote, UnsavedInk } from './lib/unsavedInk'
+import { inkBaseOf, judgeInkNote, noteHasInk, noteTextShown, noteWithoutInk } from './lib/inkNote'
+import { boardNoteNow, keepInRecovery, saveBoardInk, unsavedInkWords, unsentInk, waitingPage, type ApartWhy, type BookInk, type InkWindow, type KeepsInk, type UnsentInk } from './lib/inkStore'
 import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
 import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
@@ -284,6 +285,7 @@ import {
   linkedNoteParent,
   linkedNotePreferredName,
   newNoteLinkId,
+  noteLinksAfterOriginGrow,
   noteLinksLoadedFor,
   NOTE_LINK_STYLES,
   placeNewNoteLink,
@@ -299,6 +301,7 @@ import {
   parseNoteTextFields,
   patchNoteTextField,
   placeNoteTextField,
+  noteTextFieldsAfterOriginGrow,
   noteTextFieldsWithBasis,
   takeNoteTextFieldPlaces,
   grownPlaces,
@@ -909,14 +912,6 @@ const noteLockHoldsKeys = (mutating: boolean, hold: TabHold | undefined) => muta
 
 /** `path` at `turn`: the note's name when the first of these strokes was made. `kept`: how the rest of the app sees them (`keptStrokesRef`). */
 type WaitingInk = { path: string; turn: number; page: DrawingSavePayload; ink: CarriedInk<InkStroke>; kept: { path: string }; end: () => void; handOn: KeepsInk; judged?: { version: string; same: boolean; at: number }; asking?: boolean }
-/** Who keeps the page of a board that is gone: the app, or the side pages of a PDF, which take it apart first. */
-type KeepsInk = (payload: DrawingSavePayload, reason: 'failed' | 'unread') => void
-
-/** The path of a board's note now: the board knows the one it started with. */
-const boardNoteNow = (payload?: DrawingSavePayload | null) => payload?.notePath && (notePathNow(payload.notePath, payload.noteTurn ?? noteMoveTurn()) ?? payload.notePath)
-/** A page of ink that could not be sent, as a save would send it. */
-const unsentInk = ({ inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, late: _late, inkBase, ...ink }: DrawingSavePayload, note: string, apart = false): UnsentInk => ({ ...ink, inkBase: inkBaseNow({ inkBase, pageKey: ink.pageKey }), noteRelativePath: note, ...(apart ? { apart } : {}) })
-type UnsentInk = Record<string, unknown> & { id?: string; title: string; drawingJson: string; noteRelativePath: string; pageKey?: string; pageHolds?: string[] }
 
 const attachNoteInk = (content: string, id: string) => {
   if (noteInkId(content)) return content
@@ -3212,30 +3207,32 @@ export default function App({ startupBootstrap }: AppProps) {
       const path = waiting.kept.path
       const page = { ...waiting.page, inkBase: await inkBaseOf(waiting.page) }
       const own = { ...unsentInk(page, path), pageKey: `${page.pageKey}+` }
-      const joined = (json: string) => pageWithStrokes(json, waiting.ink, withCarriedInk, { pdf: isPdfNotePath(path), now: new Date().toISOString() })
+      const joined = (json: string) => pageWithStrokes(json, waiting.ink, withCarriedInk, { now: new Date().toISOString() })
       // On the page of another note they have no place, nor on one that nobody can read: then they are a copy of their own.
-      const same = await judgeInkNote(path, page) === 'same'
+      const verdict = await judgeInkNote(path, page)
+      const same = verdict === 'same'
       const open = same && activePathRef.current === path && drawingDirtyRef.current ? drawingBoardRef.current?.unsavedInk(true) ?? null : null
       const stored = !same ? undefined : open ? null : await readNoteInk(path, tabsRef.current.find((tab) => tab.path === path)?.content ?? '', { fresh: true, sure: true, unsaved: true }).catch(() => undefined)
       try {
         if (open) pages.set(waiting, { ...unsentInk(open, path), pageKey: own.pageKey, pageHolds: [...open.pageKey ? [open.pageKey] : [], ...open.pageHolds ?? []], drawingJson: joined(open.drawingJson) })
         else if (stored) pages.set(waiting, { ...own, id: stored.id || own.id, title: stored.title || page.title, inkBase: stored.inkVersion, ...(stored.pageKey ? { pageHolds: [stored.pageKey] } : {}), drawingJson: joined(inkJsonForRewrite(stored)) })
-        else pages.set(waiting, { ...own, ...(stored === undefined ? { apart: true } : {}), drawingJson: joined(page.drawingJson) })
+        else pages.set(waiting, { ...own, ...(stored === undefined ? { apart: true, why: verdict === 'other' ? 'replaced' : same ? 'unread' : 'unclear' } : {}), drawingJson: joined(page.drawingJson) })
       } catch { /* It is said that something is not saved. */ }
     }
     waitingPagesRef.current = pages
   }, [])
-  /** Pages whose save has met another note under the name: they never go there. */
-  const otherNotePagesRef = useRef(new Set<string>())
+  /** Pages whose save has met another note under the name, and how sure that is: they never go there. */
+  const otherNotePagesRef = useRef(new Map<string, ApartWhy>())
   const openOtherNoteRef = useRef<(path: string) => Promise<void>>(async () => undefined)
   const keepUnsavedInkRef = useRef<KeepsInk>(() => undefined)
   /**
    * Strokes that belong to none of the notes there are: for the recovery of unsaved work, which makes one copy with all of a page.
-   * `ink`: every stroke of that page so far. `whole`: `page` is set apart itself, and they are on it.
+   * `ink`: every stroke of that page so far. `whole`: `page` is set apart itself, and they are on it. 'beside': its note is there,
+   * but the page cannot grow to where they are.
    */
-  const keepApart = useCallback((page: DrawingSavePayload, ink: CarriedInk<InkStroke>, handOn: KeepsInk, whole = false) => {
-    const drawingJson = pageWithStrokes(page.drawingJson, ink, withCarriedInk, { pdf: isPdfNotePath(page.notePath ?? ''), now: new Date().toISOString() })
-    handOn({ ...page, ...(whole ? {} : { pageKey: `${page.pageKey}+`, pageHolds: undefined }), drawingJson }, 'unread')
+  const keepApart = useCallback((page: DrawingSavePayload, ink: CarriedInk<InkStroke>, handOn: KeepsInk, why: ApartWhy, whole = false) => {
+    const drawingJson = pageWithStrokes(page.drawingJson, ink, withCarriedInk, { now: new Date().toISOString() })
+    handOn({ ...page, why, ...(whole ? {} : { pageKey: `${page.pageKey}${why === 'beside' ? '*' : '+'}`, pageHolds: undefined }), drawingJson }, 'unread')
   }, [])
   const waitingToldRef = useRef(new Set<string>())
   const sayInkLost = useCallback((path: string) => toast(uiFormat('Was du gerade geschrieben hast, konnte nicht in die Notiz „{p1}“ übernommen werden.', 'What you just wrote could not be put into the note “{p1}”.', { p1: stripExtension(fileName(path)) }), 'error'), [toast])
@@ -3247,7 +3244,7 @@ export default function App({ startupBootstrap }: AppProps) {
     for (const waiting of [...waitingInkRef.current]) {
       const now = notePathNow(waiting.path, waiting.turn)
       if (now === null) {
-        keepApart(waiting.page, waiting.ink, waiting.handOn)
+        keepApart(waiting.page, waiting.ink, waiting.handOn, 'gone')
         waiting.end()
         continue
       }
@@ -3309,7 +3306,7 @@ export default function App({ startupBootstrap }: AppProps) {
         waiting.asking = false
         if (!waitingInkRef.current.has(waiting)) return
         if (verdict === 'other') {
-          keepApart(waiting.page, waiting.ink, waiting.handOn)
+          keepApart(waiting.page, waiting.ink, waiting.handOn, 'replaced')
           waiting.end()
           return
         }
@@ -3387,11 +3384,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const sheet = pen ? board?.leave() ?? null : null
     const view = split ? null : unifiedPaperRef.current?.closest('.unified-note-view')
     const handOn: KeepsInk = (split ? null : pdfSideRef.current?.board?.onUnsavedInk) ?? keepUnsavedInkRef.current
-    const apart = setApart ? board?.setAside() ?? null : null
+    const aside = setApart ? board?.setAside() ?? null : null
+    const why = setApart ? otherNotePagesRef.current.get(aside?.pageKey ?? '') ?? 'replaced' : 'gone'
+    const apart = aside && { ...aside, why }
     if (apart) handOn(apart, 'unread')
     if (!sheet && !view) return null
     const turn = noteMoveTurn()
     const goneInk: CarriedInk<InkStroke> = []
+    const besideInk: CarriedInk<InkStroke> = []
     // The page can have grown on the screen since it was opened, and its boxes and links with it: a save of it takes them along
     // (`grownMarks`). Asked now: the next note brings its own.
     const boardKey = drawingSessionRef.current.key
@@ -3399,8 +3399,10 @@ export default function App({ startupBootstrap }: AppProps) {
     const grown = { links: new Map<string, { x: number; y: number }[]>(), fields: new Map<string, { x: number; y: number }[]>() }
     if (!split && marksFollow && heldLinkPlacesRef.current) rememberGrownPlaces(grown.links, linksOfFileRef.current, noteLinksRef.current)
     if (!split && marksFollow && heldFieldPlacesRef.current) rememberGrownPlaces(grown.fields, textFieldBasesRef.current.get(path) ?? [], noteTextFieldsRef.current)
-    const marks = { links: grownPlaces(grown.links, noteLinksRef.current), fields: grownPlaces(grown.fields, noteTextFieldsRef.current) }
-    const moves = marks.links.length + marks.fields.length > 0
+    let [links, fields] = [noteLinksRef.current as readonly NoteLinkRecord[], noteTextFieldsRef.current as readonly NoteTextField[]]
+    const marksNow = () => ({ links: grownPlaces(grown.links, links), fields: grownPlaces(grown.fields, fields) })
+    const moves = grown.links.size + grown.fields.size > 0
+    const mayGrow = split || (marksFollow && !(isWeb && links.length + fields.length > 0))
     const watch: Leaving = watchLeavingSheet({
       sheet,
       view: () => view?.getBoundingClientRect() ?? null,
@@ -3408,12 +3410,25 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!stroke || !sheet) return
         if (gone) {
           goneInk.push(stroke)
-          keepApart(apart ?? sheet.page(), goneInk, handOn, apart !== null)
+          keepApart(apart ?? sheet.page(), goneInk, handOn, why, apart !== null)
+          return
+        }
+        if (stroke.beside) {
+          besideInk.push(stroke)
+          keepApart(sheet.page(), besideInk, handOn, 'beside')
           return
         }
         // The web app cannot write them together: there the stroke waits for its note.
-        const late = sheet.join(stroke, marksFollow && !(moves && isWeb))
-        if (late && moves) lateMarksRef.current.set(boardKey, marks)
+        const late = sheet.join(stroke, marksFollow && !(moves && isWeb), mayGrow)
+        if (late?.grown && !split) {
+          // Its page grew for this stroke: the boxes and links stay where they are on it.
+          const { from, to } = late.grown
+          const [linksNext, fieldsNext] = [noteLinksAfterOriginGrow(links, from, to), noteTextFieldsAfterOriginGrow(fields, from, to)]
+          rememberGrownPlaces(grown.links, links, linksNext)
+          rememberGrownPlaces(grown.fields, fields, fieldsNext)
+          ;[links, fields] = [linksNext, fieldsNext]
+        }
+        if (late && !split && grown.links.size + grown.fields.size > 0) lateMarksRef.current.set(boardKey, marksNow())
         if (late) addLateInk(path, turn, late, () => watch)
         else addWaitingInk(path, turn, sheet.page(), stroke, handOn)
       },
@@ -4759,6 +4774,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }))
   const toastRef = useRef(toast)
   toastRef.current = toast
+  /** Goes up when the open PDF is another file: it is read and laid out anew. */
+  const [pdfFileTurn, setPdfFileTurn] = useState(0)
   /** Pages of boards that have closed and could not write them. */
   const [keptTurn, setKeptTurn] = useState(0)
   const keptChangedRef = useRef<(path: string) => void>(() => undefined)
@@ -4766,34 +4783,16 @@ export default function App({ startupBootstrap }: AppProps) {
     pathOf: (page) => boardNoteNow(page) || '',
     onChange: (path) => keptChangedRef.current(path),
     onSay: (path, word) => {
-      const name = { p1: stripExtension(fileName(path)) }
-      if (word === 'saved') toastRef.current(uiFormat('Die Handschrift in „{p1}“ ist jetzt gespeichert.', 'The handwriting in “{p1}” is saved now.', name), 'success')
-      else toastRef.current(word === 'waits' ? uiFormat('Die Handschrift in „{p1}“ ist noch nicht gespeichert – neuer Versuch folgt.', 'The handwriting in “{p1}” is not saved yet – trying again.', name)
-        : word === 'stored' ? uiFormat('Was du auf „{p1}“ gezeichnet hast, kann nicht auf diese Seite gespeichert werden. FaNotes behält es und bietet es dir beim nächsten Start als Kopie an.', 'What you drew on “{p1}” cannot be saved onto this page. FaNotes keeps it and offers it to you as a copy at the next start.', name)
-          : uiFormat('Was du auf „{p1}“ gezeichnet hast, ist nur noch in diesem Fenster: FaNotes konnte es nirgends speichern. Schaffe Platz auf dem Datenträger, bevor du FaNotes beendest.', 'What you drew on “{p1}” is only in this window now: FaNotes could not store it anywhere. Free some disk space before you quit FaNotes.', name), 'error')
+      const { text, kind } = unsavedInkWords(stripExtension(fileName(path)), word)
+      toastRef.current(text, kind)
     },
-    keep: async (key, entry) => {
-      const store = window.fanotes?.unsaved?.keep
-      if (!store) return false
-      if (!entry) return store(key, null)
-      const page = { ...entry.page, inkBase: await inkBaseOf(entry.page) }
-      const side = entry.whole ? null : pdfSideRef.current?.waitingSide(key)
-      if (!entry.whole) return side ? store(key, { side }) : false
-      return store(key, { ...unsentInk(page, boardNoteNow(page) || '', entry.apart), pageKey: key })
-    },
+    keep: (key, entry) => keepInRecovery(key, entry, (side) => pdfSideRef.current?.waitingSide(side)),
   }))
   const unsavedInkRef = useRef(unsavedInk)
   /** Why nothing may be left behind or restarted, when saving again cannot help: these strokes are for the recovery, which quitting starts. */
   const unsavedInkStuck = useCallback(() => (unsavedInk.stuck === null ? null : uiFormat('Was du auf „{p1}“ gezeichnet hast, kann nicht auf diese Seite gespeichert werden. Beende FaNotes und öffne es wieder: Dann kannst du es wiederherstellen.', 'What you drew on “{p1}” cannot be saved onto this page. Quit FaNotes and open it again: then you can restore it.', { p1: stripExtension(fileName(unsavedInk.stuck)) })), [unsavedInk])
   useEffect(() => {
-    waitingInkPage = async (path) => {
-      const waiting = unsavedInk.pageFor(path)
-      if (!waiting) return null
-      const verdict = await judgeInkNote(path, waiting.page)
-      if (verdict === 'other') unsavedInk.setApart(waiting.key)
-      // It can have been saved meanwhile, or a later state of it come.
-      return verdict === 'same' ? unsavedInk.pageFor(path) : null
-    }
+    waitingInkPage = (path) => waitingPage(unsavedInk, path)
     return () => { waitingInkPage = async () => null }
   }, [unsavedInk])
   const splitInkFlushRef = useRef<SplitInkFlush | null>(null)
@@ -5266,6 +5265,17 @@ export default function App({ startupBootstrap }: AppProps) {
     if (splitPathRef.current === path) setSplitInkSeq((current) => current + 1)
   }, [inkArrivals])
 
+  /** The open tab of this note shows the text its file has now (`noteTextShown`). A stroke that waits stays with the version it was made on. */
+  const noteShown = useCallback((path: string, content: string) => {
+    const main = renderedActivePathRef.current === path && drawingSessionRef.current.path === path ? drawingBoardRef.current : null
+    const split = splitPathRef.current === path ? splitInkFlushRef.current?.board() : null
+    noteTextShown(path, isPdfNotePath(path) ? null : content, [main?.inkName(), split?.inkName()])
+  }, [])
+  /** A save does not know the note any more: the window takes in what is there now, and the save asks again. */
+  const settleNote = useCallback(async (path: string) => {
+    if (isPdfNotePath(path)) noteTextShown(path, null, [])
+    await checkTabPathRef.current(path)
+  }, [])
   /**
    * A file changed under an open tab (another device through the sync, another
    * program through the vault watcher): take its text for a tab that holds
@@ -5296,6 +5306,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // The tab knows this version now: a later save may replace it.
       noteOwnWrite(path, fresh.content)
       showTabsNow((current) => current.map((candidate) => candidate.path === path && candidate.content === candidate.savedContent ? { ...candidate, content: fresh.content, savedContent: fresh.content } : candidate))
+      if (!written) noteShown(path, fresh.content)
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(fresh.content) }))
       // The file is there again with its own text: whatever paused this tab is over.
       if (tabHoldsRef.current[path]?.kind !== 'resolving') setTabHold(path, null)
@@ -5348,7 +5359,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // The note vanished between the change list and the read (the next tree refresh reflects that), or its text could not be read.
       return later(false)
     }
-  }, [activatePageStats, bringArrived, inkArrived, noteOwnWrite, pageStillRead, preparePageStats, readNoteTab, setTabHold, showArrivedInk])
+  }, [activatePageStats, bringArrived, inkArrived, noteOwnWrite, noteShown, pageStillRead, preparePageStats, readNoteTab, setTabHold, showArrivedInk])
 
   /**
    * Text typed here and a newer version of the file, put together (`merged`, from useExternalTabChanges): the tab shows
@@ -5367,6 +5378,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const take = (tab: NoteTab): NoteTab => (tab.path === path ? { ...tab, content: merged, savedContent: unsaved ? disk : merged } : tab)
     tabsRef.current = tabsRef.current.map(take)
     showTabsNow((current) => current.map(take))
+    noteShown(path, disk)
     scheduleTagIndex(path, merged)
     if (unsaved && !saveTimers.current.has(path)) {
       saveTimers.current.set(path, window.setTimeout(() => {
@@ -5391,7 +5403,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (document === undefined || requestId !== drawingLoadRequestRef.current || inkTurn !== arrivedInkTurnRef.current || drawingDirtyRef.current) bringArrived(path)
       else showArrivedInk(path, document, requestId)
     })
-  }, [bringArrived, inkArrived, noteOwnWrite, pageStillRead, scheduleTagIndex, showArrivedInk, showTabsNow, tabHoldsRef])
+  }, [bringArrived, inkArrived, noteOwnWrite, noteShown, pageStillRead, scheduleTagIndex, showArrivedInk, showTabsNow, tabHoldsRef])
 
   /** Files another device changed: refresh the tree, reload clean open tabs, drop tabs of deleted notes. */
   const applyRemoteChanges = useCallback(async ({ written, removed }: { written: string[]; removed: string[] }) => {
@@ -8117,6 +8129,7 @@ export default function App({ startupBootstrap }: AppProps) {
     },
     flushDocumentLayers,
     reloadCleanTab,
+    noteShown,
     takeArrivedText,
     retargetOpenNote,
     settleTyping: (path: string) => {
@@ -10387,21 +10400,20 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [noteContentFlushed, toast])
 
   /** A save has found another note under the name of its own. The board of the open one gives way to that note. */
-  const metOtherNote = useCallback((payload: DrawingSavePayload, notePath: string | null) => {
-    if (payload.pageKey !== undefined) otherNotePagesRef.current.add(payload.pageKey)
+  const metOtherNote = useCallback((payload: DrawingSavePayload, notePath: string | null, error: unknown) => {
+    if (payload.pageKey !== undefined) otherNotePagesRef.current.set(payload.pageKey, apartWhy(error))
     if (notePath && !payload.late) window.setTimeout(() => { void openOtherNoteRef.current(notePath) }, 0)
   }, [])
   /** There is no note this page could be saved into. */
-  const belongsNowhere = useCallback((payload: DrawingSavePayload) => otherNotePagesRef.current.has(payload.pageKey ?? '')
-    || (payload.notePath !== undefined && notePathNow(payload.notePath, payload.noteTurn ?? noteMoveTurn()) === null), [])
+  const belongsNowhere = useCallback((payload: DrawingSavePayload): ApartWhy | null => otherNotePagesRef.current.get(payload.pageKey ?? '')
+    ?? (payload.notePath !== undefined && notePathNow(payload.notePath, payload.noteTurn ?? noteMoveTurn()) === null ? 'gone' : null), [])
   const saveDrawingToNote = useCallback(async (payload: DrawingSavePayload, notePath: string | null) => {
     const session = vaultSessionGenerationRef.current
     // The note's file is gone: saving the strokes would create its handwriting file again as a note of its own.
     if (notePath && tabHoldsRef.current[notePath]?.kind === 'deleted') {
       throw new Error('Diese Notiz wurde ausserhalb von FaNotes gelöscht. Stelle sie wieder her oder speichere sie unter neuem Namen, damit die Handschrift gesichert werden kann.')
     }
-    const { inkSummary, boardKey, notePath: _boardNote, noteTurn: _boardTurn, ...drawing } = payload
-    const from = { ...payload, inkBase: await inkBaseOf(payload) }
+    const { inkSummary, boardKey } = payload
     const log = (window as unknown as { __inkSaveTrace?: unknown[] }).__inkSaveTrace // test-only
     if (Array.isArray(log)) log.push({ board: payload.notePath, open: activePathRef.current, writes: notePath, id: payload.id })
     // What an earlier save found in the file: this one finds it again, unless the board has it by now.
@@ -10415,19 +10427,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const grown = notePath && grownLinksRef.current?.path === notePath && grownLinksRef.current.check ? grownLinksRef.current : null
     if (grown) grown.check = false
     const late = boardKey === undefined ? undefined : lateMarksRef.current.get(boardKey)
-    const asset = await unsavedInk.write(from, (inkBase) => window.fanotes.saveDrawing({
-      ...drawing,
-      ...(inkBase === undefined ? {} : { inkBase }),
-      noteRelativePath: notePath ?? undefined,
-      ...(grown ? { grownMarks: { links: grownPlaces(grown.links, noteLinksRef.current), fields: grownPlaces(grown.fields, noteTextFieldsRef.current) } } : late ? { grownMarks: late } : {}),
-    })).catch((error: unknown) => {
+    const asset = await saveBoardInk(unsavedInk, payload, notePath, async () => { if (notePath) await settleNote(notePath) }, () => (grown ? { grownMarks: { links: grownPlaces(grown.links, noteLinksRef.current), fields: grownPlaces(grown.fields, noteTextFieldsRef.current) } } : late ? { grownMarks: late } : {})).catch((error: unknown) => {
       if (grown) grown.check = true
       if (isAnotherNote(error)) {
-        metOtherNote(payload, notePath)
-        throw new AnotherNoteError('Unter diesem Namen liegt jetzt eine andere Notiz.')
+        metOtherNote(payload, notePath, error)
+        throw new AnotherNoteError('Unter diesem Namen liegt jetzt eine andere Notiz.', apartWhy(error))
       }
       bringOwed()
-      if (isUnsureNote(error)) throw new Error('Handschrift konnte nicht gespeichert werden.')
+      if (isUnsureNote(error) || isUnreadNote(error)) throw new Error('Handschrift konnte nicht gespeichert werden.')
       throw error
     })
     if (notePath && grown) {
@@ -10506,7 +10513,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (asset.arrivedInk && notePath) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
     else bringOwed(payload.drawingJson)
     return result
-  }, [changeNoteText, editableShareOwns, inkArrived, metOtherNote, unsavedInk, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
+  }, [changeNoteText, editableShareOwns, inkArrived, metOtherNote, settleNote, unsavedInk, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
   /** Every ink save of the app. A board names its note; the note that is open counts only for one that does not. */
   const saveDrawingAssetUntracked = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null) => {
     const note = notePathOverride ?? inkSaveNote(payload.notePath, activePath)
@@ -10518,9 +10525,12 @@ export default function App({ startupBootstrap }: AppProps) {
   const keepUnsavedInk = useCallback((payload: DrawingSavePayload, reason: 'failed' | 'unread') => {
     // Kept with the page: the recovery of unsaved work writes it without this window.
     const late = lateMarksRef.current.get(payload.boardKey ?? -1)
-    unsavedInk.put({ ...payload, boardKey: payload.boardKey ?? -1, ...(late ? { grownMarks: late } : {}) }, reason === 'unread' || belongsNowhere(payload) ? 'apart' : 'retry', (page) => {
+    const nowhere = belongsNowhere(payload)
+    const why = payload.why ?? nowhere ?? (reason === 'unread' ? 'unread' : null)
+    unsavedInk.put({ ...payload, boardKey: payload.boardKey ?? -1, ...(late ? { grownMarks: late } : {}), ...(why ? { why } : {}) }, why ? 'apart' : 'retry', (page) => {
       // Trashed by now: there is no note to save it into.
-      if (belongsNowhere(page)) throw new AnotherNoteError('Diese Notiz gibt es nicht mehr.')
+      const gone = belongsNowhere(page)
+      if (gone) throw new AnotherNoteError('Diese Notiz gibt es nicht mehr.', gone)
       return saveDrawingAsset({ ...page, late: true })
     })
   }, [belongsNowhere, saveDrawingAsset, unsavedInk])
@@ -10565,7 +10575,8 @@ export default function App({ startupBootstrap }: AppProps) {
     keepPage: keepUnsavedInk,
     keepSide: (key, payload, save, { stuck, apart }) => unsavedInk.put(payload, apart ? 'apart' : 'retry', save, { whole: false, stuck, key }),
     belongsNowhere,
-    onOtherNote: (payload) => metOtherNote(payload, notePathNow(payload.notePath ?? '', payload.noteTurn ?? noteMoveTurn())),
+    onOtherNote: (payload, error) => metOtherNote(payload, notePathNow(payload.notePath ?? '', payload.noteTurn ?? noteMoveTurn()), error),
+    settle: settleNote,
     setApart: (key) => unsavedInk.setApart(key),
   })
   pdfSideShownRef.current = pdfSide.shown
@@ -10576,6 +10587,18 @@ export default function App({ startupBootstrap }: AppProps) {
    * the board is set apart as it is and the note that is there now is shown: no stroke falls between the two.
    */
   const openingOtherRef = useRef(new Map<string, Promise<void>>())
+  /** The subject book beside the note has a board of its own. */
+  const bookInkRef = useRef<BookInk | null>(null)
+  const saveDrawingAssetRef = useRef(saveDrawingAsset)
+  saveDrawingAssetRef.current = saveDrawingAsset
+  const bookInk = useMemo((): InkWindow => ({
+    load: (path, fresh) => readNoteInk(path, '', { fresh, sure: true, unsaved: true }),
+    save: (payload, path) => saveDrawingAssetRef.current(payload, path),
+    keep: (payload, reason) => keepUnsavedInkRef.current(payload, reason),
+    onOtherNote: (path) => openOtherNoteRef.current(path),
+    take: (path) => takeWaitingInk(path, null),
+    turn: keptTurn,
+  }), [keptTurn, takeWaitingInk])
   openOtherNoteRef.current = (path) => {
     const running = openingOtherRef.current.get(path)
     if (running) return running
@@ -10585,11 +10608,17 @@ export default function App({ startupBootstrap }: AppProps) {
         await splitInkFlushRef.current.replace(() => { watch = leaveSheet(path, path, { split: true, setApart: true }) })
         ;(watch as Leaving | null)?.changed()
       }
+      if (bookInkRef.current?.path === path) await bookInkRef.current.giveWay()
       if (activePathRef.current !== path || !drawingDirtyRef.current) return
+      const pdf = isPdfNotePath(path) ? await import('./lib/pdfPrepare') : null
       let watch: Leaving | null = null
       const aside = () => {
         watch = leaveSheet(path, path, { setApart: true })
         drawingDirtyRef.current = false
+        if (!pdf) return
+        // The PDF that is there now is read anew.
+        pdf.discardPreparedPdfDocument()
+        setPdfFileTurn((turn) => turn + 1)
       }
       if (pdfSideRef.current?.board) {
         await pdfSideRef.current.replace(path, (document) => {
@@ -11456,7 +11485,6 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [placeWorksheetMarkers])
 
   /** Counts up when the PDF of the open note was rewritten but its tab could not be closed: its view reads it again. */
-  const [pdfFileTurn, setPdfFileTurn] = useState(0)
   /** Closes a PDF note whose PDF was rewritten and opens it again at `page` (`showRewrittenPdf`). */
   const reopenPdfNote = useCallback(async (path: string, page: number) => {
     const [{ count }, session] = [choicesRef.current, vaultSessionGenerationRef.current]
@@ -12685,7 +12713,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return (
       <div className="subject-book-popout-root">
         <Suspense fallback={<div className="subject-book-loading"><LoaderCircle className="spin" size={18} /> Buch wird geladen …</div>}>
-          <SubjectBookPane book={currentBook} settings={settings} popout onPageChange={handleBookPage} />
+          <SubjectBookPane book={currentBook} settings={settings} ink={bookInk} inkRef={bookInkRef} popout onPageChange={handleBookPage} />
         </Suspense>
       </div>
     )
@@ -13216,6 +13244,8 @@ export default function App({ startupBootstrap }: AppProps) {
                 <SubjectBookPane
                   book={currentBook}
                   settings={settings}
+                  ink={bookInk}
+                  inkRef={bookInkRef}
                   onPageChange={handleBookPage}
                   onClose={() => setBookOpen(false)}
                 />
@@ -13640,7 +13670,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     )}
                     {drawingOpen && focusedPane === 'split' && loadSplitInk ? (
                       <SafeBoundary name="Handschrift (zweite Spalte)" fallbackTitle="Die zweite Stiftebene ist abgestürzt">
-                        <SplitInkEditor path={splitTab.path} noteName={noteName(splitTab.path)} title={splitTab.title} load={loadSplitInk} settings={settings} paper={normalizePaperStyle(notePaperByPath[splitTab.path] ?? settings.paperStyle)} onSaveDrawing={saveDrawingAsset} onUnsavedInk={keepUnsavedInk} onOtherNote={() => openOtherNoteRef.current(splitTab.path)} takeCarriedInk={() => {
+                        <SplitInkEditor path={splitTab.path} noteName={noteName(splitTab.path)} title={`Handschrift · ${splitTab.title}`} load={loadSplitInk} settings={settings} paper={normalizePaperStyle(notePaperByPath[splitTab.path] ?? settings.paperStyle)} onSaveDrawing={saveDrawingAsset} onUnsavedInk={keepUnsavedInk} onOtherNote={() => openOtherNoteRef.current(splitTab.path)} takeCarriedInk={() => {
                           const waiting = takeWaitingInk(splitTab.path, null)
                           if (waiting) window.setTimeout(() => { if (!splitInkFlushRef.current?.board()?.penDown()) void flushSplitInk() }, 0)
                           return waiting

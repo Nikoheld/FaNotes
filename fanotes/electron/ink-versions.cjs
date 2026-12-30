@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('node:crypto')
 const path = require('node:path')
-const { judgeInk } = require('./ink-identity.cjs')
+const { editOf, judgeInk } = require('./ink-identity.cjs')
 const { sameFileIdentity } = require('./note-save-guard.cjs')
 
 /**
@@ -73,7 +73,22 @@ function createInkVersions({ maxCount = 24, maxChars = 48 * 1024 * 1024 } = {}) 
     /** The app (or the sync, when it changed no word) wrote the text file of a note: whoever knew it as it was knows it now. */
     noteWritten(target, before, note) {
       if (!before || !note) return
-      for (const version of all()) if (version.note?.file?.target === target && sameFileIdentity(version.note.file, before)) version.note = { ...version.note, ...note }
+      for (const version of all()) if (version.note?.file?.target === target && sameFileIdentity(version.note.file, before)) version.note = { made: version.note.made, ...note }
+    },
+    /**
+     * The open tab has taken in the text (or the PDF) that is there now: whoever has this note on the screen is on that version
+     * from here on. `seen`: the pages without unsaved strokes. Any other one goes along only when it is an edit of what it was
+     * drawn on. What the handwriting file says against it counts more (`made`, `ink`, as in `judgeInk`).
+     */
+    noteTaken({ note, ink, made }, seen) {
+      const names = new Set(seen)
+      for (const [name, version] of [...versions, ...gone, ...bare]) {
+        const was = version.note
+        if (!was?.file || was.file.target !== note.file.target || sameFileIdentity(was.file, note.file)) continue
+        if (was.marker && note.marker && was.marker !== note.marker) continue
+        const fits = version.bare ? !ink : version.made ? Boolean(ink) && version.made === made : editOf(was, note)
+        if (fits && (names.has(name) || editOf(was, note))) version.note = { made: was.made, ...note }
+      }
     },
     /** `''`: the board started without a page. Undefined only when the window says nothing at all. */
     get(name, target) {

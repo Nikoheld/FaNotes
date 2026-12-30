@@ -7,7 +7,7 @@ const vite = await createServer({ server: { middlewareMode: true, hmr: false, wa
 let failed = 0
 const test = (name, run) => { try { run(); console.log(`PASS ${name}`) } catch (error) { failed += 1; console.log(`FAIL ${name} -> ${error.message}`) } }
 try {
-  const { carriedStroke, withCarriedInk } = await vite.ssrLoadModule('/src/lib/carriedInk.ts')
+  const { carriedStroke, roomFor, withCarriedInk } = await vite.ssrLoadModule('/src/lib/carriedInk.ts')
   const stroke = (y, color = 'black') => ({ color, points: [{ x: 0.1, y }, { x: 0.2, y }] })
   const small = { w: 900, h: 1000, ox: 0, oy: 0 }
   const tall = { w: 900, h: 2000, ox: 0, oy: 0 }
@@ -33,6 +33,8 @@ try {
   test('a PDF note that got shorter: the stroke stays on the last page', () => {
     assert.equal(withCarriedInk([], [carriedStroke(d, tall)], small, true).strokes[0].points[0].y, 1)
     assert.equal(withCarriedInk([], [carriedStroke(d, tall)], small).strokes[0].points[0].y, 1.8)
+    const end = { color: 'black', points: [{ x: 0.1, y: 0.99 }, { x: 0.1, y: 1.01 }] }
+    assert.deepEqual(withCarriedInk([], [carriedStroke(end, small)], small, true).strokes[0].points.map((point) => point.y), [0.99, 1.01], 'one that only runs over the end is not moved')
   })
   test('a scribble takes away what it was drawn over, as one undo step; any other stroke is kept', () => {
     const page = [stroke(0.05), stroke(0.5)]
@@ -40,25 +42,42 @@ try {
     const { strokes, steps } = withCarriedInk(page, [{ ...carriedStroke(c, small), mayErase: true }, carriedStroke(d, small)], small, false, small, erase)
     assert.deepEqual([strokes.map((one) => one.points[0].y), steps[0]], [[0.05, 0.9], page])
   })
+  test('the room a stroke needs, and none when it is on the page', () => {
+    assert.equal(roomFor([stroke(0.5)], small, { x: 108, y: 144 }), null)
+    assert.deepEqual(roomFor([stroke(1.2)], small, { x: 108, y: 144 }), { w: 900, h: 1344, padX: 0, padY: 0 })
+    assert.equal(roomFor([], small), null, 'a scribble that only took something away')
+  })
   const { pageWithStrokes, watchLeavingSheet } = await vite.ssrLoadModule('/src/lib/leavingInk.ts')
   const page = (more) => JSON.stringify({ title: 'Heft', sourceWidth: 900, sourceHeight: 1000, updatedAt: 'alt', inkHistory: { alt: true }, strokes: [stroke(0.4)], ...more })
   test('a waiting stroke on its stored page, for the recovery: nothing of the page is lost, and it is a newer one', () => {
-    const made = JSON.parse(pageWithStrokes(page(), [carriedStroke(c, small)], withCarriedInk, { pdf: false, now: 'neu' }))
+    const made = JSON.parse(pageWithStrokes(page(), [carriedStroke(c, small)], withCarriedInk, { now: 'neu' }))
     assert.deepEqual([made.title, made.updatedAt, made.sourceHeight, made.inkHistory], ['Heft', 'neu', 1000, undefined])
     assert.deepEqual(made.strokes.map((one) => one.points[0].y), [0.4, 0.5])
   })
   test('drawn below the end of the stored page: the page grows, and all strokes keep their place', () => {
-    const made = JSON.parse(pageWithStrokes(page(), [carriedStroke(d, tall)], withCarriedInk, { pdf: false, now: 'neu' }))
+    const made = JSON.parse(pageWithStrokes(page(), [carriedStroke(d, tall)], withCarriedInk, { now: 'neu' }))
     assert.equal(made.sourceHeight, 1800)
     assert.deepEqual(made.strokes.map((one) => Math.round(one.points[0].y * made.sourceHeight)), [400, 1800])
   })
-  test('the same on a page with bands, whose places are fractions as well: it does not grow', () => {
-    const made = JSON.parse(pageWithStrokes(page({ sections: [{}] }), [carriedStroke(d, tall)], withCarriedInk, { pdf: false, now: 'neu' }))
-    assert.equal(made.sourceHeight, 1000)
-    assert.deepEqual(made.strokes.map((one) => one.points[0].y), [0.4, 1])
+  test('the same on a page with bands: they stay where they are on it as well', () => {
+    const made = JSON.parse(pageWithStrokes(page({ sections: [{ top: 0.2, bodyTop: 0.25 }] }), [carriedStroke(d, tall)], withCarriedInk, { now: 'neu' }))
+    const px = (value) => Math.round(value * made.sourceHeight)
+    assert.deepEqual([made.sourceHeight, ...made.strokes.map((one) => px(one.points[0].y)), px(made.sections[0].top), px(made.sections[0].bodyTop)], [1800, 400, 1800, 200, 250])
+  })
+  test('drawn left of the page, above it or right of it: paper is added there, and everything keeps its place on it', () => {
+    const at = (x, y) => ({ color: 'black', points: [{ x, y }, { x: x + 0.05, y }] })
+    const made = JSON.parse(pageWithStrokes(page({ sourceOriginX: 10, sections: [{ top: 0.2, bodyTop: 0.25, left: 0.1, width: 0.5 }] }), [carriedStroke(at(-0.1, -0.2), small), carriedStroke(at(1.1, 0.5), small)], withCarriedInk, { now: 'neu' }))
+    assert.deepEqual([made.sourceWidth, made.sourceHeight, made.sourceOriginX, made.sourceOriginY], [1125, 1200, 90, 200])
+    const px = ({ x, y }) => [Math.round(x * made.sourceWidth), Math.round(y * made.sourceHeight)]
+    assert.deepEqual(made.strokes.map((one) => px(one.points[0])), [[170, 600], [0, 0], [1080, 700]])
+    assert.deepEqual([Math.round(made.sections[0].left * made.sourceWidth), Math.round(made.sections[0].top * made.sourceHeight)], [170, 400])
+  })
+  test('beside the pages of a PDF: the copy gets paper there, and its pages stay under their ink', () => {
+    const made = JSON.parse(pageWithStrokes(page({ pdfLayout: { column: 700, top: 0, gap: 8, border: 0 } }), [carriedStroke({ color: 'black', points: [{ x: 1.1, y: 1.2 }] }, small)], withCarriedInk, { now: 'neu' }))
+    assert.deepEqual([made.sourceWidth, made.sourceHeight, made.pdfLayout.left, Math.round(made.strokes[1].points[0].y * 1200)], [990, 1200, 100, 1200])
   })
   test('a page that is damaged is none: it is never taken for an empty one', () => {
-    assert.throws(() => pageWithStrokes('{', [carriedStroke(c, small)], withCarriedInk, { pdf: false, now: 'neu' }))
+    assert.throws(() => pageWithStrokes('{', [carriedStroke(c, small)], withCarriedInk, { now: 'neu' }))
   })
   test('a PDF in another width of the window: the stroke keeps its place in the stored page, not on the screen', () => {
     const stored = { w: 1200, h: 1600, ox: 0, oy: 0 }

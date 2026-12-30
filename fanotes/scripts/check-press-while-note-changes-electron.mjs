@@ -38,12 +38,18 @@
 //   away, away-empty, rename-wait, folder-wait, folder-outside, several, reopen-wait   the drive is pulled, the note or its folder moves, three notes wait, opened meanwhile
 //   full, full-both   no room on the disk of the notes, and on that of the profile as well: never said to be kept unless it is
 //   killed-retry, killed-apart, quit-retry, quit-apart, quit-shown   the app is killed or closed in each of these states
+//   title-ink, title-ink-draw, title-bare, title-replaced   both notes have nothing but their title, as the app makes them
+//   below-bare, below-ink, beside-pdf   strokes below a short sheet: the page grows; beside a PDF, which cannot: kept apart
+//   bare-ext-text, bare-sync-text, bare-typed, ink-ext-text, open-ext-ink, open-ext-bare, open-sync-bare   the text of the open note changes: still the same note
+//   open-textonly, open-bare, name-late, name-missing   nobody can say (yet) whether it is the same note: nothing is written into it
+//   book-plain, book-replaced, book-bare, the same as pane-book-…, book-hung   the subject book in its window and beside the note
+//   real-sync  the real sync server and a second device
 // CASE=md,half runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFileTab, quit, root, sleep, still, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFileTab, quit, root, sleep, startSite, startSyncFront, still, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 import { convertFixtureVault, readNoteBytes } from './lib/fanote-fixture.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -69,16 +75,19 @@ const line = (id, y) => ({ id, color: '#111827', baseWidth: 3.5, pressureEnabled
 const ink = (stem) => ({ ...emptyFamdPayload(AT), ink: { schemaVersion: 1, title: stem, paperStyle: 'lines', sourceWidth: 900, sourceHeight: 1273, createdAt: `2026-12-01T08:00:00.${stem.length}00Z`, updatedAt: AT, strokes: [line(`alt-${stem}`, 0.05)] } })
 
 const wanted = (process.env.CASE ?? '').split(',').filter(Boolean)
-const run = async (label, body, { archive = false, settings = {} } = {}) => {
+const known = new Set()
+const run = async (label, body, { archive = false, settings = {}, server = false } = {}) => {
+  known.add(label)
   if (wanted.length && !wanted.includes(label)) return
   const profile = createProfile(`press-${label}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: archive, ...settings })
   const inVault = (name) => path.join(profile.vault, name)
   for (const stem of ['Heft', 'Feder', 'Dritte']) {
-    const body = `# ${stem}\n\n${stem} beginnt so.\n\n<!-- fanotes-ink:${stem.toLowerCase()}-1 -->\n`
+    // `title`: a note as the app makes it, without another word than its title.
+    const body = `# ${stem}\n\n${label.startsWith('title') ? '' : `${stem} beginnt so.\n\n`}<!-- fanotes-ink:${stem.toLowerCase()}-1 -->\n`
     fs.writeFileSync(inVault(`${stem}.md`), body)
     fs.writeFileSync(inVault(`${stem}.famd`), serializeFamd(body, ink(stem)))
   }
-  for (const stem of ['Text', 'Leer']) fs.writeFileSync(inVault(`${stem}.md`), `# ${stem}\n\n${stem} beginnt so.\n`)
+  for (const stem of ['Text', 'Leer']) fs.writeFileSync(inVault(`${stem}.md`), `# ${stem}\n\n${label.startsWith('title') ? '' : `${stem} beginnt so.\n`}`)
   if (label === 'boxes') {
     const text = '# Kasten\n\nKasten beginnt so.\n\n<!-- fanotes-ink:kasten-1 -->\n', page = ink('Kasten')
     fs.writeFileSync(inVault('Kasten.md'), text)
@@ -93,9 +102,11 @@ const run = async (label, body, { archive = false, settings = {} } = {}) => {
   const orders = path.join(profile.configHome, 'ink-writes.json')
   const disk = (order) => (fs.rmSync(path.join(profile.configHome, 'ink-held.log'), { force: true }), order ? fs.writeFileSync(orders, JSON.stringify(order)) : fs.rmSync(orders, { force: true }))
   let app = null, browser = null, page = null, cdp = null
+  const site = server ? await startSite(profile.temporary) : null
+  const front = site ? await startSyncFront(site, profile.temporary) : null
   let held = () => {}
   const start = async () => {
-    app = launch(profile)
+    app = launch(profile, front?.args ?? [])
     ;({ browser, page } = await connect(app))
     page.setDefaultTimeout(15_000)
     await dismissNotices(page)
@@ -227,7 +238,7 @@ const run = async (label, body, { archive = false, settings = {} } = {}) => {
   }
   try {
     await start()
-    await body({ label, page: () => page, cdp: () => cdp, pen, open, mode, ready, place: (row) => place(row, '.paper-view'), draw, during, choose, says, said, comes, back, begin, strokes, inPlace, asksAndBringsBack, disk, inVault, inFlight, versions, working, archive, close, gone, profile, stop: ({ killed = false } = {}) => { if (killed) { app.ending = true; try { process.kill(-app.child.pid, 'SIGKILL') } catch { /* gone */ } } return stop(app, browser) }, start: async () => { await stop(app, browser); await start() } })
+    await body({ label, page: () => page, cdp: () => cdp, pen, open, mode, ready, place: (row) => place(row, '.paper-view'), draw, during, choose, says, said, comes, back, begin, strokes, inPlace, asksAndBringsBack, disk, inVault, inFlight, versions, working, archive, close, gone, profile, site, stop: ({ killed = false } = {}) => { if (killed) { app.ending = true; try { process.kill(-app.child.pid, 'SIGKILL') } catch { /* gone */ } } return stop(app, browser) }, start: async () => { await stop(app, browser); await start() } })
     if (app.child.exitCode === null) {
       await quit(app, page)
       ok(`${label}: with everything saved the app closes without a question`, app.child.exitCode !== null)
@@ -236,6 +247,8 @@ const run = async (label, body, { archive = false, settings = {} } = {}) => {
     ok(`${label}: ran to its end`, false, `${String(error?.message ?? error).split('\n')[0]} (lines ${String(error?.stack).match(/changes-electron\.mjs:\d+/gu)?.map((row) => row.split(':')[1])}) | ${JSON.stringify(await said())}`)
   } finally {
     await stop(app, browser)
+    await front?.stop()
+    await site?.stop()
     profile.dispose()
   }
 }
@@ -768,6 +781,7 @@ const found = async (at) => {
   }
   return files
 }
+const pagesOf = async (at, stem) => Object.entries(await found(at)).filter(([name]) => name.startsWith(stem)).map(([, list]) => list.length)
 const near = (list, y) => (list ?? []).filter((one) => Math.abs(one - y) <= 2).length
 const copiesOf = (files, stem) => Object.entries(files).filter(([name]) => name.startsWith(`${stem} (`)).map(([, list]) => list)
 const NEWER = '2026-12-05T08:00:00.000Z'
@@ -811,11 +825,11 @@ const KEPT = (stem) => new RegExp(`„${stem}“.*FaNotes behält es`, 'u')
 const MEMORY = (stem) => new RegExp(`„${stem}“.*nur noch in diesem Fenster`, 'u')
 /** Closes the app: whether it asks, whether the next start offers something, and what is in the files after that. `killed`: it is not closed, it is gone. */
 const endAndRestore = async (at, { killed = false } = {}) => {
-  let asked = false
+  let asked = false, question = ''
   if (!killed) {
     await at.close()
     asked = await Promise.race([at.page().locator(DIALOG).first().waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false), at.gone(30_000).then(() => false)])
-    if (asked) { await at.page().locator(DIALOG).first().getByRole('button', { name: 'Ohne Speichern beenden', exact: true }).click().catch(() => undefined); await at.gone(20_000) }
+    if (asked) { question = (await at.page().locator(DIALOG).first().innerText()).replace(/\s+/gu, ' '); await at.page().locator(DIALOG).first().getByRole('button', { name: 'Ohne Speichern beenden', exact: true }).click().catch(() => undefined); await at.gone(20_000) }
   }
   await at.stop({ killed })
   at.disk(null)
@@ -826,9 +840,13 @@ const endAndRestore = async (at, { killed = false } = {}) => {
     await at.page().locator(RECOVERY).first().waitFor({ state: 'detached', timeout: 15_000 }).catch(() => undefined)
     await still(async () => JSON.stringify(await found(at)), 1200, 15_000)
   }
-  return { asked, offered, files: await found(at) }
+  return { asked, question, offered, files: await found(at) }
 }
 const text = (value) => JSON.stringify(value)
+/** What the sync of this app writes when another device has a newer version. */
+const synced = (at, name, bytes) => at.page().evaluate(async ([name, source]) => { const { sync } = window.fanotes; const id = await sync.vaultId(); const done = await sync.write(name, new TextEncoder().encode(source), Date.now(), typeof id === 'string' ? id : id?.id); return JSON.stringify(done).slice(0, 200) }, [name, bytes]).catch((error) => String(error.message))
+/** Why the page is kept, as the question at closing says it (UnsavedWorkDialogs). */
+const WHY = { replaced: 'Unter diesem Namen liegt jetzt eine andere Notiz.', gone: 'Diese Notiz gibt es nicht mehr.', unclear: 'Ob es noch dieselbe Notiz ist, lässt sich nicht sicher sagen.', beside: 'Die Striche liegen neben der Seite, und diese Seite kann nicht grösser werden.' }
 
 for (const how of ['desk-open', 'desk-gap']) await run(how, async (at) => {
   const number = await at.begin()
@@ -981,7 +999,7 @@ for (const how of ['same-sync', 'same-history', 'same-fanote', 'same-blank']) aw
   let number = 0
   if (stem === 'Weiss') { await at.open('Feder'); await at.mode('Stift'); await at.open(stem); await at.mode('Stift'); await at.ready() } else number = await at.begin()
   await waits(at, stem, 2, { gap: how === 'same-blank' })
-  const write = (name, bytes) => at.page().evaluate(async ([name, source]) => { const { sync } = window.fanotes; const id = await sync.vaultId(); const done = await sync.write(name, new TextEncoder().encode(source), Date.now(), typeof id === 'string' ? id : id?.id); return JSON.stringify(done).slice(0, 200) }, [name, bytes]).catch((error) => String(error.message))
+  const write = (name, bytes) => synced(at, name, bytes)
   let expected = number + 1
   await justRefused(at)
   if (how === 'same-sync') {
@@ -1134,5 +1152,356 @@ for (const how of ['killed-retry', 'killed-apart', 'quit-retry', 'quit-apart', '
   if (!how.startsWith('killed')) ok(`${how}: the app asks before it closes`, end.asked, text(end))
   ok(`${how}: the next start brings it back, once`, end.offered && (apart ? same(copiesOf(end.files, 'Heft').map((list) => list.length), [mine]) && same(end.files['Heft.famd'], [800]) : end.files['Heft.famd'].length === mine && !copiesOf(end.files, 'Heft').length), text(end))
 })
+/** Notes as the app makes them, with their title only: the title is the name of the file, so it says nothing about which note this is. */
+for (const how of ['title-ink', 'title-ink-draw', 'title-bare']) await run(how, async (at) => {
+  const stem = how === 'title-bare' ? 'Leer' : 'Heft'
+  let mine = 1
+  if (stem === 'Leer') { await at.open('Feder'); await at.mode('Stift'); await at.open(stem); await at.mode('Stift'); await at.ready() } else mine = await at.begin() + 1
+  await waits(at, stem, 2)
+  swap(at, stem, { text: `# ${stem}\n\n<!-- fanotes-ink:${stem.toLowerCase()}-9 -->\n` })
+  if (how === 'title-ink-draw') { await goTo(at, stem); await at.ready(); await at.draw(8) }
+  at.disk(null)
+  ok(`${how}: it is said that the page is kept`, await at.says(KEPT(stem), 60_000), text(await at.said()))
+  const strokes = how === 'title-ink-draw' ? 2 : 1
+  await at.comes(stem, strokes, 15_000); await sleep(1500)
+  const now = (await found(at))[`${stem}.famd`]
+  ok(`${how}: the other note has its own strokes only`, now.length === strokes && near(now, 800) === 1, text(now))
+  const end = await endAndRestore(at)
+  ok(`${how}: the question at closing says why`, end.question.includes(WHY.replaced), end.question)
+  ok(`${how}: the old page comes back whole, as one copy`, same(copiesOf(end.files, stem).map((list) => list.length), [mine]) && same(end.files[`${stem}.famd`], now), text(end.files))
+})
+await run('title-replaced', async (at) => {
+  const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')
+  const number = await at.begin()
+  await until(async () => (await at.strokes('Heft')).length === number, 'packed', 20_000)
+  const source = serializeFamd('# Heft\n\n<!-- fanotes-ink:heft-9 -->\n', { ...ink('Heft'), ink: { ...ink('Heft').ink, createdAt: NEWER, updatedAt: NEWER, strokes: [line('andere', 0.8)] } })
+  const { bytes } = await store.core.writeFanote({ kind: 'famd', title: 'Heft', created: NEWER, modified: NEWER, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' }, entries: { 'note.famd': new TextEncoder().encode(source), 'preview.pdf': store.placeholderPreviewPdf() }, preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+  await at.during(at.choose, 'Feder', { when: 'late' })
+  arrives(at, 'Heft.fanote', bytes)
+  // The pen writes on: nothing is packed meanwhile.
+  const spot = await at.place(6)
+  await at.pen('mousePressed', spot)
+  for (let step = 0; step < 60; step += 1) { await at.pen('mouseMoved', { x: spot.x + step, y: spot.y }); await sleep(35) }
+  await at.pen('mouseReleased', { x: spot.x + 60, y: spot.y })
+  await sleep(12_000)
+  const now = await found(at)
+  ok('title-replaced: the new .fanote has only its own stroke', same(now['Heft.fanote'], [800]), text([now, await at.said()]))
+  const end = await endAndRestore(at)
+  ok('title-replaced: and the old one is there whole', copiesOf(end.files, 'Heft').filter((list) => list.length === number + 1).length === 1, text(end))
+}, { archive: true })
+
+/** Below a sheet that is shorter than the window: the page grows down for the strokes, as when one writes on there. `Kurz` has a stroke, a text box and a link of its own. */
+for (const how of ['below-bare', 'below-ink']) await run(how, async (at) => {
+  const stem = how === 'below-bare' ? 'Leer' : 'Kurz'
+  /** How far down the sheet things are, in px of the sheet as it was seen; a page of 900 px is as wide as the sheet. */
+  const page = () => { try { return parseFamd(fs.readFileSync(at.inVault(`${stem}.famd`), 'utf8')).payload } catch { return null } }
+  const places = (wide) => { const now = page(), high = now.ink.sourceHeight * wide / now.ink.sourceWidth; return { strokes: now.ink.strokes.map((one) => [one.points[0].x * wide, ...[Math.min, Math.max].map((most) => most(...one.points.map(({ y }) => y)) * high)].map(Math.round)), box: (now.textFields ?? []).map(({ x, y }) => [x * wide, y * high].map(Math.round)), high: Math.round(high) } }
+  if (stem === 'Kurz') {
+    const words = '# Kurz\n\nKurz beginnt so.\n\n<!-- fanotes-ink:kurz-1 -->\n', kurz = ink('Kurz')
+    arrives(at, 'Kurz.famd', serializeFamd(words, { ...kurz, ink: { ...kurz.ink, sourceHeight: 330, strokes: [line('alt-Kurz', 0.5)] }, textFields: [{ id: 'tf-kurz', page: 1, x: 0.5, y: 0.6, width: 0.2, fontSize: 16, text: 'Kasten', updatedAt: 1000 }] }))
+    arrives(at, 'Kurz.md', words)
+    await until(() => at.page().locator('.file-tree__entry-button').filter({ hasText: 'Kurz' }).count(), 'the short note is listed', 15_000)
+  }
+  await at.open('Feder'); await at.mode('Stift')
+  await at.open(stem); await at.mode('Stift'); await at.ready()
+  const sheet = await at.page().locator('.paper-view .unified-paper').first().boundingBox(), view = await at.page().locator('.paper-view').first().boundingBox()
+  const downs = [60, 120].map((more) => Math.round(sheet.y + sheet.height + more)), x = Math.round(sheet.x + sheet.width / 2)
+  if (downs[1] > view.y + view.height - 20) throw new Error(`the sheet is not short: ${text([sheet, view])}`)
+  // A stroke on the open board first: from then on the file has the page as it is on the screen.
+  if (stem === 'Kurz') { await quick(at, { x, y: Math.round(sheet.y + sheet.height / 2) }); if (!await at.comes(stem, 2)) throw new Error('the first stroke was not saved') }
+  const before = page() && places(sheet.width)
+  await at.during(at.choose, 'Feder', { when: 'late', press: async () => { for (const y of downs) await quick(at, { x, y }) } })
+  const old = before?.strokes.length ?? 0
+  ok(`${how}: both strokes below the sheet are in the note that was seen within 3 s`, await at.comes(stem, old + 2, IN_TIME), text([await found(at), await at.said()]))
+  const now = places(sheet.width), wanted = downs.map((y) => [x - sheet.x, y - sheet.y, y - sheet.y])
+  ok(`${how}: where they were drawn, not on its edge`, now.strokes.slice(-2).every((one, index) => one.every((value, part) => Math.abs(value - wanted[index][part]) <= 3)), text([now, wanted.map((one) => one.map(Math.round)), sheet.height]))
+  ok(`${how}: the page has grown for them`, now.high >= wanted[1][1], text([now.high, wanted[1][1]]))
+  if (before) ok(`${how}: what the page had stands where it stood`, now.box.length === 1 && [...before.strokes, ...before.box].flat().every((value, index) => Math.abs(value - [...now.strokes.slice(0, old), ...now.box].flat()[index]) <= 1), text([before, now]))
+  ok(`${how}: nothing is said`, !(await at.said()).some((one) => WAITS.test(one) || KEPT(stem).test(one)), text(await at.said()))
+  await at.open(stem); await at.ready(); await sleep(900)
+  ok(`${how}: opened again, each once, and the next note has none`, (await at.strokes(stem)).length === old + 2 && (await at.strokes('Feder')).length === 1, text(await found(at)))
+  const again = await at.page().locator('.paper-view .unified-paper').first().boundingBox()
+  ok(`${how}: the sheet is long enough to show them`, again.height >= wanted[1][1], text([again.height, wanted[1][1]]))
+})
+/** Beside a page of a PDF, which cannot grow: the stroke is kept apart, and that is said. */
+await run('beside-pdf', async (at) => {
+  const number = await at.begin('Blatt')
+  const view = await at.page().locator('.paper-view').first().boundingBox()
+  // As wide as the window the sheet leaves no desk: zoomed out it does.
+  await at.page().mouse.move(view.x + 400, view.y + 400)
+  await at.page().keyboard.down('Control'); for (let step = 0; step < 8; step += 1) { await at.page().mouse.wheel(0, 200); await sleep(80) } await at.page().keyboard.up('Control')
+  await at.ready()
+  const sheet = await at.page().locator('.paper-view .unified-paper').first().boundingBox()
+  const spot = { x: Math.round((view.x + sheet.x) / 2), y: Math.round(view.y + 250) }
+  if (sheet.x - view.x < 80) throw new Error(`no desk beside the PDF: ${text([sheet, view])}`)
+  const old = await found(at)
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => Promise.all([at.pen('mousePressed', spot), ...Array.from({ length: 8 }, (_, step) => at.pen('mouseMoved', { x: spot.x, y: spot.y + (step + 1) * 8 })), at.pen('mouseReleased', { x: spot.x, y: spot.y + 64 })]) })
+  ok('beside-pdf: it is said that the stroke is kept', await at.says(KEPT('Blatt'), 20_000), text(await at.said()))
+  ok('beside-pdf: nothing is squeezed onto the page', same(await found(at), old) && (await at.strokes('Blatt')).length === number, text([old, await found(at)]))
+  const end = await endAndRestore(at)
+  ok('beside-pdf: the question at closing says why', end.asked && end.question.includes(WHY.beside), end.question)
+  ok('beside-pdf: a copy has the stroke', copiesOf(end.files, 'Blatt').length === 1, text(end.files))
+})
+
+/** The text of the open note changes: by another program, by the sync, or typed here. It is the same note, and so is its next page. */
+for (const how of ['bare-ext-text', 'bare-sync-text', 'bare-typed', 'ink-ext-text']) await run(how, async (at) => {
+  const stem = how === 'ink-ext-text' ? 'Heft' : 'Leer'
+  await at.open('Feder'); await at.mode('Stift')
+  await at.open(stem); await at.mode('Stift'); await at.ready()
+  const old = (await at.strokes(stem)).length
+  const words = fs.readFileSync(at.inVault(`${stem}.md`), 'utf8').replace('beginnt so.', 'beginnt ganz anders.\n\nVom Tablet ergänzt.')
+  if (how === 'bare-typed') {
+    await at.mode('Tastatur')
+    await at.page().locator('.paper-view .cm-content').first().click()
+    await at.page().keyboard.press('Control+End'); await at.page().keyboard.type('Vom Tablet ergänzt. ')
+    await until(() => fs.readFileSync(at.inVault('Leer.md'), 'utf8').includes('ergänzt'), 'the text is saved', 15_000)
+    await at.mode('Stift')
+  } else if (how === 'bare-sync-text') await synced(at, 'Leer.md', words)
+  else arrives(at, `${stem}.md`, words)
+  await until(() => at.page().evaluate(() => document.querySelector('.paper-view .cm-content')?.textContent.includes('ergänzt')), 'the open tab shows the new text', 20_000)
+  await at.ready()
+  await at.during(at.choose, 'Feder', { when: 'late', row: 3 })
+  ok(`${how}: the stroke is in its note within 3 s`, await at.comes(stem, old + 1, IN_TIME), text([await found(at), await at.said()]))
+  ok(`${how}: nothing is said`, !(await at.said()).length, text(await at.said()))
+  const end = await endAndRestore(at)
+  ok(`${how}: closing asks nothing, there is no copy`, !end.asked && !end.offered && !copiesOf(end.files, stem).length, text(end))
+  ok(`${how}: the new text is there`, fs.readFileSync(at.inVault(`${stem}.md`), 'utf8').includes('ergänzt'))
+})
+/** The same with a stroke on the open board that the disk refused. */
+for (const how of ['open-ext-ink', 'open-ext-bare', 'open-sync-bare']) await run(how, async (at) => {
+  const stem = how === 'open-ext-ink' ? 'Heft' : 'Leer'
+  let number = 1
+  if (stem === 'Leer') { await at.open('Feder'); await at.mode('Stift'); await at.open(stem); await at.mode('Stift'); await at.ready() } else number = await at.begin() + 1
+  at.disk({ fail: true })
+  await at.draw(2)
+  ok(`${how}: (its save fails)`, await at.says(/nicht automatisch gespeichert/u), text(await at.said()))
+  const words = fs.readFileSync(at.inVault(`${stem}.md`), 'utf8').replace('beginnt so.', 'beginnt ganz anders.\n\nVom Tablet ergänzt.')
+  if (how === 'open-sync-bare') await synced(at, `${stem}.md`, words); else arrives(at, `${stem}.md`, words)
+  await until(() => at.page().evaluate(() => document.querySelector('.paper-view .cm-content')?.textContent.includes('ergänzt')), 'the open tab shows the new text', 20_000)
+  at.disk(null)
+  await at.draw(4)
+  ok(`${how}: both strokes are in the note`, await at.comes(stem, number + 1, 20_000), text([await found(at), await at.said()]))
+  ok(`${how}: it is not taken for another note`, !(await at.said()).some((one) => KEPT(stem).test(one)), text(await at.said()))
+  const end = await endAndRestore(at)
+  ok(`${how}: closing asks nothing, there is no copy`, !end.asked && !end.offered && !copiesOf(end.files, stem).length, text(end))
+})
+/** On the open board nobody can say whether it is the same note: nothing is written into that file, and the page is kept. */
+for (const how of ['open-textonly', 'open-bare']) await run(how, async (at) => {
+  const stem = how === 'open-bare' ? 'Leer' : 'Heft'
+  let mine = 1
+  if (stem === 'Leer') { await at.open('Feder'); await at.mode('Stift'); await at.open(stem); await at.mode('Stift'); await at.ready() } else mine = await at.begin() + 1
+  at.disk({ fail: true })
+  await at.draw(2)
+  ok(`${how}: (its save fails)`, await at.says(/nicht automatisch gespeichert/u), text(await at.said()))
+  // Another note that is only text; or one with handwriting where there was none.
+  if (how === 'open-textonly') swap(at, stem, { text: '# Heft\n\nEine ganz andere Notiz.\n', strokes: [] }); else swap(at, stem)
+  at.disk(null)
+  ok(`${how}: it is said that the page is kept`, await at.says(KEPT(stem), 40_000), text(await at.said()))
+  await sleep(2000)
+  const now = await found(at)
+  ok(`${how}: the other note has nothing of the old one`, same(now[`${stem}.famd`] ?? [], how === 'open-bare' ? [800] : []) && fs.readFileSync(at.inVault(`${stem}.md`), 'utf8').includes('Eine ganz andere Notiz.'), text(now))
+  const end = await endAndRestore(at)
+  ok(`${how}: the question at closing says why`, Object.values(WHY).some((one) => end.question.includes(one)), end.question)
+  ok(`${how}: the old page comes back whole, as one copy`, same(copiesOf(end.files, stem).map((list) => list.length), [mine]) && same(end.files[`${stem}.famd`] ?? [], now[`${stem}.famd`] ?? []), text(end.files))
+})
+/** What tells the note from others cannot be read as it is opened. `late`: a moment later it can. `missing`: never, and another note takes the name. */
+for (const how of ['name-late', 'name-missing']) await run(how, async (at) => {
+  await at.open('Feder'); await at.mode('Stift'); await at.ready()
+  at.disk({ names: 'fail' })
+  await at.open('Leer'); await at.mode('Stift'); await at.ready()
+  if (how === 'name-missing') await sleep(6000)
+  await at.during(at.choose, 'Feder', { when: 'late', row: 3 })
+  if (how === 'name-late') {
+    await sleep(1500)
+    ok('name-late: nothing is written while nobody knows whose it is', !(await at.strokes('Leer')).length)
+    at.disk(null)
+    ok('name-late: then the stroke is in its note', await at.comes('Leer', 1, 20_000), text([await found(at), await at.said()]))
+    await sleep(1500)
+    ok('name-late: once, and not in a copy', same(await pagesOf(at, 'Leer'), [1]), text(await found(at)))
+    return
+  }
+  swap(at, 'Leer')
+  at.disk(null)
+  await sleep(12_000)
+  ok('name-missing: the other note has its own stroke only', same((await found(at))['Leer.famd'], [800]), text([await found(at), await at.said()]))
+  ok('name-missing: it is said that the stroke is not in the note', (await at.said()).some((one) => /„Leer“/u.test(one)), text(await at.said()))
+  const end = await endAndRestore(at)
+  ok('name-missing: closing asks, and the stroke comes back as a copy', end.asked && same(copiesOf(end.files, 'Leer').map((list) => list.length), [1]) && same(end.files['Leer.famd'], [800]), text(end))
+})
+
+/** A book in a window of its own (`book`) or beside the note (`pane-book`) has the rules of any board. */
+const openBook = async (at, { pane }) => {
+  if (pane) {
+    fs.mkdirSync(at.inVault('Mathe'))
+    fs.renameSync(at.inVault('Blatt.pdf'), at.inVault('Mathe/Blatt.pdf'))
+    if (fs.existsSync(at.inVault('Blatt.famd'))) fs.renameSync(at.inVault('Blatt.famd'), at.inVault('Mathe/Blatt.famd'))
+    fs.writeFileSync(at.inVault('Mathe/Notiz.md'), '# Notiz\n\nNotiz beginnt so.\n')
+    await at.page().evaluate(() => window.fanotes.writeSubjectBooks([{ subjectPath: 'Mathe', bookPath: 'Mathe/Blatt.pdf', lastPage: 1 }]))
+    await at.start()
+    await at.page().locator('.file-tree__row', { hasText: 'Mathe' }).first().waitFor({ timeout: 20_000 })
+    if (!await at.page().locator('.file-tree__entry-button').filter({ hasText: 'Notiz' }).count()) await at.page().locator('.file-tree__row', { hasText: 'Mathe' }).first().click()
+    await at.open('Notiz')
+    await at.page().locator('.subject-book-control button[aria-label="Buch"]').first().click()
+    if (!await at.page().locator('.subject-book-pane').first().waitFor({ timeout: 4000 }).then(() => true, () => false)) await at.page().locator('.subject-book-placements button[title="Rechts"]').first().click()
+  }
+  const context = at.page().context()
+  const opened = pane ? null : context.waitForEvent('page', { timeout: 20_000 })
+  if (!pane) await at.page().evaluate(() => { void window.fanotes.openSubjectBookPopout('Blatt.pdf') })
+  const window_ = pane ? at.page() : await opened
+  if (!pane) {
+    await window_.waitForLoadState('domcontentloaded')
+    await window_.evaluate(() => { window.__said = []; new MutationObserver(() => { for (const node of document.querySelectorAll('.toast, .lw-draw-notice')) { const said = node.textContent.trim(); if (said && !window.__said.includes(said)) window.__said.push(said) } }).observe(document.body, { subtree: true, childList: true, characterData: true }) })
+  }
+  const root_ = window_.locator('.subject-book-pane').first()
+  await waitPdfRendered(window_)
+  await root_.locator('button[title="Notizen im Buch"]').click({ timeout: 20_000 })
+  await root_.locator('.lw-drawing-board.is-input-active .lw-canvas-surface').first().waitFor({ timeout: 20_000 })
+  await still(async () => JSON.stringify(await root_.locator('.unified-paper, [data-pdf-page]').first().boundingBox()), 800, 10_000)
+  const cdp = await context.newCDPSession(window_)
+  const pen = (type, x, y) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
+  return {
+    stem: pane ? 'Mathe/Blatt' : 'Blatt',
+    window: window_,
+    said: () => window_.evaluate(() => window.__said).catch(() => ['the window is closed']),
+    says: (words, timeout) => until(async () => (await window_.evaluate(() => window.__said).catch(() => [])).some((one) => words.test(one)), `a message like ${words}`, timeout, 100).then(() => true, () => false),
+    draw: async (row) => {
+      const box = await root_.locator('.subject-book-pane-body').first().boundingBox(), x = Math.round(box.x + box.width / 2 - 60), y = Math.round(box.y + 200 + row * 40)
+      await pen('mousePressed', x, y); for (let step = 1; step <= 20; step += 1) await pen('mouseMoved', x + step * 5, y); await pen('mouseReleased', x + 100, y)
+    },
+  }
+}
+/** Closes the book's own window with the question it asks. */
+const closeBook = async (at, book) => {
+  await at.page().evaluate(() => { void window.fanotes.closeSubjectBookPopout() })
+  const asked = await Promise.race([book.window.locator(DIALOG).first().waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false), until(() => book.window.isClosed(), 'closed', 15_000).then(() => false, () => false)])
+  const question = asked ? (await book.window.locator(DIALOG).first().innerText()).replace(/\s+/gu, ' ') : ''
+  if (asked) await book.window.locator(DIALOG).first().getByRole('button', { name: /^Ohne Speichern/u }).click()
+  await until(() => book.window.isClosed(), 'the window of the book is closed', 20_000)
+  return question
+}
+for (const pane of [false, true]) for (const kind of ['plain', 'replaced', 'bare']) await run(`${pane ? 'pane-' : ''}book-${kind}`, async (at) => {
+  const how = at.label
+  if (kind !== 'bare') arrives(at, 'Blatt.famd', serializeFamd('', ink('Blatt')))
+  const book = await openBook(at, { pane }), { stem } = book
+  let mine = kind === 'bare' ? 1 : 2
+  // `bare`: the first stroke of the book is refused by the disk, so its page has never been in a file.
+  if (kind === 'bare') { at.disk({ fail: true }); await book.draw(0); ok(`${how}: (its save fails)`, await book.says(/nicht automatisch gespeichert|noch nicht gespeichert/u, 15_000), text(await book.said())) }
+  else { await book.draw(0); ok(`${how}: a stroke on the book is saved`, await at.comes(stem, mine), text([await found(at), await book.said()])) }
+  if (kind !== 'plain') swap(at, stem, { pdf: makePdf(['[0 0 595 842]'], 'Ein anderes Blatt') })
+  at.disk(null)
+  if (kind !== 'bare') { await book.draw(3); mine += 1 }
+  if (kind === 'plain') {
+    ok(`${how}: the next one as well`, await at.comes(stem, mine), text(await found(at)))
+    if (!pane) ok(`${how}: its window closes without a question`, !await closeBook(at, book))
+    const end = await endAndRestore(at)
+    ok(`${how}: closing asks nothing, there is no copy`, !end.asked && !end.offered && !copiesOf(end.files, stem).length && end.files[`${stem}.famd`].length === mine, text(end))
+    return
+  }
+  ok(`${how}: the window says that the page is kept`, await book.says(KEPT('Blatt'), 40_000), text(await book.said()))
+  await sleep(1500)
+  ok(`${how}: the other book has its own stroke only`, same((await found(at))[`${stem}.famd`], [800]), text(await found(at)))
+  const reason = (question) => Object.values(WHY).some((one) => question.includes(one))
+  if (!pane) { const question = await closeBook(at, book); ok(`${how}: its window asks before it closes, and says why`, question.includes('Blatt') && reason(question), question) }
+  const end = await endAndRestore(at)
+  if (pane) ok(`${how}: closing the app asks, and says why`, end.question.includes('Blatt') && reason(end.question), end.question)
+  ok(`${how}: the next start brings the page back whole, as one copy`, end.offered && same(copiesOf(end.files, stem).map((list) => list.length), [mine]) && same(end.files[`${stem}.famd`], [800]), text(end))
+})
+/** The window of the book hangs as it is closed, while the main window has a page of its own that is kept. */
+await run('book-hung', async (at) => {
+  const number = await at.begin()
+  arrives(at, 'Blatt.famd', serializeFamd('', ink('Blatt')))
+  const book = await openBook(at, { pane: false })
+  await book.draw(0)
+  ok('book-hung: (a stroke on the book is saved)', await at.comes('Blatt', 2), text(await found(at)))
+  await waits(at, 'Heft', 2)
+  swap(at, 'Heft')
+  at.disk(null)
+  ok('book-hung: (the page of the main window is kept)', await at.says(KEPT('Heft'), 60_000), text(await at.said()))
+  at.disk({ fail: true })
+  await book.draw(3)
+  ok('book-hung: (the next stroke on the book is refused)', await book.says(/gespeichert/u, 20_000), text(await book.said()))
+  await book.window.evaluate(() => { setTimeout(() => { for (;;); }, 0) })
+  await at.page().evaluate(() => { void window.fanotes.closeSubjectBookPopout() })
+  await until(() => book.window.isClosed(), 'the window that hangs is closed', 30_000)
+  const end = await endAndRestore(at)
+  ok('book-hung: the main window still asks for its page', end.asked && end.question.includes('Heft') && end.question.includes(WHY.replaced), end.question)
+  ok('book-hung: the page of the main window comes back, once', end.offered && same(copiesOf(end.files, 'Heft').map((list) => list.length), [number + 1]) && same(end.files['Heft.famd'], [800]), text(end))
+  ok('book-hung: and the stroke on the book, once', end.files['Blatt.famd'].length + copiesOf(end.files, 'Blatt').flat().length === 3 && near(end.files['Blatt.famd'], 50) === 1, text(end.files))
+})
+
+/** With a real sync server and a second device: it writes on in the text of the open note, and draws; the strokes made here join, none is a copy. */
+await run('real-sync', async (at) => {
+  globalThis.window = Object.assign(Object.create(null), { setTimeout: (...args) => setTimeout(...args), clearTimeout: (...args) => clearTimeout(...args), addEventListener: () => undefined, removeEventListener: () => undefined, fanotes: { platform: 'test' }, location: { origin: 'http://127.0.0.1' } })
+  const { createServer } = await import('vite')
+  const vite = await createServer({ root, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
+  const [{ SyncApi }, { SyncEngine }] = [await vite.ssrLoadModule('/src/lib/sync/api.ts'), await vite.ssrLoadModule('/src/lib/sync/engine.ts')]
+  const files = new Map(), states = new Map(), secrets = new Map()
+  const put = (map) => (id, json) => { if (json === null) map.delete(id); else map.set(id, json) }
+  const tablet = new SyncEngine(new SyncApi(at.site.origin))
+  tablet.attach({
+    vaultId: async () => 'vault-press-tablet',
+    scan: async () => [...files].map(([file, item]) => ({ path: file, size: item.bytes.byteLength, mtimeMs: item.mtimeMs })),
+    read: async (file) => { const item = files.get(file); if (!item) throw new Error('ENOENT'); return item.bytes },
+    write: async (file, bytes, mtimeMs) => { files.set(file, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || Date.now() }); return { path: file, size: bytes.byteLength, mtimeMs: files.get(file).mtimeMs } },
+    remove: async (file) => { files.delete(file) },
+    readState: async (id) => states.get(id) ?? null, writeState: async (id, json) => put(states)(id, json),
+    readSecrets: async (slot = 'account') => secrets.get(slot) ?? null, writeSecrets: async (json, slot = 'account') => put(secrets)(slot, json),
+  }, { platform: 'android', deviceName: () => 'Tablet', automatic: () => false, mergeBases: true, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+  const syncs = async () => { await tablet.syncNow('manual'); const state = tablet.getState(); if (state.status !== 'idle') throw new Error(`tablet: ${state.error}`) }
+  const textOf = (file) => new TextDecoder().decode(files.get(file)?.bytes)
+  const strokesOf = (file) => (files.has(file) ? parseFamd(textOf(file)).payload?.ink?.strokes ?? [] : [])
+  const TABLET = '#d03030'
+  const [user, password] = [`press.${Date.now().toString(36)}`, 'korrektes pferd batterie']
+  try {
+    await tablet.start()
+    await tablet.createAccount({ username: user, password })
+    tablet.vaultSyncChanged()
+    await syncs()
+    const { page } = { page: at.page() }
+    await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {})
+    await page.keyboard.press('Control+,')
+    await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
+    await page.locator('.sync-mode-switch button', { hasText: 'Anmelden' }).click()
+    const form = page.locator('form.sync-form').first()
+    await form.locator('input[type=text]').first().fill(user)
+    await form.locator('input[type=password]').first().fill(password)
+    await form.locator('button[type=submit]').click()
+    await until(() => page.locator('button', { hasText: 'Abmelden' }).count(), 'signed in', 90_000).catch(async (error) => { throw new Error(`${error.message}: ${(await page.locator('#settings-sync-account, .settings-modal').first().innerText().catch(() => '')).replace(/\s+/gu, ' ').slice(0, 400)}`) })
+    const cloud = page.locator('button[aria-label="Notizen in der Cloud synchronisieren"]')
+    if (await cloud.count() && (await cloud.getAttribute('aria-checked')) !== 'true') await cloud.click()
+    await page.keyboard.press('Escape')
+    await page.locator('.settings-nav').waitFor({ state: 'detached' })
+    await until(async () => { await syncs(); return ['Leer.md', 'Heft.md', 'Heft.famd', 'Feder.famd'].every((file) => files.has(file)) }, 'the other device has the notes', 120_000, 1000)
+    await at.open('Feder'); await at.mode('Stift')
+    for (const [stem, drawn] of [['Leer', 0], ['Heft', 1], ['Leer', 1]]) {
+      const name = `real-sync: ${stem} ${stem === 'Leer' && !drawn ? 'without handwriting' : 'with handwriting'}`
+      await at.open(stem); await at.mode('Stift'); await at.ready()
+      if (drawn) {
+        // From its first stroke here the page has the size of this window. Two devices that change it from another one make two versions, as ever.
+        const had = (await at.strokes(stem)).length
+        await at.draw(0)
+        await until(async () => { await syncs(); return strokesOf(`${stem}.famd`).length === had + 1 }, 'the first stroke is on the tablet', 60_000, 1000)
+      }
+      const old = (await at.strokes(stem)).length, mine = (await at.strokes(stem)).filter((one) => one.color !== TABLET).length, word = `ergänzt-${stem}-${old}`
+      const body = textOf(`${stem}.md`).replace(/^(# .*\n)/u, `$1\nVom Tablet ${word}.\n`)
+      const change = (file, source) => files.set(file, { bytes: new TextEncoder().encode(source), mtimeMs: Date.now() })
+      if (drawn) { const { payload } = parseFamd(textOf(`${stem}.famd`)); payload.updatedAt = new Date().toISOString(); payload.ink = { ...payload.ink, updatedAt: payload.updatedAt, strokes: [...payload.ink.strokes, { ...line(`tablet-${stem}`, 0.7), color: TABLET }] }; change(`${stem}.famd`, serializeFamd(body, payload)) }
+      change(`${stem}.md`, body)
+      await syncs()
+      // Its handwriting waits until the note is left: here a pen can be writing on it.
+      await until(() => fs.readFileSync(at.inVault(`${stem}.md`), 'utf8').includes(word), 'the text of the tablet is here', 90_000, 100)
+      await until(() => page.evaluate((word) => document.querySelector('.paper-view .cm-content')?.textContent.includes(word), word), 'the open tab shows the new text', 20_000)
+      await at.ready()
+      await at.during(at.choose, 'Feder', { when: 'late', row: 3 })
+      const ours = async () => (await at.strokes(stem)).filter((one) => one.color !== TABLET).length
+      ok(`${name}: the stroke is in its note within 3 s`, await until(async () => await ours() === mine + 1, 'the stroke', IN_TIME, 100).then(() => true, () => false), text([await found(at), await at.said()]))
+      ok(`${name}: and both devices have every stroke once, and the text`, await until(async () => { await page.evaluate(() => { window.dispatchEvent(new Event('focus')) }); await syncs(); return strokesOf(`${stem}.famd`).length === old + drawn + 1 && (await at.strokes(stem)).length === old + drawn + 1 && textOf(`${stem}.md`).includes(word) && fs.readFileSync(at.inVault(`${stem}.md`), 'utf8').includes(word) }, 'the same on both', 90_000, 1000).then(() => true, () => false), text([strokesOf(`${stem}.famd`).length, [...files.keys()]]))
+    }
+    ok('real-sync: nothing is said about handwriting', !(await at.said()).some((one) => WAITS.test(one) || /FaNotes behält/u.test(one)), text(await at.said()))
+    const stray = (names) => names.filter((name) => / \(/u.test(name))
+    ok('real-sync: no copy here or there', !stray(fs.readdirSync(at.profile.vault)).length && !stray([...files.keys()]).length, text([fs.readdirSync(at.profile.vault), [...files.keys()]]))
+  } finally { tablet.dispose(); await vite.close(); delete globalThis.window }
+}, { server: true, settings: { syncAutomatic: true, syncDeviceName: 'Laptop' } })
+ok('every case that was asked for exists', wanted.every((one) => known.has(one)), wanted.filter((one) => !known.has(one)).join())
 console.log(failed() ? `FAIL press while a note changes: ${failed()} of ${count()}` : `press while a note changes: ${count()} checks passed`)
 process.exit(failed() ? 1 : 0)
