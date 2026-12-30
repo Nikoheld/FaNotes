@@ -49,6 +49,8 @@ export type VaultEntry = {
   besideOldFile?: boolean
   /** Desktop: old paths of a note that got a numbered name in the conversion (electron/note-aliases.cjs); a link may still name them. */
   formerPaths?: string[]
+  /** The same of an archive that cannot be opened yet, because an old file has its name (`besideOldFile`). */
+  waitingPaths?: string[]
 }
 
 export type DesktopThemeState = {
