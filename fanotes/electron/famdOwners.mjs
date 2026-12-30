@@ -276,6 +276,9 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     const rule = asked.row[operation]
     if (rule === 'refused' && asked.answer.outcome === 'contradiction') throw famdRefusal('Es ist nicht sicher, ob die Handschrift zu dieser Notiz oder zum PDF mit demselben Namen gehört. Darum wird nichts geteilt.', 'contradiction')
     if (rule === 'refused' && asked.answer.outcome === 'damaged') throw famdRefusal('Die Handschrift unter diesem Namen lässt sich hier nicht lesen. Darum wird nichts geteilt.', 'damaged')
+    if (rule === 'refused' && asked.answer.outcome === 'newer') throw famdRefusal(operation === 'duplicate'
+      ? 'Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird die Notiz nicht dupliziert.'
+      : 'Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird nichts geteilt.', 'newer')
     if (rule === 'refused') throw famdRefusal('Eine Datei mit diesem Namen ist gerade nicht lesbar. Nichts wurde geändert. Versuche es gleich noch einmal.', 'unreadable')
     if (rule.startsWith('copy-then')) await keepCopy(asked)
     return { follow: rule.endsWith('with-famd'), asked }

@@ -17,7 +17,7 @@ import { createServer as createHttpServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { readFamdOwnerCases } from './lib/famd-owner-cases.mjs'
+import { caseFamdText, readFamdOwnerCases } from './lib/famd-owner-cases.mjs'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
@@ -3265,12 +3265,11 @@ try {
     end()
   })
 
-  // The cases of lib/famd-owner-cases.mjs, asked the way the shares ask: a disk for the desktop, the stores of the web app.
+  // The shared cases (fixtures/famd-owner-cases.json), asked the way the shares ask: a disk for the desktop, the stores of the web app.
   await scene('whose handwriting goes along, all shared cases', async () => {
     const data = readFamdOwnerCases(appRoot)
     const { inkIsOfAnother } = await vite.ssrLoadModule('/src/lib/sync/shareOwner.ts')
     const { createWebFamdOwners } = await vite.ssrLoadModule('/src/lib/famdOwnerWeb.ts')
-    const { payload } = data
     const wrong = []
     let asked = 0
     for (const entry of data.cases) {
@@ -3279,13 +3278,7 @@ try {
       const famdName = entry.famd?.file ?? `${(entry.notes[0]?.file ?? entry.pdf).replace(/\.[^.]+$/u, '')}.famd`
       const files = new Map(entry.notes.map(({ file, text }) => [file, text]))
       if (entry.famd) {
-        files.set(famdName, famd.serializeFamd(entry.famd.text, {
-          updatedAt: payload.updatedAt,
-          ink: entry.famd.holds.includes('ink') ? { ...payload.ink, strokes: [payload.stroke], ...(entry.famd.inkId ? { id: entry.famd.inkId } : {}), ...(entry.famd.pdfLayout ? { pdfLayout: payload.pdfLayout } : {}) } : null,
-          pageStats: payload.pageStats,
-          ...(entry.famd.holds.includes('textFields') ? { textFields: [payload.textField] } : {}),
-          ...(entry.famd.pdfFrame ? { pdfFrame: entry.famd.pdfFrame } : {}),
-        }))
+        files.set(famdName, caseFamdText(data, entry.famd, famd))
       }
       if (entry.pdf) files.set(entry.pdf, '%PDF-1.4 made up')
       const bad = (name) => { if (entry.unreadable?.includes(name)) throw Object.assign(new Error('EIO'), { code: 'EIO' }) }

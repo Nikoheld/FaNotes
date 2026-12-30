@@ -42,8 +42,7 @@ const blocked = (asked: AskedOwner) => {
 const saysOf = ({ row, file, entry, answer }: AskedOwner): FamdOwnerInfo['says'] => {
   if (row.write === 'famd' || row.write === 'copy-then-famd') return null
   if (file === entry.pdf) return answer.pdfSays
-  if (answer.outcome === 'damaged') return entry.famd?.newer ? 'newer' : 'damaged'
-  if (answer.outcome === 'unreadable') return 'unreadable'
+  if (answer.outcome === 'newer' || answer.outcome === 'damaged' || answer.outcome === 'unreadable') return answer.outcome
   if (answer.outcome === 'pdf-not-here') return 'pdf-not-here'
   return answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
 }

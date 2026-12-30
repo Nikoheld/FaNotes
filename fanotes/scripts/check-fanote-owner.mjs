@@ -1,5 +1,5 @@
 // Whose X.famd is when a PDF and a text note have one name (docs/FANOTE_FORMAT.md 11.3): the shared cases of
-// scripts/fixtures/famd-owner-cases.json, with what famd-owner-cases-desktop.json overrides until the tablet follows. Checks that the file is well formed and that every expected answer follows from
+// scripts/fixtures/famd-owner-cases.json. Checks that the file is well formed and that every expected answer follows from
 // the rule as written there (`byRule`, a reference for the test, not app code), and that the app gives the same answer:
 // the rule itself, the reader on real files, the conversion and the importer. The same in android/core: FamdOwnerCasesTest.kt. Synthetic data only.
 // Run: node scripts/check-fanote-owner.mjs
@@ -12,7 +12,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { FAMD_OUTCOMES, famdFacts, famdOwner, newerFamd, ownerAsked, readFamdFacts, rowOf } from '../electron/famdOwner.mjs'
 import { windowsName } from '../electron/windowsNames.mjs'
-import { readFamdOwnerCases } from './lib/famd-owner-cases.mjs'
+import { caseFamdText, readFamdOwnerCases } from './lib/famd-owner-cases.mjs'
 import { fakePdf, T0, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
@@ -37,17 +37,19 @@ const typedText = (text) => plain(text.replace(/<!--\s*fanotes-[\s\S]*?-->/gu, '
 const inkLines = (text) => [...text.matchAll(/<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/gu)].map((match) => match[1])
 
 const claimed = ({ notes: unordered, famd }) => {
+  if (famd?.damaged) return undefined
   const notes = ordered(unordered)
   const ids = famd ? [...inkLines(famd.text), ...(famd.inkId ? [famd.inkId] : [])] : []
   return famd && (notes.find(({ text }) => plain(text).length > 0 && plain(text) === plain(famd.text))
     ?? notes.find(({ text }) => inkLines(text).some((id) => ids.includes(id))))
 }
-/** The file is claimed by a note and says that it was made on the PDF, which is here or on its way. */
-const againstPdf = (entry, claim = claimed(entry)) => Boolean(claim) && Boolean(entry.famd.pdfFrame || entry.famd.pdfLayout) && (entry.pdf !== null || (entry.pending ?? []).length > 0)
+/** The file is claimed by a note and says that it was made on the PDF (a newer one may say it), which is here or on its way. */
+const againstPdf = (entry, claim = claimed(entry)) => Boolean(claim) && Boolean(entry.famd.pdfFrame || entry.famd.pdfLayout || entry.famd.newer) && (entry.pdf !== null || (entry.pending ?? []).length > 0)
 
 const byRule = (entry) => {
   const notes = ordered(entry.notes)
-  const { famd } = entry
+  // What the payload of a newer format says is not known.
+  const famd = entry.famd?.newer ? { text: entry.famd.text, holds: entry.famd.holds } : entry.famd
   const pdfHere = entry.pdf !== null
   const unreadable = entry.unreadable ?? []
   const note = (step, file) => ({ owner: 'note', note: file, step })
@@ -59,11 +61,12 @@ const byRule = (entry) => {
   // A transfer alone does not take the file on disk from the note that claims it.
   if ((entry.pending ?? []).length) return claim && !contradicts ? { ...unclear(1), noteSide: 'note', note: claim.file } : unclear(1)
   if (!famd) return notes.length ? note(2, notes[0].file) : pdf(2)
+  if (famd.damaged && notes.length) return unclear(2)
   if (contradicts) return unclear(3)
   if (claim) return note(3, claim.file)
   if (!notes.length) return pdfHere ? pdf(4) : note(4, famdName(entry))
   if (famd.pdfFrame && (!typedText(famd.text) || !pdfHere)) return pdf(5)
-  if (!pdfHere) return note(6, notes[0].file)
+  if (!pdfHere && !famd.pdfLayout) return note(6, notes[0].file)
   if (typedText(famd.text)) return unclear(7)
   if (notes.some(({ text }) => !typedText(text))) return unclear(8)
   if (famd.pdfLayout) return pdf(9)
@@ -76,6 +79,7 @@ const consequences = (entry, { owner, noteSide }) => {
   const unreadable = (entry.unreadable ?? []).length > 0
   const marks = Boolean(entry.famd) && (entry.famd.holds.length > 0 || /<!--\s*fanotes-(?:pdf-marks-|worksheet:)/u.test(entry.famd.text))
   const outcome = unreadable ? 'unreadable'
+    : entry.notes.length && (entry.famd?.damaged || entry.famd?.newer) ? (entry.famd.damaged ? 'damaged' : 'newer')
     : noteSide === 'note' ? 'pending-claimed'
     : owner === 'unclear' ? (againstPdf(entry) ? 'contradiction' : 'unclear')
       : owner === 'pdf' ? (!pdfHere ? 'pdf-not-here' : entry.notes.length ? 'pdf' : 'no-note')
@@ -97,7 +101,7 @@ const OPERATIONS = {
 const only = (value, keys) => assert.deepEqual(Object.keys(value).filter((key) => !keys.includes(key)), [], `unknown keys in ${JSON.stringify(value).slice(0, 120)}`)
 
 test('the case file is well formed', () => {
-  only(data, ['about', 'payload', 'outcomes', 'cases'])
+  only(data, ['about', 'payload', 'outcomes', 'cases', 'links'])
   only(data.payload, ['ink', 'stroke', 'pdfLayout', 'textField', 'pageStats', 'updatedAt'])
   for (const [name, sides] of Object.entries(data.outcomes)) {
     assert.deepEqual(Object.keys(sides).sort(), ['note', 'pdf'], name)
@@ -119,7 +123,8 @@ test('the case file is well formed', () => {
     }
     assert.ok(entry.pdf === null || extensionOf(entry.pdf) === '.pdf', entry.name)
     if (entry.famd) {
-      only(entry.famd, ['file', 'text', 'holds', 'inkId', 'pdfLayout', 'pdfFrame'])
+      only(entry.famd, ['file', 'text', 'holds', 'inkId', 'pdfLayout', 'pdfFrame', 'damaged', 'newer'])
+      assert.ok(!(entry.famd.damaged && entry.famd.newer), `${entry.name}: damaged or newer`)
       assert.equal(typeof entry.famd.text, 'string', entry.name)
       assert.ok(entry.famd.holds.every((kind) => ['ink', 'textFields'].includes(kind)), entry.name)
       if (entry.famd.inkId || entry.famd.pdfLayout) assert.ok(entry.famd.holds.includes('ink'), `${entry.name}: ink.id and pdfLayout need ink`)
@@ -148,28 +153,14 @@ test('every expected answer follows from the rule', () => {
 
 // ── The app ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const famdText = (famd) => {
-  const { payload } = data
-  const ink = famd.holds.includes('ink')
-    ? { ...payload.ink, strokes: [payload.stroke], ...(famd.inkId ? { id: famd.inkId } : {}), ...(famd.pdfLayout ? { pdfLayout: payload.pdfLayout } : {}) }
-    : null
-  return famdFormat.serializeFamd(famd.text, {
-    updatedAt: payload.updatedAt,
-    ink,
-    pageStats: payload.pageStats,
-    ...(famd.holds.includes('textFields') ? { textFields: [payload.textField] } : {}),
-    ...(famd.pdfFrame ? { pdfFrame: famd.pdfFrame } : {}),
-  })
-}
+const famdText = (famd) => caseFamdText(data, famd, famdFormat)
 const factsOf = (entry) => {
   if (!entry.famd) return null
-  const text = famdText(entry.famd)
-  return { file: famdName(entry), ...famdFacts(famdFormat.stripFamdPayload(text), famdFormat.parseFamd(text, { unpack: false }).payload) }
+  return { file: famdName(entry), ...readFamdFacts(famdText(entry.famd), famdFormat) }
 }
 
 test('famdOwner gives every expected answer', () => {
-  // `damaged` is tested below until the case file has it.
-  assert.deepEqual({ ...FAMD_OUTCOMES, ...(data.outcomes.damaged ? {} : { damaged: undefined }) }, { ...data.outcomes, ...(data.outcomes.damaged ? {} : { damaged: undefined }) })
+  assert.deepEqual(FAMD_OUTCOMES, data.outcomes)
   for (const entry of data.cases) {
     const input = { ...entry, famd: factsOf(entry) }
     assert.deepEqual(famdOwner(input), entry.expect, entry.name)
@@ -347,6 +338,15 @@ test('the importer and the conversion decide the same', async () => {
   for (const entry of data.cases) {
     // A transfer and a file that cannot be read stop them before this question; without a .famd there is nothing to own.
     if (!entry.famd || entry.pending || entry.unreadable) continue
+    // Nobody can read what is in it: whoever it is given to, a run leaves every file of the name as it is.
+    const closed = Boolean(entry.famd.damaged || entry.famd.newer)
+    if (closed) await filled(entry, async (root) => {
+      const files = async () => Promise.all((await readdir(root)).filter((name) => !name.startsWith('.')).sort().map(async (name) => [name, (await readFile(path.join(root, name))).toString('latin1')]))
+      const before = await files()
+      const { left } = await createImporter({ appVersion: 'test', deviceName: 'Testgerät', now: () => T0 + 86_400_000, settleMs: 0 }).run(root, { exclude: [] })
+      assert.ok(left.length > 0, entry.name)
+      assert.deepEqual(await files(), before, entry.name)
+    })
     const answer = await filled(entry, async (root, loose, archives) => {
       const mains = [...loose.map((note) => note.file), ...(entry.pdf ? [entry.pdf] : [])]
       const loc = { physical: async (relative) => path.join(root, relative), candidates: (dir) => [path.join(root, dir)] }
@@ -357,6 +357,8 @@ test('the importer and the conversion decide the same', async () => {
       if (mains[index] === entry.pdf) return 'pdf'
       return await waitsForPdf(loc, famd, mains[index]) ? 'pdf' : `note:${mains[index]}`
     })
+    // A text alone has the file without a question; that it is closed says the look at its bytes (above).
+    if (closed && !entry.pdf) { assert.equal(answer, `note:${entry.notes[0].file}`, entry.name); continue }
     assert.equal(answer, entry.expect.owner === 'note' ? `note:${entry.expect.note}` : entry.expect.owner, entry.name)
   }
 })
@@ -408,7 +410,8 @@ test('damaged: unclear before any claim; the note takes it along with a copy fir
       for (const operation of ['rename', 'move', 'delete', 'trash', 'duplicate']) {
         assert.equal((await owners.before(operation, 'A.md')).follow, true, `${label}: ${operation}`)
         const copies = await copiesIn(root)
-        assert.equal(copies.length, pdf || pending.length ? 1 : 0, `${label}: ${operation}`)
+        // A duplicate changes nothing of the file.
+        assert.equal(copies.length, operation !== 'duplicate' && (pdf || pending.length) ? 1 : 0, `${label}: ${operation}`)
         for (const copy of copies) assert.ok((await readFile(path.join(root, copy))).equals(bytes), `${label}: ${operation}`)
         for (const copy of copies) rmSync(path.join(root, copy))
       }
@@ -475,8 +478,11 @@ test('of a later version: nobody writes into it, it goes along byte for byte, an
       const label = `${what}, PDF ${pdf}`
       const owners = readerOf(root, {})
       const { answer, row } = await owners.ask('A.md')
-      assert.deepEqual([answer.owner, answer.outcome, row.write, row.writeText, row.convert, row.import], ['unclear', 'damaged', 'refused', 'md', 'waits', 'waits'], label)
-      for (const operation of ['rename', 'move', 'trash']) assert.equal((await owners.before(operation, 'A.md')).follow, true, label)
+      assert.deepEqual([answer.owner, answer.outcome, row.write, row.writeText, row.convert, row.import], ['unclear', 'newer', 'refused', 'md', 'waits', 'waits'], label)
+      for (const file of pdf ? ['A.md', 'A.pdf'] : ['A.md']) await assert.rejects(owners.before('share', file), { famdOwner: 'newer', message: /neueren Version der App\. Darum wird nichts geteilt/u }, `${label}: ${file}`)
+      await assert.rejects(owners.before('duplicate', 'A.md'), { famdOwner: 'newer', message: /neueren Version der App\. Darum wird die Notiz nicht dupliziert/u }, label)
+      assert.deepEqual(await copiesIn(root), [], label)
+      for (const operation of ['rename', 'move', 'delete', 'trash']) assert.equal((await owners.before(operation, 'A.md')).follow, true, label)
       const copies = await copiesIn(root)
       assert.equal(copies.length, pdf ? 1 : 0, label)
       for (const copy of copies) { assert.equal(await readFile(path.join(root, copy), 'utf8'), content, label); rmSync(path.join(root, copy)) }

@@ -2707,6 +2707,8 @@
   "Die Gruppe heißt": "The group is called",
   "Die Handschrift ändert sich noch – bitte kurz warten und erneut speichern.": "The handwriting is still changing — please wait a moment and save again.",
   "Die Handschrift dieser Notiz ist nicht geladen. Sie lässt sich so nur lesen.": "The handwriting of this note is not loaded. The note can only be read for now.",
+  "Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird die Notiz nicht dupliziert.": "The handwriting of this note is from a newer version of the app, so the note is not duplicated.",
+  "Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird nichts geteilt.": "The handwriting of this note is from a newer version of the app, so nothing is shared.",
   "Die Handschrift dieser Version lässt sich hier nicht einsetzen. Es wurde nichts überschrieben.": "The handwriting of this version cannot be put in here. Nothing was overwritten.",
   "Die Handschrift in „{p1}“ ist jetzt gespeichert.": "The handwriting in “{p1}” is saved now.",
   "Die Handschrift in „{p1}“ ist noch nicht gespeichert – neuer Versuch folgt.": "The handwriting in “{p1}” is not saved yet – trying again.",

@@ -98,7 +98,7 @@ export const ownerAsked = ({ notes, pdf, famd, pending = [] }) => (
 
 const outcomeOf = ({ owner, noteSide }, { pdf, notes, famd, unreadable = [] }, contradicts) => {
   if (unreadable.length) return 'unreadable'
-  if (famdClosed(famd) && notes.length) return 'damaged'
+  if (famdClosed(famd) && notes.length) return famd.damaged ? 'damaged' : 'newer'
   if (noteSide === 'note') return 'pending-claimed'
   if (owner === 'unclear') return contradicts ? 'contradiction' : 'unclear'
   if (owner === 'pdf') return pdf === null ? 'pdf-not-here' : notes.length ? 'pdf' : 'no-note'
@@ -109,8 +109,8 @@ const inOrder = (notes) => [...notes].sort((a, b) => NOTE_ORDER.indexOf(extensio
 
 /** The text note that claims the `.famd`, whatever the answer is: the text it mirrors, else the ink line whose drawing it carries. */
 const claimOf = ({ notes, famd }) => {
-  // One nobody can read is nobody's by its text: that would let somebody write into it.
-  if (!famd || famdClosed(famd)) return undefined
+  // A damaged one is nobody's by its text: that would let somebody write into it. Of a later version it is judged by its text.
+  if (!famd || famd.damaged) return undefined
   const ids = [...inkLines(famd.text), ...(famd.inkId ? [famd.inkId] : [])]
   const byKind = inOrder(notes)
   return byKind.find(({ text }) => plain(text).length > 0 && plain(text) === plain(famd.text))
@@ -123,23 +123,25 @@ export const saysPdf = (famd) => Boolean(famd?.pdfFrame || famd?.pdfLayout)
 /**
  * A note claims a `.famd` that says as well that it was made on the PDF, which is here or on its way. Typing into the note used
  * to write its text into the file of the PDF, so the claim proves nothing there. Without a PDF it holds: a note that was brought
- * back alone must not wait for ever.
+ * back alone must not wait for ever. What a file of a later version says of the PDF cannot be read, so it may say it.
  */
-export const famdContradicts = (entry) => saysPdf(entry.famd) && (entry.pdf !== null || (entry.pending ?? []).length > 0) && claimOf(entry) !== undefined
+export const famdContradicts = (entry) => (saysPdf(entry.famd) || Boolean(entry.famd?.newer)) && (entry.pdf !== null || (entry.pending ?? []).length > 0) && claimOf(entry) !== undefined
 
 const decide = (entry) => {
   const { notes, famd, pdf, pending = [], unreadable = [] } = entry
   const byKind = inOrder(notes)
-  const note = (step, file) => ({ owner: 'note', note: file, step })
-  const toPdf = (step) => ({ owner: 'pdf', step })
   const unclear = (step) => ({ owner: 'unclear', step })
+  // Of a later version: its text tells the step, but beside a text note it is given to nobody, so nobody writes into it.
+  const closed = Boolean(famd?.newer) && byKind.length > 0
+  const note = (step, file) => (closed ? unclear(step) : { owner: 'note', note: file, step })
+  const toPdf = (step) => (closed ? unclear(step) : { owner: 'pdf', step })
   const claim = claimOf(entry)
   const contradicts = famdContradicts(entry)
   if (unreadable.length) return unclear(1)
   // A transfer alone does not take the file on disk from the note that claims it.
   if (pending.length) return claim && !contradicts ? { ...unclear(1), noteSide: 'note', note: claim.file } : unclear(1)
   if (!famd) return byKind.length ? note(2, byKind[0].file) : toPdf(2)
-  if (famdClosed(famd) && byKind.length) return unclear(2)
+  if (famd.damaged && byKind.length) return unclear(2)
   if (contradicts) return unclear(3)
   if (claim) return note(3, claim.file)
   if (!byKind.length) return pdf !== null ? toPdf(4) : note(4, famd.file)
@@ -184,9 +186,11 @@ export const FAMD_OUTCOMES = Object.freeze({
   // The handwriting is perhaps the PDF's, with the text of the note: it is given to nobody else.
   contradiction: { note: side({ show: 'famd', writeText: 'md', write: 'copy-then-famd' }, { all: 'with-famd', ...copied, ...waits, share: 'refused' }), pdf: barePdf({ ...leftBehind, share: 'refused' }) },
   'pending-claimed': { note: side({ show: 'famd', writeText: 'md+famd', write: 'famd' }, { all: 'with-famd', ...waits }), pdf: barePdf(leftBehind) },
-  // Read, but the payload cannot be understood (damaged, or of a later version): it goes along byte for byte, and nobody writes into it.
+  // Read, but the payload cannot be understood: it goes along byte for byte, and nobody writes into it.
   // Nor is it shared: nobody can say that it is not the handwriting of the other one.
-  damaged: { note: side({ show: 'famd', writeText: 'md', write: 'refused' }, { all: 'copy-then-with-famd', ...waits, share: 'refused' }), pdf: barePdf({ ...leftBehind, share: 'refused' }) },
+  damaged: { note: side({ show: 'famd', writeText: 'md', write: 'refused' }, { all: 'with-famd', ...copied, ...waits, share: 'refused' }), pdf: barePdf({ ...leftBehind, share: 'refused' }) },
+  // Of a later version: the same, and it is not duplicated either (11.3: no app that does not know the format copies it into a duplicate).
+  newer: { note: side({ show: 'famd', writeText: 'md', write: 'refused' }, { ...copied, ...waits, duplicate: 'refused', share: 'refused' }), pdf: barePdf({ ...leftBehind, share: 'refused' }) },
   unreadable: { note: side({ show: 'none', writeText: 'md', write: 'refused' }, { all: 'refused', ...waits }), pdf: barePdf({ all: 'alone', ...waits, rename: 'refused', move: 'refused', share: 'refused' }) },
   'no-pdf': { note: full, pdf: null },
   'no-note': { note: null, pdf: fullPdf },

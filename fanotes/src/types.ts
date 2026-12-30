@@ -1607,7 +1607,7 @@ export type FanoteConvertHostApi = {
 
 /** What a note or PDF may do with the `.famd` of its name. `says`: why nothing can be written there, null when it can. */
 export type FamdOwnerInfo = {
-  outcome: 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'contradiction' | 'pending-claimed' | 'damaged' | 'unreadable'
+  outcome: 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'contradiction' | 'pending-claimed' | 'newer' | 'damaged' | 'unreadable'
   says: 'maybe-hidden' | 'name-taken' | 'pdf-has-name' | 'note-has-name' | 'pdf-not-here' | 'damaged' | 'newer' | 'unreadable' | null
   /** The handwriting goes along with this note or PDF (sharing, duplicating). */
   withFamd: boolean
