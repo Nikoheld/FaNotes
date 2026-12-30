@@ -173,7 +173,7 @@ const {
 const { createLocalPageStats } = require('./page-stats-local.cjs')
 const { createExcerpt } = require('./search-ink.cjs')
 const { toLf, stripBom } = require('./line-endings.cjs')
-const { ANOTHER_NOTE, anotherNoteError, editOf, fileFacts, inkMarkOf, pdfFacts, proseFacts, unsureNoteError } = require('./ink-identity.cjs')
+const { ANOTHER_NOTE, anotherNoteError, editOf, fileFacts, inkMarkOf, pdfFacts, proseFacts, sameNote, unsureNoteError } = require('./ink-identity.cjs')
 const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFileIdentity, staleNoteError, unchangedFile } = require('./note-save-guard.cjs')
 const { noteTextFingerprint } = require('./noteTextMark.mjs')
 const { composeInkSave, strokesOnOneSpot } = require('./ink-arrival.cjs')
@@ -4334,7 +4334,8 @@ async function loadCompanionVersion(notePath) {
     // Read by itself, behind the page: the note opens without waiting for it.
     const named = (name) => { void openedNoteFacts(notePath).then((note) => inkVersions.describe(name, note), () => undefined); return { loaded, inkVersion: name } }
     const known = inkVersions.find(target, before)
-    if (known) return named(known)
+    // Beside a PDF that was replaced the page gets a new name: strokes that still wait keep the one of the PDF they were drawn on.
+    if (known && !await pdfFileChanged(notePath, known)) return named(known)
     const source = (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).toString('utf8')
     if (sameFileIdentity(before, await famdFileState(target))) return named(inkVersions.add(target, before, source, loaded.ink.createdAt))
   }
@@ -4419,11 +4420,33 @@ async function assertInkNote(notePath, base, late, board) {
   if (verdict === 'unsure') throw unsureNoteError(path.basename(notePath), waits ? 'NOTE_WAITS' : undefined)
 }
 
-/** The same before a save has touched any file. The page the file holds as this window wrote or read it needs no look. */
+/** Whether the PDF at this path is another file than the one the page `base` was drawn on: its size and time tell, nothing is read. */
+async function pdfFileChanged(notePath, base) {
+  const was = typeof base === 'string' ? inkVersions.noteOf(base) : null
+  if (!was?.stamp || !isPdfNoteExtension(path.extname(notePath).toLocaleLowerCase('en-US'))) return false
+  const info = await resolveVaultPath(notePath, { expected: 'file' }).then(({ target }) => fsp.lstat(target)).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
+  return Boolean(info) && !sameFileIdentity(was.file, info)
+}
+
+/**
+ * A PDF can be replaced while its handwriting file stays as this window left it: that file says nothing about the PDF then, not
+ * even by the moment its page was begun. Only when the file of the PDF is another one its two ends are read (`pdfFacts`), never
+ * the whole of it. A new version of the same PDF (`editOf`) takes the strokes.
+ */
+async function assertSamePdf(notePath, base) {
+  if (!await pdfFileChanged(notePath, base)) return
+  const [was, now] = [inkVersions.noteOf(base), await noteFacts(notePath)]
+  if (!now) return
+  if (!sameNote(was, now) && !editOf(was, now)) throw anotherNoteError(path.basename(notePath))
+  inkVersions.describe(base, now)
+}
+
+/** The same before a save has touched any file. Handwriting the file holds as this window wrote or read it needs no look. */
 async function assertInkPage(notePath, { inkBase, late, pageKey }) {
   const { target } = await noteInkFile(notePath)
   const known = target && inkVersions.get(inkBase, target)
   if (known && !(known.identity && sameFileIdentity(known.identity, await famdFileState(target)))) await assertInkNote(notePath, inkBase, late, typeof pageKey === 'string')
+  else await assertSamePdf(notePath, inkBase)
 }
 
 /** File and content of a version that was kept -> its copy. */
@@ -4549,6 +4572,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     return rewriteAsRead((withBytes) => famdFileState(target, withBytes), async (since) => {
       const compare = known && !(known.identity && sameFileIdentity(known.identity, since))
       if (compare) await assertInkNote(markdownRelativePath, inkBase, late, board)
+      else await assertSamePdf(markdownRelativePath, inkBase)
       if (!known) known = { source: (await readNoteInkFile(markdownRelativePath)) ?? '', identity: null }
       const text = typeof markdown === 'function' ? await markdown() : markdown
       const base = compare ? known.source : undefined

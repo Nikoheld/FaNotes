@@ -20,14 +20,18 @@ const failure = (code) => Object.assign(new Error(`${code}: failed`), { code })
 const text = (notePath, content, base, extra = {}) => ({ kind: 'text', key: `text\0${notePath}`, path: notePath, data: { content }, ...(base !== undefined ? { base } : {}), ...extra })
 const ink = (notePath, stamp, base) => ({ kind: 'ink', key: `ink\0${notePath}`, path: notePath, data: { id: 'ink-1', title: 'T', drawingJson: JSON.stringify({ updatedAt: stamp, strokes: [1] }) }, ...(base !== undefined ? { base } : {}) })
 
+/** The same page with what was known of the note it was drawn on, whose text was `words`. */
+const drawnOn = (item, words) => ({ ...item, data: { ...item.data, madeOn: proseFacts(words) } })
 /** A vault in memory with the handlers a restore uses. */
 const { parseFamd, serializeFamd } = require('./famd.cjs')
+const { proseFacts } = require('./ink-identity.cjs')
 const { composeSidePages, readSidePages } = require('./side-pages-save.cjs')
 const { isUnreadableSidePages, judgeSidePages } = require('./sidePagesMerge.mjs')
 const fakeVault = (files = {}, { readOnly = [] } = {}) => {
   const vault = { files: { ...files }, ink: {}, side: {}, fields: [], worksheets: {} }
   const io = {
     copyName: (stem) => `${stem} (wiederhergestellt)`,
+    noteFacts: async (notePath) => (notePath in vault.files ? proseFacts(vault.files[notePath]) : null),
     noteExists: async (notePath) => notePath in vault.files,
     readText: async (notePath) => { if (!(notePath in vault.files)) throw failure('ENOENT'); return vault.files[notePath] },
     writeText: async (notePath, content) => { if (readOnly.includes(notePath)) throw failure('EACCES'); vault.files[notePath] = content },
@@ -200,7 +204,7 @@ test('handwriting: in place on the same version, as a copy with its own drawing 
   const mine = '2026-01-02T00:00:00.000Z'
   const newer = '2026-01-03T00:00:00.000Z'
   const first = fakeVault({ 'a.md': 'Text\n' })
-  assert.equal((await restoreBatch({ id: 'x', items: [ink('a.md', mine, null)] }, first.io)).notes[0].outcome, 'restored')
+  assert.equal((await restoreBatch({ id: 'x', items: [drawnOn(ink('a.md', mine, null), 'Text\n')] }, first.io)).notes[0].outcome, 'restored')
   assert.equal(first.vault.ink['a.md'].updatedAt, mine)
   assert.equal(first.vault.files['a.md'], 'Text\n<!-- fanotes-ink:ink-1 -->\n', 'the first ink adds its marker')
   const second = fakeVault({ 'a.md': 'Text\n<!-- fanotes-ink:ink-1 -->\n' })
@@ -227,7 +231,7 @@ test('handwriting on its own page: the save starts from the name the page has no
   const restore = (entry) => restoreBatch({ id: 'x', items: [entry] }, { ...io, saveInk: async (payload) => { saved.push(payload); return { id: payload.id } } })
   await restore(item)
   delete vault.ink['a.md']
-  await restore({ ...item, base: null })
+  await restore({ ...drawnOn(item, 'Text\n<!-- fanotes-ink:ink-1 -->\n'), base: null })
   assert.deepEqual(saved.map((payload) => payload.inkBase), ['as just read', undefined, ''])
 })
 
@@ -449,7 +453,7 @@ test('two pages of one note that belong to two notes both come back: one in plac
   const directory = temporary(t)
   createUnsavedStore({ directory }).save({ vaultPath: '/v', items: [
     waiting('a.md', 'k1', ONE, { base: APART }), { kind: 'text', key: 'text\0a.md\0k1', path: 'a.md', data: { content: 'Die alte Notiz' }, context: true },
-    waiting('a.md', 'k2', TWO),
+    drawnOn(waiting('a.md', 'k2', TWO), 'Die neue Notiz\n'),
   ] })
   const place = fakeVault({ 'a.md': 'Die neue Notiz\n' })
   assert.deepEqual(await putBack(createUnsavedStore({ directory }), restoreBatch, place), ['a.md copy', 'a.md restored'])
@@ -472,6 +476,22 @@ test('strokes for a note without handwriting go back into that note only, not in
   const back = async (now) => { const place = fakeVault({ 'a.md': '' }); place.io.noteFacts = async () => now; return (await restoreBatch({ id: 'x', items: [waiting('a.md', 'k', ONE, { madeOn: facts })] }, place.io)).notes[0].outcome }
   assert.equal(await back(facts), 'restored')
   assert.equal(await back({ ...facts, file: { ...facts.file, ino: 2, mtimeMs: 5 } }), 'copy')
+})
+
+test('strokes nobody knows the note of never go into a note that is there: they become a copy', async () => {
+  for (const [name, base] of [['a.md', undefined], ['a.md', null], ['a.pdf', undefined], ['a.pdf', null]]) {
+    const place = fakeVault({ [name]: 'Eine ganz andere Notiz\n' })
+    const item = waiting(name, 'k', ONE, { inkBase: '' })
+    const { notes, left } = await restoreBatch({ id: 'x', items: [base === undefined ? item : { ...item, base }] }, place.io)
+    assert.deepEqual([notes[0].outcome, left], ['copy', []], `${name} ${base}`)
+    assert.equal(place.vault.files[name], 'Eine ganz andere Notiz\n')
+    assert.equal(place.vault.ink[name], undefined, 'the note there has nothing of it')
+    assert.equal(place.vault.ink[notes[0].copyPath].updatedAt, ONE, 'the copy has the strokes')
+  }
+  // On a page that is still the one they were drawn on, its date says so.
+  const own = fakeVault({ 'a.md': 'a' })
+  own.vault.ink['a.md'] = { id: 'ink-1', updatedAt: ONE }
+  assert.equal((await restoreBatch({ id: 'x', items: [ink('a.md', TWO, ONE)] }, own.io)).notes[0].outcome, 'restored')
 })
 
 test('one page is stored while the app goes on, its later state takes its place, and it goes when it is saved', (t) => {

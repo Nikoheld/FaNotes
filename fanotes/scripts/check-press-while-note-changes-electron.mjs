@@ -41,9 +41,10 @@
 //   title-ink, title-ink-draw, title-bare, title-replaced   both notes have nothing but their title, as the app makes them
 //   below-bare, below-ink, beside-pdf   strokes below a short sheet: the page grows; beside a PDF, which cannot: kept apart
 //   bare-ext-text, bare-sync-text, bare-typed, ink-ext-text, open-ext-ink, open-ext-bare, open-sync-bare   the text of the open note changes: still the same note
-//   open-textonly, open-bare, textonly-gap, textonly-open, name-late, name-missing   nobody can say (yet) whether it is the same note: nothing is written into it
+//   open-textonly, open-bare, textonly-gap, textonly-open, name-late, name-missing, name-missing-text   nobody can say (yet) whether it is the same note: nothing is written into it
 //   book-plain, book-replaced, book-bare, the same as pane-book-…, book-hung   the subject book in its window and beside the note
-//   owner-gap, owner-quit, owner-press, owner-other, owner-unclear, owner-frame, owner-frame-side, owner-copy, owner-lock, owner-unread, owner-unread-other
+//   owner-gap, owner-quit, owner-press, owner-other, owner-unclear, owner-frame, owner-frame-side, owner-copy, owner-copy-both, owner-lock, owner-unread, owner-unread-other,
+//   pdf-only-gap, pdf-only-open, pdf-only-edit, pdf-only-shown, pdf-only-reopened, pdf-only-wait
 //              a PDF and the note have one name, and the handwriting file is not (certainly) the one's (docs/FANOTE_FORMAT.md 11.6)
 //   real-sync  the real sync server and a second device
 // CASE=md,half runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
@@ -1330,11 +1331,11 @@ for (const how of ['textonly-gap', 'textonly-open']) await run(how, async (at) =
   ok(`${how}: the next start makes a copy with the old stroke`, end.asked && same(copiesOf(end.files, 'Leer').map((list) => list.length), [1]) && end.files['Leer.famd']?.length === 1, text(end))
 })
 /** What tells the note from others cannot be read as it is opened. `late`: a moment later it can. `missing`: never, and another note takes the name. */
-for (const how of ['name-late', 'name-missing']) await run(how, async (at) => {
+for (const how of ['name-late', 'name-missing', 'name-missing-text']) await run(how, async (at) => {
   await at.open('Feder'); await at.mode('Stift'); await at.ready()
   at.disk({ names: 'fail' })
   await at.open('Leer'); await at.mode('Stift'); await at.ready()
-  if (how === 'name-missing') await sleep(6000)
+  if (how !== 'name-late') await sleep(6000)
   await at.during(at.choose, 'Feder', { when: 'late', row: 3 })
   if (how === 'name-late') {
     await sleep(1500)
@@ -1343,6 +1344,14 @@ for (const how of ['name-late', 'name-missing']) await run(how, async (at) => {
     ok('name-late: then the stroke is in its note', await at.comes('Leer', 1, 20_000), text([await found(at), await at.said()]))
     await sleep(1500)
     ok('name-late: once, and not in a copy', same(await pagesOf(at, 'Leer'), [1]), text(await found(at)))
+    return
+  }
+  if (how === 'name-missing-text') {
+    swap(at, 'Leer', { text: '# Leer\n\nEine ganz andere Notiz.\n', strokes: [] })
+    await sleep(2500)
+    const end = await endAndRestore(at)
+    ok('name-missing-text: closing asks, and the next start puts the stroke into a copy', end.asked && same(copiesOf(end.files, 'Leer').map((list) => list.length), [1]), text(end))
+    ok('name-missing-text: the other note has nothing of it', !end.files['Leer.famd'] && fs.readFileSync(at.inVault('Leer.md'), 'utf8') === '# Leer\n\nEine ganz andere Notiz.\n', text(end.files))
     return
   }
   swap(at, 'Leer')
@@ -1358,10 +1367,10 @@ for (const how of ['name-late', 'name-missing']) await run(how, async (at) => {
  * A PDF of the note's name and its handwriting arrive: `X.famd` is the PDF's now. `sure: false`: nobody can say whose it is.
  * Whose the file is comes first (electron/famdOwner.mjs), then whether the strokes were made on the note that is there.
  */
-const pdfComes = (at, stem, { sure = true } = {}) => {
+const pdfComes = (at, stem, { sure = true, words = '' } = {}) => {
   const page = ink(stem)
   arrives(at, `${stem}.pdf`, makePdf(['[0 0 595 842]'], stem))
-  arrives(at, `${stem}.famd`, serializeFamd('', { ...page, updatedAt: NEWER, ...(sure ? { pdfFrame: 2 } : {}), ink: { ...page.ink, createdAt: NEWER, updatedAt: NEWER, strokes: [line('des-pdfs', 0.8)], ...(sure ? { pdfLayout: { column: 700, top: 24, gap: 18, border: 1 } } : {}) } }))
+  arrives(at, `${stem}.famd`, serializeFamd(words, { ...page, updatedAt: NEWER, ...(sure ? { pdfFrame: 2 } : {}), ink: { ...page.ink, createdAt: NEWER, updatedAt: NEWER, strokes: [line('des-pdfs', 0.8)], ...(sure ? { pdfLayout: { column: 700, top: 24, gap: 18, border: 1 } } : {}) } }))
   return fs.readFileSync(at.inVault(`${stem}.famd`))
 }
 const unchanged = (at, name, bytes) => fs.existsSync(at.inVault(name)) && fs.readFileSync(at.inVault(name)).equals(bytes)
@@ -1464,19 +1473,25 @@ for (const how of ['owner-frame', 'owner-frame-side']) await run(how, async (at)
   await endAndRestore(at)
 })
 /** Nobody can say whose the handwriting is, and the note is the one it was: strokes made in the gap go in, after one copy of what was there. */
-await run('owner-copy', async (at) => {
-  const before = pdfComes(at, 'Heft', { sure: false })
-  await until(() => at.page().evaluate(async () => (await window.fanotes.readFamdInk('Heft.md'))?.drawingJson.includes('des-pdfs') || (await window.fanotes.famdOwner('Heft.md'))?.outcome === 'unclear'), 'the app sees the PDF', 15_000)
+for (const how of ['owner-copy', 'owner-copy-both']) await run(how, async (at) => {
+  // `owner-copy-both`: the file has the words of the note and says as well that it was made on the PDF. Then it stays the question whose it is.
+  const before = pdfComes(at, 'Heft', how === 'owner-copy' ? { sure: false } : { words: fs.readFileSync(at.inVault('Heft.md'), 'utf8') })
+  await until(() => at.page().evaluate(async () => (await window.fanotes.readFamdInk('Heft.md'))?.drawingJson.includes('des-pdfs') || ['unclear', 'contradiction'].includes((await window.fanotes.famdOwner('Heft.md'))?.outcome)), 'the app sees the PDF', 15_000)
   await at.open('Feder'); await at.mode('Stift')
   await at.open('Heft'); await at.mode('Stift'); await at.ready()
   const number = (await at.strokes('Heft')).length
   for (const [round, target] of ['Feder', 'Text', 'Feder'].entries()) {
     await at.during(at.choose, target, { when: 'late', row: 2 + round * 2 })
-    ok(`owner-copy: stroke ${round + 1} is in the note within 3 s`, await at.comes('Heft', number + round + 1, IN_TIME), text([await found(at), await at.said()]))
+    ok(`${how}: stroke ${round + 1} is in the note within 3 s`, await at.comes('Heft', number + round + 1, IN_TIME), text([await found(at), await at.said()]))
     await at.open('Heft'); await at.ready()
   }
-  ok('owner-copy: one copy has what was there before, however many strokes follow', conflicts(at, 'Heft').length === 1 && unchanged(at, conflicts(at, 'Heft')[0], before), conflicts(at, 'Heft').join())
-  ok('owner-copy: nothing is said', !(await at.said()).some((one) => WAITS.test(one) || KEPT('Heft').test(one)), text(await at.said()))
+  ok(`${how}: one copy has what was there before, however many strokes follow`, conflicts(at, 'Heft').length === 1 && unchanged(at, conflicts(at, 'Heft')[0], before), conflicts(at, 'Heft').join())
+  ok(`${how}: nothing is said`, !(await at.said()).some((one) => WAITS.test(one) || KEPT('Heft').test(one)), text(await at.said()))
+  if (how === 'owner-copy') return
+  // The save has said that what the file holds now is this window's: the next one who has to keep a copy finds nothing new in it.
+  await pdfMoves(at, 'Heft')
+  await sleep(1500)
+  ok('owner-copy-both: the PDF gets a name of its own, and that makes no second copy', fs.existsSync(at.inVault('Papier.pdf')) && conflicts(at, 'Heft').length === 1, fs.readdirSync(at.profile.vault).join())
 })
 /** Another copy of the very same PDF, with somebody else's handwriting, comes between the first look and the write: asked again under the lock of the file. */
 await run('owner-lock', async (at) => {
@@ -1491,6 +1506,43 @@ await run('owner-lock', async (at) => {
   ok('owner-lock: the other handwriting stays as it is', same((await found(at))['Blatt.famd'], [800]), text(await found(at)))
   const end = await endAndRestore(at)
   ok('owner-lock: the old page comes back whole, as one copy', same(copiesOf(end.files, 'Blatt').map((list) => list.length), [number + 1]), text(end))
+})
+/**
+ * Only the PDF is replaced, while a save of a stroke on it hangs: its handwriting file is still the old one. `edit`: a new version of
+ * the same PDF. `shown`: nothing hangs, the window
+ * still shows the old PDF. `reopened`: it shows the other one. `wait`: a stroke waits for its next try, and the other PDF is opened.
+ */
+for (const how of ['pdf-only-gap', 'pdf-only-open', 'pdf-only-edit', 'pdf-only-shown', 'pdf-only-reopened', 'pdf-only-wait']) await run(how, async (at) => {
+  const named = (bytes) => Buffer.from(bytes.toString('latin1').replace('/Root 1 0 R', '/Root 1 0 R /ID [<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>]'), 'latin1')
+  if (how === 'pdf-only-edit') fs.writeFileSync(at.inVault('Blatt.pdf'), named(makePdf(['[0 0 595 842]'], 'Blatt')))
+  const number = await at.begin('Blatt')
+  const [before, other] = [(await found(at))['Blatt.famd'], makePdf(['[0 0 595 842]'], 'Etwas ganz anderes')]
+  const quiet = async () => !(await at.said()).some((one) => WAITS.test(one) || KEPT('Blatt').test(one))
+  if (how === 'pdf-only-reopened') {
+    await goTo(at, 'Feder')
+    arrives(at, 'Blatt.pdf', other)
+    await sleep(2000)
+    await goTo(at, 'Blatt'); await at.ready(); await at.draw(4)
+    ok('pdf-only-reopened: a stroke on the PDF that is seen is in its file, and nothing is said', await at.comes('Blatt', number + 1, IN_TIME) && await quiet(), text([await found(at), await at.said()]))
+    return
+  }
+  if (how === 'pdf-only-wait') await waits(at, 'Blatt', 3, { gap: true })
+  else if (how !== 'pdf-only-shown') at.disk({ delay: true, only: 'record' })
+  if (how === 'pdf-only-wait') { arrives(at, 'Blatt.pdf', other); await goTo(at, 'Blatt'); await sleep(2000) }
+  else if (how === 'pdf-only-shown') { arrives(at, 'Blatt.pdf', other); await sleep(3000); await at.draw(4) }
+  else if (how === 'pdf-only-gap') await at.during(at.choose, 'Feder', { when: 'late', row: 3 })
+  else await at.draw(3)
+  if (!/wait|shown/u.test(how)) await until(() => { try { return /\.json/u.test(fs.readFileSync(path.join(at.profile.configHome, 'ink-held.log'), 'utf8')) } catch { return false } }, 'the save hangs', 10_000)
+  if (!/wait|shown/u.test(how)) arrives(at, 'Blatt.pdf', how === 'pdf-only-edit' ? named(makePdf(['[0 0 595 842]'], 'Blatt, verbessert')) : other)
+  at.disk(null)
+  if (how === 'pdf-only-edit') {
+    ok('pdf-only-edit: a new version of the same PDF gets the stroke, and nothing is said', await at.comes('Blatt', number + 1, 10_000) && await quiet(), text([await found(at), await at.said()]))
+    return
+  }
+  ok(`${how}: it is said that the page is kept`, await at.says(KEPT('Blatt'), 60_000), text([await found(at), await at.said()]))
+  ok(`${how}: the handwriting beside the other PDF gets nothing`, same((await found(at))['Blatt.famd'], before), text(await found(at)))
+  const end = await endAndRestore(at)
+  ok(`${how}: the old page comes back whole, as one copy`, end.asked && same(copiesOf(end.files, 'Blatt').map((list) => list.length), [number + 1]) && same(end.files['Blatt.famd'], before) && unchanged(at, 'Blatt.pdf', other), text({ ...end, question: '' }))
 })
 /** The handwriting file cannot be read for a while: that says nothing about the note. `other`: another note has its name by then. */
 for (const how of ['owner-unread', 'owner-unread-other']) await run(how, async (at) => {

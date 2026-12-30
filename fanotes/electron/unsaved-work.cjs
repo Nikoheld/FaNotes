@@ -302,8 +302,9 @@ async function openParts(note, io) {
     const stored = await orMissing(Promise.resolve(io.readInk(note.path)).catch((error) => { if (!/ist beschädigt/u.test(errorText(error))) throw error; damaged = true; return null }))
     const stamp = stored?.updatedAt ?? null
     const { madeOn } = note.ink.data
-    // Drawn on a note without handwriting, and there is none now: that can be another blank note.
-    const sameOne = !madeOn || stored !== null || !io.noteFacts || sameNote(madeOn, await io.noteFacts(note.path))
+    // Drawn on a note without handwriting, and there is none now: that can be another note. Where nobody knows on which one they
+    // were drawn (`madeOn` is missing: it could not be read, or an older version stored them), they are not put into this one.
+    const sameOne = stored !== null || Boolean(madeOn && sameNote(madeOn, await io.noteFacts(note.path)))
     if (stamp === null || stamp !== inkStampOf(note.ink.data)) parts.ink = { inPlace: damaged || !sameOne ? false : note.ink.base !== undefined ? stamp === note.ink.base : stored === null, version: stored ? stored.inkVersion : '' }
   }
   if (note.sidePages) {
