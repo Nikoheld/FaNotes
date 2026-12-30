@@ -219,6 +219,15 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     return unclear(10)
 }
 
+/** The bytes [famd] name the drawing the text [note] names: the claim of 11.3 step 3, without a look at any other file. */
+internal fun plainlyClaimedBy(note: ByteArray?, famd: ByteArray): Boolean {
+    val id = inkLines(note?.decodeToString() ?: return false).firstOrNull() ?: return false
+    val line = "fanotes-ink:$id".encodeToByteArray()
+    val at = (0..famd.size - line.size).firstOrNull { from -> line.indices.all { famd[from + it] == line[it] } } ?: return false
+    val next = famd.getOrNull(at + line.size)?.toInt()?.toChar() ?: return false
+    return !next.isLetterOrDigit() && next != '_' && next != '-'
+}
+
 /** Whose `.famd` of the name of [path] is (11.3). */
 fun famdOwner(io: VaultIo, path: String, awaited: Collection<String> = emptyList()): FamdOwner =
     famdName(io, path, awaited)!!.answer
