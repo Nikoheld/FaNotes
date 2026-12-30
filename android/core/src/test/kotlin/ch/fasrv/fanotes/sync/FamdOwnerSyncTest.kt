@@ -205,6 +205,68 @@ class FamdOwnerSyncTest {
         assertTrue(before.contentEquals(w.b.bytes(copy)))
     }
 
+    /**
+     * A word typed in the note beside the inked PDF, on the one device, and then the note goes: the PDF's handwriting is still
+     * on the other device, at the PDF or as the copy. For every sign the file can give of having been made on the PDF.
+     */
+    @Test
+    fun aNoteTypedInAndRemovedTakesNoHandwritingOfThePdfAnywhere() {
+        val line = "<!-- fanotes-ink:ink-p -->\n"
+        fun ink(layout: Boolean, frame: Boolean) = tabletInk().also { payload ->
+            if (layout) payload.obj("ink")!!.fields["pdfLayout"] = ch.fasrv.fanotes.json.parseJson("""{"column":760,"top":20,"gap":14,"border":1}""")
+            if (frame) payload.fields["pdfFrame"] = ch.fasrv.fanotes.json.parseJson("2")
+        }
+        for ((layout, frame) in listOf(true to true, true to false, false to false)) for (leave in listOf("trash", "delete", "rename")) {
+            val what = "layout $layout, frame $frame, $leave"
+            val w = World()
+            val before = ch.fasrv.fanotes.famd.serializeFamd(line, ink(layout, frame)).encodeToByteArray()
+            w.a.vault.write("Blatt.pdf", pdfBytes)
+            w.a.vault.write("Blatt.famd", before)
+            w.a.vault.write("Blatt.md", "# Made-up text\n".encodeToByteArray())
+            w.a.engine.notifyLocalChange()
+            w.settle()
+            val store = w.store(w.a)
+            val open = store.readNote("Blatt.md")
+            store.save(open, open.document, "# Made-up text more\n", guardDisk = true)
+            w.a.engine.notifyLocalChange()
+            w.settle()
+            assertTrue(before.contentEquals(w.b.bytes("Blatt.famd")), what)
+            when (leave) {
+                "trash" -> store.trashEntry("Blatt.md", "t1", ch.fasrv.fanotes.famd.isoNow())
+                "delete" -> store.delete("Blatt.md")
+                else -> store.rename("Blatt.md", "Notiz")
+            }
+            w.a.engine.notifyLocalChange()
+            w.settle()
+            for (device in listOf(w.a, w.b)) {
+                val kept = visible(device.vault.walkFiles().map { it.path }).filter { it == "Blatt.famd" || it.startsWith("Blatt (Konflikt ") }
+                assertEquals(1, kept.size, what)
+                assertTrue(before.contentEquals(device.bytes(kept.single())), what)
+                if (layout) assertEquals("Blatt.famd", kept.single(), what)
+                assertNull(device.bytes("Blatt.md"), what)
+            }
+        }
+    }
+
+    /** Drawn on in the note, the file is the note's too: trashed on one device, what the PDF had is still on the other. */
+    @Test
+    fun aNoteDrawnInAndTrashedLeavesThePdfsHandwritingOnBothDevices() {
+        val w = pdfThenNote()
+        val before = w.a.bytes("Blatt.famd")!!
+        w.draw(w.a, "Blatt.md")
+        w.draw(w.a, "Blatt.md")
+        w.settle()
+        assertEquals(3, w.b.strokes("Blatt.famd"))
+        w.store(w.b).trashEntry("Blatt.md", "t1", ch.fasrv.fanotes.famd.isoNow())
+        w.b.engine.notifyLocalChange()
+        w.settle()
+        for (device in listOf(w.a, w.b)) {
+            val copies = visible(device.vault.walkFiles().map { it.path }).filter { it.startsWith("Blatt (Konflikt ") }
+            assertEquals(1, copies.count { before.contentEquals(device.bytes(it)) }, "$copies")
+            assertNull(device.bytes("Blatt.md"))
+        }
+    }
+
     private fun tabletInk() = ch.fasrv.fanotes.famd.emptyFamdPayload("2026-12-28T08:00:00.000Z").also { payload ->
         payload.fields["ink"] = ch.fasrv.fanotes.json.parseJson(
             """{"version":1,"title":"t","paperStyle":"blank","sourceWidth":900,"sourceHeight":1200,"createdAt":"2026-12-28T08:00:00.000Z","updatedAt":"2026-12-28T08:00:00.000Z","strokes":[{"id":"s1","tool":"pen","color":"#111111","size":3,"createdAt":"2026-12-28T08:00:00.000Z","points":[{"x":0.2,"y":0.2,"t":0,"p":0.5}]}]}""",

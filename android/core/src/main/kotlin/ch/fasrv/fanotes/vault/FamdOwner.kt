@@ -48,6 +48,10 @@ internal class FamdName(
     val holdsMarks: Boolean,
     /** The `.famd` was read and names a payload that cannot be understood: nobody writes into it, and it is not sent. */
     val damaged: Boolean = false,
+    /** The text note that claims the `.famd`, whatever the answer is. */
+    val claim: String? = null,
+    /** A note claims the `.famd`, and it says as well that it was made on the PDF, which is here or on its way (step 3). */
+    val contradicts: Boolean = false,
 ) {
     /** Converting and importing leave all files of the name as they are. */
     val waits: Boolean get() = answer.unreadable || answer.owner == FamdSide.UNCLEAR
@@ -58,8 +62,8 @@ internal class FamdName(
      */
     fun goesWithNote(path: String): Boolean = famd != null && when (answer.noteSide) {
         FamdSide.NOTE -> sameFile(answer.note, path)
-        // Unclear: the note shows it, so it takes it. Of two text notes the first one does.
-        FamdSide.UNCLEAR -> !answer.unreadable && extensionOf(path) != FANOTE_EXTENSION && sameFile(texts.firstOrNull(), path)
+        // Unclear: the note shows it, so it takes it. Of two text notes the one that claims it does, else the first one.
+        FamdSide.UNCLEAR -> !answer.unreadable && extensionOf(path) != FANOTE_EXTENSION && sameFile(claim ?: texts.firstOrNull(), path)
         FamdSide.PDF -> false
     }
 
@@ -68,7 +72,7 @@ internal class FamdName(
 
     /** The file is to be kept as a conflict copy before it is changed for the note or moved away from the PDF. */
     val copyBeforeChange: Boolean
-        get() = famd != null && holdsMarks && !answer.unreadable && answer.noteSide == FamdSide.UNCLEAR && (pdf != null || pdfAwaited)
+        get() = famd != null && holdsMarks && !answer.unreadable && answer.noteSide == FamdSide.UNCLEAR && (pdf != null || pdfAwaited || contradicts)
 
     /** As [copyBeforeChange], for a rename or move of the PDF, which leaves the file where it is. */
     val copyBeforePdfLeaves: Boolean
@@ -230,10 +234,11 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
 
     var marks = false
     var damaged = false
-    fun result(answer: FamdOwner) = FamdName(famd, texts, pdf, coming.isNotEmpty(), pdfAwaited, answer, marks, damaged)
+    var contradicts = false
+    var claim: String? = null
+    fun result(answer: FamdOwner) = FamdName(famd, texts, pdf, coming.isNotEmpty(), pdfAwaited, answer, marks, damaged, claim, contradicts)
     val facts: FamdFacts?
     val typed: List<String>
-    var claim: String? = null
     try {
         facts = famd?.let { famdFacts(io, it) }
         marks = facts?.marks == true
@@ -246,6 +251,8 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
             claim = bodies.firstOrNull { plain(it.second).isNotEmpty() && plain(it.second) == plain(facts.text) }?.first
                 ?: bodies.firstOrNull { (_, text) -> inkLines(text).any { it in facts.ids } }?.first
         }
+        // Without a PDF, here or to come, the claim is enough: a note that was brought back alone must not wait for ever.
+        contradicts = claim != null && (pdf != null || coming.isNotEmpty()) && (facts!!.pdfFrame || facts.pdfLayout)
     } catch (_: Unreadable) {
         // What cannot be read may hold marks.
         marks = famd != null
@@ -255,10 +262,11 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     fun pdfGets(step: Int) = result(FamdOwner(FamdSide.PDF, step))
     fun unclear(step: Int) = result(FamdOwner(FamdSide.UNCLEAR, step))
     if (coming.isNotEmpty()) {
-        return if (claim == null) unclear(1) else result(FamdOwner(FamdSide.UNCLEAR, 1, claim, noteSide = FamdSide.NOTE))
+        return if (claim == null || contradicts) unclear(1) else result(FamdOwner(FamdSide.UNCLEAR, 1, claim, noteSide = FamdSide.NOTE))
     }
     if (facts == null) return if (texts.isEmpty()) pdfGets(2) else note(2, texts.first())
     if (facts.damaged && texts.isNotEmpty()) return unclear(2)
+    if (contradicts) return unclear(3)
     claim?.let { return note(3, it) }
     // Without a text note and without a PDF the .famd is a note of its own.
     if (texts.isEmpty()) return if (pdf == null) note(4, famd!!) else pdfGets(4)
@@ -269,6 +277,37 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     if (facts.pdfLayout) return pdfGets(9)
     return unclear(10)
 }
+
+private val PDF_RECORDS = listOf("\"pdfFrame\"", "\"pdfLayout\"").map { it.encodeToByteArray() }
+
+/** Where [token] starts in [bytes], or -1. */
+private fun indexOf(bytes: ByteArray, token: ByteArray): Int {
+    for (at in 0..bytes.size - token.size) {
+        if (bytes[at] == token[0] && (1 until token.size).all { bytes[at + it] == token[it] }) return at
+    }
+    return -1
+}
+
+/**
+ * The bytes [famd] name the drawing the text [note] names, and hold nothing that says they were made on a PDF: the claim of
+ * 11.3 step 3, without a look at any other file. False: ask [famdName].
+ */
+internal fun plainlyClaimedBy(note: ByteArray?, famd: ByteArray): Boolean {
+    val id = inkLines(note?.decodeToString() ?: return false).firstOrNull() ?: return false
+    val line = "fanotes-ink:$id".encodeToByteArray()
+    val at = indexOf(famd, line)
+    if (at < 0) return false
+    val next = famd.getOrNull(at + line.size)?.toInt()?.toChar() ?: return false
+    return !next.isLetterOrDigit() && next != '_' && next != '-' && PDF_RECORDS.all { indexOf(famd, it) < 0 }
+}
+
+/** A conflict copy [keepFamdCopy] made of the `.famd` at [famd] lies beside it. Throws when the folder cannot be listed. */
+internal fun hasKeptFamdCopy(io: VaultIo, famd: String): Boolean {
+    val stem = stemKey(famd)
+    return io.list(parentOf(famd)).any { !it.directory && KEPT_COPY.matches(nameKey(it.path.trim('/')).removePrefix(stem)) && nameKey(it.path.trim('/')).startsWith(stem) }
+}
+
+private val KEPT_COPY = Regex(""" \(konflikt [0-9a-f]{8,64}\)\.famd""")
 
 /** Whose `.famd` of the name of [path] is (11.3). */
 fun famdOwner(io: VaultIo, path: String, awaited: Collection<String> = emptyList()): FamdOwner =

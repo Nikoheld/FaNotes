@@ -1117,7 +1117,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    - An existing `X.fanote`: numbered name.
 
    **Whose `X.famd` is.** The question is asked only where a text note has the name of `X.pdf` (here or on its way), or of
-   a `.famd` with a `pdfFrame` or a damaged one. It does not belong into every save: a save makes no extra read, and a
+   a `.famd` with a `pdfFrame` or a damaged one. It does not belong into every save: a note that names the drawing of its
+   `X.famd`, and whose file says nothing of a PDF, is known by the bytes the save has read anyway. A
    rename, move, delete, trash, duplicate or share of a note with an `X.famd` reads that file once, inside the lock, right
    before the change.
 
@@ -1126,7 +1127,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    `electron/fanote-import.cjs`, `famdOwner` on Android, and the same in the web app). The answer is a text note, the PDF,
    or unclear. The PDF gets the file only on positive evidence; in doubt the text note keeps it. Cases as data:
    `scripts/fixtures/famd-owner-cases.json`. **Built in part:** shares ask it (2.5), and on Android the conversion and the
-   operations of 11.6 on the files (rename, move, delete, trash, duplicate). Showing and writing do not ask yet, and the
+   operations of 11.6 on the files (rename, move, delete, trash, duplicate) and the saves of a text note: its text goes into
+   `X.md` alone while `X.famd` is not its own, and a stroke makes the copy first. Showing and writing on the PDF do not ask
+   yet, nor does the first stroke in a note whose `X.famd` is the PDF's stop (it makes the copy as well), and the
    desktop's conversion and importer follow the older rule "the note it mirrors, else the one that names it with an ink
    line, else the PDF, else the first text".
 
@@ -1143,10 +1146,15 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 
    1. A transfer of a text note of the name, of `X.famd` or of `X.pdf` is pending, or the listing of the folder or one of
       these files cannot be read: **unclear**. Where it is only a transfer and a note claims the `.famd` as it is on disk
-      now, that holds for the PDF's side alone; the note's side is that of step 3.
+      now, that holds for the PDF's side alone; the note's side is that of step 3. Not where the claim contradicts the file
+      itself (step 3): then it is unclear for both, whichever file of the name is on its way.
    2. There is no `X.famd`: the **note**; without a note, the **PDF**. A damaged one beside a text note: **unclear**,
       before any claim, even where its text mirrors the note, because nobody may write into it.
-   3. A note claims it: **that note**. A mirror counts before an ink line, then `.md`, `.markdown`, `.fanote`.
+   3. A note claims it: **that note**. A mirror counts before an ink line, then `.md`, `.markdown`, `.fanote`. But where
+      the file has a `pdfFrame` or an `ink.pdfLayout` as well, and `X.pdf` is here or on its way, the two contradict each
+      other: **unclear**. Typing into `X.md` used to write its text and ink line into the PDF's file, so the claim proves
+      nothing there. The note that claims it takes it along with a copy first (11.6). Without `X.pdf` the claim holds: a
+      note that was brought back alone does not wait for ever.
    4. There is no text note: the **PDF**; without `X.pdf` the `.famd` is a note of its own.
    5. It has a `pdfFrame`, and no typed text of its own or no `X.pdf` here: the **PDF**.
    6. There is no `X.pdf`: the first **note**.
@@ -1617,8 +1625,9 @@ before the PDF is renamed or moved away (also by the button below), the file is 
 part, annotations or links). The copy is `X (Konflikt <hash>).famd`, `<hash>` the first 8 hex digits of the SHA-256 of
 its bytes, so two devices make the same file and not two. A file of that name with other bytes is not written over: the
 copy then has the whole hash in its name. The copy is on disk and read back before the change; without it there is no
-change. Whatever the PDF had drawn is in the copy. After the first stroke the file holds the note's text, so it is the
-note's.
+change. Whatever the PDF had drawn is in the copy. After the first stroke the file holds the note's text, so the note
+claims it: it is the note's, or, where it still says that it was made on the PDF, stays unclear (11.3 step 3). A note that
+claims the file and has such a copy beside it goes on writing without another one.
 
 **The first stroke that is not allowed** is not started: it shows one sentence and the button "Give the PDF its own name".
 Only a tap on the button renames: `X.pdf` becomes `X (PDF).pdf`, or `X (PDF 2).pdf` and so on while a note, a PDF or a

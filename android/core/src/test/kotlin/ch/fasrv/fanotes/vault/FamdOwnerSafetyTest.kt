@@ -259,15 +259,22 @@ class FamdOwnerSafetyTest {
             assertEquals(listOf("X.famd"), seen.reads)
             assertEquals(emptyList(), seen.writes)
         }
-        // Saving and opening ask nothing: the same files are read and written with a PDF of the name beside the note.
+        // Opening asks nothing, and a save of a note that names its drawing neither: with and without a PDF of the name, only
+        // its own two files are read, and as often as before.
         fun saving(files: Map<String, ByteArray>): Pair<List<String>, List<String>> {
             val seen = counted(files) { store, _ ->
                 val note = store.readNote("X.md")
-                store.save(note, note.document, note.markdown + "more\n", now)
+                store.save(note, note.document, "# Other\n" + note.markdown, now)
             }
             return seen.reads.filterNot { it.startsWith(".fanotes/") } to seen.writes.filterNot { it.startsWith(".fanotes/") }
         }
-        assertEquals(saving(mapOf("X.md" to text, "X.famd" to unclear)), saving(mapOf("X.md" to text, "X.famd" to unclear, "X.pdf" to FanoteTestVault.pdfBytes)))
+        val named = "# Made-up text\n<!-- fanotes-ink:ink-note -->\n"
+        val own = mapOf("X.md" to named.encodeToByteArray(), "X.famd" to famd(named))
+        val both = listOf("X.famd", "X.md")
+        assertEquals(both + both to both, saving(own))
+        assertEquals(both + both to both, saving(own + ("X.pdf" to FanoteTestVault.pdfBytes)))
+        // Beside a PDF whose file it may be, the words go into the text file alone (11.6).
+        assertEquals(listOf("X.md"), saving(mapOf("X.md" to text, "X.famd" to unclear, "X.pdf" to FanoteTestVault.pdfBytes)).second)
     }
 
     // ---- the conversion ------------------------------------------------------------------------------------------------
@@ -282,7 +289,7 @@ class FamdOwnerSafetyTest {
     @Test
     fun aFileThatTurnsOutToBeTheNotesWhileConvertingGoesToTheNote() {
         val pdfs = famd("", layout = true)
-        val notes = famd("<!-- fanotes-ink:ink-note -->\n", layout = true)
+        val notes = famd("<!-- fanotes-ink:ink-note -->\n")
         val root = shared(pdfs)
         val disk = DirectoryVault(root)
         val work = Files.createTempDirectory("famd-safety-work")
@@ -310,24 +317,28 @@ class FamdOwnerSafetyTest {
     /** It becomes unclear between the plan and the conversion: nothing of the name is converted, and it is listed. */
     @Test
     fun aNameThatBecomesUnclearWhileConvertingIsLeftAsItIs() {
-        val root = shared(famd("", layout = true))
-        val disk = DirectoryVault(root)
-        disk.write("Z.md", "# Another\n".encodeToByteArray())
-        val work = Files.createTempDirectory("famd-safety-work")
-        var edited = false
-        val report = migration(disk, work) { item ->
-            if (!edited && item.main == "X.pdf" && item.state == MigrationItemState.WRITTEN) {
-                edited = true
-                disk.write("X.famd", unclear)
-            }
-        }.run()
-        assertTrue(edited)
-        assertTrue(disk.read("X.famd")!!.contentEquals(unclear), "${disk.files()}")
-        assertTrue(disk.exists("X.md") && disk.exists("X.pdf"), "${disk.files()}")
-        assertTrue(report.failed.any { it.first.startsWith("X.") && "not certain" in it.second }, "$report")
-        assertTrue(disk.exists("Z.fanote"), "another name does not wait")
-        root.toFile().deleteRecursively()
-        work.toFile().deleteRecursively()
+        // Without a sign, and with the note's claim against the sign of the PDF.
+        for ((text, becomes) in listOf("# Made-up text\n" to unclear, "<!-- fanotes-ink:ink-note -->\n".let { it to famd(it, layout = true) })) {
+            val root = shared(famd("", layout = true))
+            val disk = DirectoryVault(root)
+            disk.write("Z.md", "# Another\n".encodeToByteArray())
+            val work = Files.createTempDirectory("famd-safety-work")
+            var edited = false
+            val report = migration(disk, work) { item ->
+                if (!edited && item.main == "X.pdf" && item.state == MigrationItemState.WRITTEN) {
+                    edited = true
+                    disk.write("X.md", text.encodeToByteArray())
+                    disk.write("X.famd", becomes)
+                }
+            }.run()
+            assertTrue(edited)
+            assertTrue(disk.read("X.famd")!!.contentEquals(becomes), "${disk.files()}")
+            assertTrue(disk.exists("X.md") && disk.exists("X.pdf"), "${disk.files()}")
+            assertTrue(report.failed.any { it.first.startsWith("X.") && "not certain" in it.second }, "$report")
+            assertTrue(disk.exists("Z.fanote"), "another name does not wait")
+            root.toFile().deleteRecursively()
+            work.toFile().deleteRecursively()
+        }
     }
 
     @Test
