@@ -30,7 +30,8 @@ import { byRows, crossedOutWords, enclosing, figureStrokes, isWordList, repairIn
 import { drawnShapes, pageColumns, shapeLineHeight, writtenApart, type DrawnShape, type InkPath } from './inkPageLayout'
 import { settleListNumbers } from './inkListNumbers'
 import { digitHeight, formulaParts, inkSigns, isPieced, partStrokes, raisedGroups } from './inkFormulaLayout'
-import { formulaChars, formulaPicture, joinedParts, rowParts, type FormulaChar } from './inkFormulaModel'
+import { answerFault, inkEvidence } from './inkFormulaEvidence'
+import { formulaChars, formulaPicture, joinedParts, likeInk, notForModel, rowParts, type FormulaChar } from './inkFormulaModel'
 import { biasedLogits, formulaBias, readFormula, settleSigns, withInkSigns, type PlacedChar } from './inkFormulaRead'
 import { lowestConfidence, wordsWithConfidence, wordWith } from './inkLetterEvidence'
 import { withWordGapSpaces } from './inkWordGaps'
@@ -1189,8 +1190,9 @@ export async function recognizeInk(
   const style = (options.personal ?? true) && personalStyle ? personalStyle : DEFAULT_INK_STYLE
   const usePersonalModel = (options.personal ?? true) && personalModelInstalled
   const threads = options.threads ? Math.max(1, Math.min(4, Math.floor(options.threads))) : effectiveOcrThreadCount(4)
-  let formulaModel = options.formulaModel === true && !options.debug
+  const formulaModelInstalled = options.formulaModel === true && !options.debug
     && Boolean((await window.fanotes?.formulaRowModel?.({ action: 'state' }).catch(() => null))?.installed)
+  let formulaModel = formulaModelInstalled
   const inferCallsBefore = inferCallCount
   const { lines: grouped, leftOut, reference } = await inkLinesToRead(
     strokes, sourceWidth, sourceHeight, gate, options.readEverything ? { words: true, drawing: true } : options.include)
@@ -1297,11 +1299,18 @@ export async function recognizeInk(
       })
       return true
     }
-    /** Puts the reading of the formula model in the place of the formula just read, unless it is incomplete or lost a word. */
+    /** Puts the readings of the formula model in the place of the formula just read, part by part, where they fit the ink. */
     const askFormulaModel = async () => {
-      if (!formulaModel) return
+      if (!formulaModel) {
+        // It failed on this page: the reading of this row is not kept, so that the next conversion asks.
+        if (formulaModelInstalled) open = null
+        return
+      }
       const own = lines[lines.length - 1]
       const chars = own.characters
+      if (notForModel(own.text)) return
+      const heights = chars.flatMap((entry) => (entry.bbox && /[\dbdfhkl]/u.test(entry.char) ? [entry.bbox[3]] : []))
+      const tall = heights.length ? median(heights) : 0
       // Where a part ends is known from the boxes of the characters beside the cut; without them the row stays whole.
       const edge = (at: number) => { const box = chars[at]?.bbox; return box ? { left: box[0] * sourceWidth, right: (box[0] + box[2]) * sourceWidth } : null }
       let parts = rowParts(chars.map((entry) => entry.char))
@@ -1309,33 +1318,39 @@ export async function recognizeInk(
       const pieces: FormulaChar[][] = []
       let answered = false
       for (const [at, { from, to, read }] of parts.entries()) {
-        const mine = chars.slice(from, to).map(({ char, confidence, alternatives }) => ({
+        const mine = chars.slice(from, to).map(({ char, confidence, alternatives, bbox }) => ({
           char, confidence: confidence / 100, alternatives: alternatives.map((entry) => ({ char: entry.char, confidence: entry.confidence / 100 })),
+          small: bbox && tall ? bbox[3] < tall * 0.82 : undefined,
+          box: bbox && { left: bbox[0] * sourceWidth, top: bbox[1] * sourceHeight, right: (bbox[0] + bbox[2]) * sourceWidth, bottom: (bbox[1] + bbox[3]) * sourceHeight },
         }))
         while (mine[0]?.char === ' ') mine.shift()
         while (mine.at(-1)?.char === ' ') mine.pop()
+        const today = mine.map(({ char, confidence, alternatives }) => ({ char, confidence, alternatives }))
         // One or two signs alone (`·2`) are no formula to the model.
         if (!read || (parts.length > 1 && mine.length < 3)) {
-          if (mine.length) pieces.push(mine)
+          if (today.length) pieces.push(today)
           continue
         }
         const left = at ? edge(from - 1)?.right ?? -Infinity : -Infinity
         const right = at + 1 < parts.length ? edge(to)?.left ?? Infinity : Infinity
+        const members = inkMembers.filter((index) => { const middle = (inkBoxes[index].left + inkBoxes[index].right) / 2; return middle > left && middle < right })
         await gate()
-        const picture = formulaPicture(inkPaths.filter((_, index) => { const middle = (inkBoxes[index].left + inkBoxes[index].right) / 2; return middle > left && middle < right }))
+        const picture = formulaPicture(members.map((index) => inkPaths[index]))
         const answer = picture && await window.fanotes.recognizeFormulaRow?.({ input: picture, threads }).catch((error: unknown) => {
           console.warn('Das Formelmodell hat eine Zeile nicht gelesen.', error)
           return null
         })
+        await gate()
         if (picture && !answer) {
-          // The other rows do not wait for it again, and this reading is not kept: the next conversion asks once more.
+          // The other rows do not wait for it again.
           formulaModel = false
           open = null
           return
         }
         const formula = answer ? formulaChars(answer.tokens) : null
-        if (formula) answered = true
-        if (formula ?? mine.length) pieces.push(formula ?? mine)
+        const fits = formula !== null && !answerFault(formula, mine, inkEvidence(inkPaths, inkBoxes, members, size, mine), at > 0 && parts[at - 1].from > 0)
+        if (fits) answered = true
+        if (fits || today.length) pieces.push(fits ? likeInk(formula, mine) : today)
       }
       if (!answered) return
       const read = joinedParts(pieces)
@@ -2216,9 +2231,11 @@ const encodeInkLabels = (alphabet: string, text: string) => {
 
 export const inkRecognitionManifest = async () => (await loadEngine()).manifest
 
+/** Forgets the readings kept for the next conversion of the same ink. */
+export const forgetInkReadingsForTests = () => lineCache.clear()
+
 export const resetInkRecognitionForTests = () => {
   enginePromise = null
-  lineCache.clear()
   personalWords = {}
   personalStyle = null
   personalModelInstalled = false

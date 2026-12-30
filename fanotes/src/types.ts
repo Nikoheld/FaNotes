@@ -438,6 +438,7 @@ export type FormulaRowModelState = {
   supported: boolean
   installed: boolean
   downloading: boolean
+  removing: boolean
   /** Bytes of the running download. */
   received: number
   size: number

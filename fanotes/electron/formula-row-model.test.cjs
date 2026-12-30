@@ -19,6 +19,7 @@ const contents = {
 const entry = (name) => ({ name, size: contents[name].length, sha256: sha256(contents[name]), url: `https://huggingface.co/example/test/resolve/abc/${name}` })
 const model = { id: 'test-rows', license: 'MIT', homepage: 'https://huggingface.co/example/test', encoder: entry('encoder.onnx'), decoder: entry('decoder.onnx'), tokenizer: entry('tokenizer.json') }
 
+const redirect = (location) => ({ ok: false, status: 302, headers: new Headers({ location }), body: null })
 const answer = (url, bytes = contents[path.posix.basename(url)]) => ({ ok: true, status: 200, url, body: (async function* parts() { yield bytes.subarray(0, 9); yield bytes.subarray(9) })() })
 
 function fixture(t, { fetchImpl = async (url) => answer(url), keepAliveMs = () => 60_000, stallMs } = {}) {
@@ -89,7 +90,7 @@ test('changed bytes are refused, and the next try fetches only what is missing',
 test('a longer file and a foreign host are refused', async (t) => {
   const longer = fixture(t, { fetchImpl: async (url) => answer(url, Buffer.alloc(5_000)) })
   await assert.rejects(longer.service.install(), /erwartete Grösse/u)
-  const foreign = fixture(t, { fetchImpl: async (url) => ({ ...answer(url), url: 'https://evil.example/encoder.onnx' }) })
+  const foreign = fixture(t, { fetchImpl: async (url) => redirect('https://evil.example/encoder.onnx') })
   await assert.rejects(foreign.service.install(), /Unsicheres Downloadziel/u)
   assert.deepEqual(fs.readdirSync(foreign.directory), [])
 })
@@ -120,6 +121,36 @@ test('a connection that stalls, before or in the middle of a file, ends with a m
   }
   stalls = ''
   assert.equal((await service.install()).installed, true)
+})
+
+test('a redirect is followed step by step, and no foreign host is contacted', async (t) => {
+  const good = []
+  const cdn = fixture(t, { fetchImpl: async (url, init) => {
+    good.push([new URL(url).hostname, init.redirect])
+    return url.includes('cdn') ? answer(url) : redirect(`https://cdn.hf.co/x/${path.posix.basename(url)}`)
+  } })
+  assert.equal((await cdn.service.install()).installed, true)
+  assert.deepEqual(good.slice(0, 2), [['huggingface.co', 'manual'], ['cdn.hf.co', 'manual']])
+  for (const target of ['https://evil.example/encoder.onnx', 'http://huggingface.co/encoder.onnx', '//evil.example/encoder.onnx']) {
+    const asked = []
+    const { service } = fixture(t, { fetchImpl: async (url) => { asked.push(url); return redirect(target) } })
+    await assert.rejects(service.install(), /Unsicheres Downloadziel/u)
+    assert.deepEqual(asked, [model.encoder.url])
+  }
+  const circle = fixture(t, { fetchImpl: async (url) => redirect(url) })
+  await assert.rejects(circle.service.install(), /Unsicheres Downloadziel/u)
+})
+
+test('installing and removing at the same time go one after the other', async (t) => {
+  for (const order of ['install remove install', 'remove install remove', 'install remove', 'remove install']) {
+    const { service, directory } = fixture(t, { fetchImpl: async (url) => { await new Promise((resolve) => { setTimeout(resolve, 3) }); return answer(url) } })
+    if (order.startsWith('remove')) await service.install()
+    const steps = order.split(' ')
+    await Promise.allSettled(steps.map((step) => service[step]()))
+    const { installed, downloading, removing } = await service.state()
+    assert.deepEqual([installed, downloading, removing], [steps.at(-1) === 'install', false, false], order)
+    assert.deepEqual(fs.existsSync(directory) ? fs.readdirSync(directory).sort() : [], installed ? Object.keys(contents).sort() : [], order)
+  }
 })
 
 test('removing ends a running download and leaves nothing', async (t) => {

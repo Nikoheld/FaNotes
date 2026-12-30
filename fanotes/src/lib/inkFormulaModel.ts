@@ -3,11 +3,11 @@
  * with as the same one-row text `inkFormulaRead` writes: `12/(v+3)`, `√(p²-9)`, `x²`. No DOM: the same in the app and in Node.
  */
 import type { InkPath } from './inkPageLayout'
-import { needsBrackets } from './inkFormulaLayout'
 
 /** One token of the model: a piece of LaTeX, how sure it is (0–1) and what it would have written instead. */
 export type FormulaToken = { text: string; confidence: number; other?: { text: string; confidence: number } }
-export type FormulaChar = { char: string; confidence: number; alternatives: Array<{ char: string; confidence: number }> }
+/** `made`: written by the conversion to one row, not a sign on the page (the brackets of `12/(v+3)`). */
+export type FormulaChar = { char: string; confidence: number; alternatives: Array<{ char: string; confidence: number }>; made?: true }
 
 export const FORMULA_SIDE = 384
 const ROW_HEIGHT = 120
@@ -134,16 +134,13 @@ const lexemes = (tokens: readonly FormulaToken[]): Lexeme[] => {
   return out
 }
 
-/** What handwriting is taken for that no formula has: `×` for the letter x where the row has one or where nothing is multiplied, and a dot between a sign and its exponent. */
-const settled = (chars: readonly FormulaChar[]): FormulaChar[] => {
-  const hasX = chars.some((entry) => entry.char === 'x')
-  return chars.flatMap((entry, at) => {
-    const [before, after] = [chars[at - 1]?.char ?? '', chars[at + 1]?.char ?? '']
-    if (entry.char === '.' && before && /[²³^]/u.test(after)) return []
-    if (entry.char === '×' && (hasX || !/[\p{L}\p{Nd})²³]/u.test(before) || !/[\p{L}\p{Nd}(√]/u.test(after))) return [{ ...entry, char: 'x' }]
-    return [entry]
-  })
-}
+/** A cross with nothing to multiply at one side is the letter x, and no dot stands between a sign and its exponent. */
+const settled = (chars: readonly FormulaChar[]): FormulaChar[] => chars.flatMap((entry, at) => {
+  const [before, after] = [chars[at - 1]?.char ?? '', chars[at + 1]?.char ?? '']
+  if (entry.char === '.' && before && /[²³^]/u.test(after)) return []
+  if (entry.char === '×' && (!/[\p{L}\p{Nd})²³]/u.test(before) || !/[\p{L}\p{Nd}(√]/u.test(after))) return [{ ...entry, char: 'x' }]
+  return [entry]
+})
 
 /** Blanks around the signs that join two sides, none behind a sign that belongs to one number: `x = -2 + 3`. */
 const spaced = (chars: readonly FormulaChar[]): FormulaChar[] => chars.flatMap((entry, at) => {
@@ -183,6 +180,15 @@ export const joinedParts = (parts: ReadonlyArray<readonly FormulaChar[]>): Formu
   return at ? [{ char: ' ', confidence: 1, alternatives: [] }, ...chars] : [...chars]
 })
 
+/** A number, or a letter with its index and exponent. Two factors under a bar need brackets: `1/(2x)`. */
+const ONE_FACTOR = /^(?:\p{Nd}+(?:[.,]\p{Nd}+)?|\p{L}\p{Nd}*)[²³]?$/u
+/** One pair of brackets around all of it. */
+const inBrackets = (chars: readonly FormulaChar[]) => {
+  if (chars[0]?.char !== '(' || chars.at(-1)?.char !== ')') return false
+  let open = 0
+  return chars.every(({ char }, at) => { open += char === '(' ? 1 : char === ')' ? -1 : 0; return open > 0 || at === chars.length - 1 })
+}
+
 /** The answer of the model as text in one row, or null when it is no complete formula or uses a sign that has no text. */
 export const formulaChars = (tokens: readonly FormulaToken[]): FormulaChar[] | null => {
   const input = lexemes(tokens)
@@ -200,10 +206,10 @@ export const formulaChars = (tokens: readonly FormulaToken[]): FormulaChar[] | n
     if (!inside.length) broken = true
     return inside
   }
-  const bracketed = (chars: FormulaChar[]) => {
-    if (!needsBrackets(textOf(chars))) return chars
+  const bracketed = (chars: FormulaChar[]): FormulaChar[] => {
+    if (ONE_FACTOR.test(textOf(chars)) || inBrackets(chars)) return chars
     const sure = Math.min(...chars.map((entry) => entry.confidence))
-    return [sign('(', sure), ...chars, sign(')', sure)]
+    return [{ ...sign('(', sure), made: true }, ...chars, { ...sign(')', sure), made: true }]
   }
   const one = (): FormulaChar[] => {
     const next = input[at]
@@ -224,7 +230,7 @@ export const formulaChars = (tokens: readonly FormulaToken[]): FormulaChar[] | n
       const [only] = up
       if (up.length === 1 && RAISED[only.char]) return [{ ...sign(RAISED[only.char], Math.min(confidence, only.confidence)), alternatives: only.alternatives.flatMap((entry) => (RAISED[entry.char] ? [{ ...entry, char: RAISED[entry.char] }] : [])) }]
       if (up.length === 1 && /[°']/u.test(only.char)) return up
-      return [sign('^', confidence), ...bracketed(up)]
+      return [{ ...sign('^', confidence), made: true }, ...bracketed(up)]
     }
     if (text === '_') return argument()
     if (text === '~') return []
@@ -259,4 +265,48 @@ export const formulaChars = (tokens: readonly FormulaToken[]): FormulaChar[] | n
     if (char === ')' && (open -= 1) < 0) return null
   }
   return open ? null : spaced(settled(chars))
+}
+
+/** Rows the model was not made for, told by today's reading: a date, a percentage, a unit, a table, two tasks in one row. */
+const NOT_FOR_MODEL = [
+  /\d{1,2}\. ?\d{1,2}\. ?(?:\d{2,4})?/u,
+  /%/u,
+  /\d ?(?:mm|cm|dm|km|mg|kg|ml|cl|dl|min|std|m\/s|km\/h|°C?|€|\$|CHF|Fr\.?)(?![\p{L}\d])[²³]?/iu,
+  /\|.*\|/u,
+  /[^\s(] +\([a-h1-9]\) ?[\p{L}\d(-]/u,
+]
+/** `a) x = 2 b) y = 3`: a second number without an opening bracket. */
+const secondNumber = (own: string) => [...own.matchAll(/[^\s(] +[a-h1-9]\) ?[\p{L}\d(-]/gu)].some(({ index }) => {
+  const before = own.slice(0, index + 1)
+  return before.split('(').length <= before.split(')').length
+})
+export const notForModel = (own: string) => NOT_FOR_MODEL.some((rule) => rule.test(own)) || secondNumber(own)
+
+/** Letters that look the same large and small. */
+const SAME_SHAPE = /^[CKOPSUVWXYZ]$/u
+type OwnChar = { char: string; /** Lower than the digits of the row; undefined: not known. */ small?: boolean }
+
+/**
+ * The answer with what the ink says about a letter: large or small, and x or a cross. The signs of the two readings are
+ * laid beside each other for that.
+ */
+export const likeInk = (answer: readonly FormulaChar[], own: readonly OwnChar[]): FormulaChar[] => {
+  const same = (first: string, second: string) => first.toLowerCase() === second.toLowerCase() || (/^[xX×]$/u.test(first) && /^[xX×]$/u.test(second))
+  const cost = Array.from({ length: answer.length + 1 }, (_, at) => Array.from({ length: own.length + 1 }, (_unused, other) => (at ? (other ? 0 : at) : other)))
+  for (let at = 1; at <= answer.length; at += 1) for (let other = 1; other <= own.length; other += 1) {
+    cost[at][other] = Math.min(cost[at - 1][other] + 1, cost[at][other - 1] + 1, cost[at - 1][other - 1] + (same(answer[at - 1].char, own[other - 1].char) ? 0 : 1))
+  }
+  const out = [...answer]
+  for (let [at, other] = [answer.length, own.length]; at && other;) {
+    const [read, mine] = [answer[at - 1], own[other - 1]]
+    const alike = same(read.char, mine.char)
+    if (cost[at][other] === cost[at - 1][other - 1] + (alike ? 0 : 1)) {
+      if (alike && /\p{L}/u.test(mine.char)) out[at - 1] = { ...read, char: mine.char }
+      else if (SAME_SHAPE.test(read.char) && mine.small) out[at - 1] = { ...read, char: read.char.toLowerCase() }
+      at -= 1
+      other -= 1
+    } else if (cost[at][other] === cost[at - 1][other] + 1) at -= 1
+    else other -= 1
+  }
+  return out
 }

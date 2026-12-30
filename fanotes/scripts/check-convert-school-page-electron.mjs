@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, sleep, stop } from './lib/desktop-flow.mjs'
 import { buildConvertPage } from './lib/convert-page-fixture.mjs'
 import { schoolPages } from './lib/school-bench-pages.mjs'
 
@@ -53,6 +53,12 @@ const task = writeNote('Aufgabe', 'tune-exercise-c')
 const steps = writeNote('Herleitung', 'tune-derivation-d')
 // The same derivation without a word of text beside it.
 const formulas = writeNote('Formelblatt', 'tune-derivation-d', (line) => line >= 3)
+// Rows of their own, for leaving in the middle: readings of the same ink are kept.
+const left = writeNote('Wechsel', 'tune-derivation-a', (line) => line >= 3)
+const closed = writeNote('Schluss', 'tune-derivation-c', (line) => line >= 3)
+// Leaving a note writes how long its page was open; everything else has to stay.
+const content = (file) => { const { payload, ...rest } = parseFamd(fs.readFileSync(file, 'utf8')); return JSON.stringify([{ ...payload, pageStats: null }, rest]) }
+const withModel = Boolean(process.env.FANOTES_FORMULA_MODEL)
 
 const app = launch(profile)
 let browser = null
@@ -100,17 +106,30 @@ try {
   reporter.ok('the fractions of the box are written in one row', /\/\(.{1,2}-3\)-12\/\(.{1,2}\+3\)=./u.test(tight(first.text)))
   reporter.ok('reading the task changed no ink', task.ink() === taskInk)
 
-  if (process.env.FANOTES_FORMULA_MODEL) {
-    // Every row of this page is a formula: from the first row on the model is reading. Before the same rows are read below.
-    const note = fs.readFileSync(formulas.file)
-    await start('Formelblatt')
+  /** Starts converting a page of formulas and waits until the model is reading: from the first row on it is. */
+  const startReading = async (name) => {
+    await start(name)
     await page.waitForFunction(() => /^[1-3]\//u.test(document.querySelector('[data-testid="conversion-progress"]')?.textContent.trim() ?? ''), null, { timeout: 60_000 })
+  }
+  if (withModel) {
+    // Before the same rows are read below.
+    const note = fs.readFileSync(formulas.file)
+    await startReading('Formelblatt')
     const pressed = Date.now()
     await page.locator('.lw-conversion-progress button').click()
     await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 10_000 })
     reporter.ok('cancelling while the formula model reads ends the conversion', Date.now() - pressed < 2_000, `${Date.now() - pressed} ms`)
     await sleep(2500)
     reporter.ok('then no text comes, and the note is byte for byte the same', !await page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value) && fs.readFileSync(formulas.file).equals(note))
+
+    const [one, other] = [content(left.file), content(steps.file)]
+    await startReading('Wechsel')
+    await page.locator('.file-tree__row', { hasText: 'Herleitung' }).first().click()
+    await page.waitForFunction(() => !document.querySelector('[data-testid="conversion-progress"]'), null, { timeout: 10_000 })
+    await sleep(6000)
+    const text = await page.evaluate(() => document.querySelector('.lw-conversion-panel textarea')?.value ?? '')
+    reporter.ok('going to another note while the model reads: no text comes there', !text, text)
+    reporter.ok('and ink and text of both notes stay as they were', content(left.file) === one && content(steps.file) === other)
   }
 
   const stepsInk = steps.ink()
@@ -144,6 +163,14 @@ try {
   const ids = (json) => JSON.stringify(JSON.parse(json).map((stroke) => stroke.id))
   reporter.ok('and all the ink is still there', ids(steps.ink()) === ids(stepsInk))
   await shot('school-inserted.png')
+  if (withModel) {
+    const note = content(closed.file)
+    await startReading('Schluss')
+    await quit(app, page)
+    const helpers = () => fs.readdirSync('/proc').filter((pid) => { try { return /^\d+$/u.test(pid) && fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(profile.userData) } catch { return false } })
+    for (let tries = 0; tries < 50 && helpers().length; tries += 1) await sleep(100)
+    reporter.ok('closing the app while the model reads: ink and text stay as they were, no process is left', content(closed.file) === note && !helpers().length, helpers().join())
+  }
 } finally {
   await stop(app, browser)
   profile.dispose()

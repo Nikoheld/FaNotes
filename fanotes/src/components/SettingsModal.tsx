@@ -639,6 +639,8 @@ export function SettingsModal({
       if (isWeb && (item.section === 'senddata' || item.section === 'addons')) return false
       // The row only exists in the desktop app.
       if (isWeb && item.label === 'Formularfelder in PDFs') return false
+      // The models run in the desktop app only.
+      if (isWeb && ['settings-enhanced-math', 'settings-formula-rows', 'settings-qwen-vision'].includes(item.target ?? '')) return false
       if (!settingsSearchTargetAvailable(item.target, Boolean(syncState?.account))) return false
       const haystack = normalizeSearch(settingsSearchText(item))
       return terms.every((term) => haystack.includes(term))
@@ -1493,7 +1495,7 @@ export function SettingsModal({
                   {!isWeb && <div id="settings-formula-rows">
                     <SettingRow
                       title="Formelzeilen beim Konvertieren"
-                      description="Liest beim Konvertieren einer ganzen Seite die Formelzeilen genauer, braucht dafür aber etwa 1 Sekunde mehr pro Formelzeile. Das Präzise Formelmodell liest eine einzelne Formel."
+                      description="Liest beim Konvertieren einer Seite oder Auswahl die Formelzeilen genauer, braucht dafür aber etwa 1 Sekunde mehr pro Formelzeile. Das Präzise Formelmodell liest eine einzelne Formel."
                     >
                       <FormulaRowModelCard />
                     </SettingRow>

@@ -25,6 +25,7 @@ const MODEL = Object.freeze({
 })
 const SIDE = 384
 const VALUES_PER_TOKEN = 4
+const MAX_REDIRECTS = 5
 /** A server that sends nothing for this long is given up. */
 const STALL_MS = 60_000
 /** A row that takes longer keeps the reading of the line model. */
@@ -36,7 +37,9 @@ function createFormulaRowModel({ appPath, resourcesPath, packaged, userDataPath,
   const size = files.reduce((sum, entry) => sum + entry.size, 0)
   const location = { packaged, resourcesPath, appPath }
   const pathOf = (entry) => path.join(directory, entry.name)
-  let download = null
+  /** The last thing asked for that is not done yet: `{ kind, promise, run }`. Installing and removing go one after the other, whichever window asks. */
+  let latest = null
+  let turn = Promise.resolve()
   let host = null
   let words = null
   let idleTimer = null
@@ -54,13 +57,14 @@ function createFormulaRowModel({ appPath, resourcesPath, packaged, userDataPath,
     const info = await fsp.lstat(pathOf(entry)).catch(() => null)
     return Boolean(info?.isFile() && info.size === entry.size)
   }
-  const installed = async () => !download && (await Promise.all(files.map(present))).every(Boolean)
+  const installed = async () => !latest && (await Promise.all(files.map(present))).every(Boolean)
 
   const state = async () => ({
     supported: supported(),
     installed: await installed(),
-    downloading: Boolean(download),
-    received: download?.received ?? 0,
+    downloading: latest?.kind === 'install',
+    removing: latest?.kind === 'remove',
+    received: latest?.run?.received ?? 0,
     size,
     license: model.license,
     homepage: model.homepage,
@@ -70,6 +74,19 @@ function createFormulaRowModel({ appPath, resourcesPath, packaged, userDataPath,
     const hash = crypto.createHash('sha256')
     for await (const chunk of fs.createReadStream(filename)) hash.update(chunk)
     return hash.digest('hex')
+  }
+
+  /** Follows redirects one by one: each target is checked before it is contacted. */
+  const request = async (entry, run) => {
+    let url = assertModelDownloadUrl(entry.url, entry.url).href
+    for (let step = 0; step <= MAX_REDIRECTS; step += 1) {
+      const response = await fetchImpl(url, { redirect: 'manual', signal: run.controller.signal, headers: { 'User-Agent': 'FaNotes formula-row-model/1' } })
+      const target = [301, 302, 303, 307, 308].includes(response?.status) ? response.headers.get('location') : null
+      if (!target) return response
+      await response.body?.cancel?.().catch(() => {})
+      url = assertModelDownloadUrl(entry.url, new URL(target, url).href).href
+    }
+    throw new Error('Unsicheres Downloadziel abgelehnt.')
   }
 
   const fetchFile = async (entry, run) => {
@@ -87,9 +104,8 @@ function createFormulaRowModel({ appPath, resourcesPath, packaged, userDataPath,
     }
     try {
       alive()
-      const response = await fetchImpl(entry.url, { redirect: 'follow', signal: run.controller.signal, headers: { 'User-Agent': 'FaNotes formula-row-model/1' } })
+      const response = await request(entry, run)
       if (!response?.ok || !response.body) throw new Error(`Modell-Download fehlgeschlagen (${response?.status ?? 'Netzwerk'}).`)
-      assertModelDownloadUrl(entry.url, response.url || entry.url)
       handle = await fsp.open(temporary, 'wx', 0o600)
       const hash = crypto.createHash('sha256')
       let received = 0
@@ -122,36 +138,44 @@ function createFormulaRowModel({ appPath, resourcesPath, packaged, userDataPath,
     }
   }
 
+  /** The same wish twice is one; a new one waits for the work before it. */
+  const ask = async (kind, run, work) => {
+    if (latest?.kind !== kind) {
+      latest?.run?.controller.abort(new Error('Der Download wurde abgebrochen.'))
+      const own = { kind, run, promise: turn.then(work) }
+      latest = own
+      const done = () => { if (latest === own) latest = null }
+      turn = own.promise.then(done, done)
+    }
+    await latest.promise
+    await turn
+    return state()
+  }
+
   /** Files that are complete stay when a later one fails: the next try goes on from there. */
   const install = async () => {
     if (!supported()) throw new Error('Die native OCR-Laufzeit ist nicht verfügbar.')
-    if (!download) {
-      const run = { controller: new AbortController(), received: 0, done: null }
-      download = run
-      run.done = (async () => {
+    const run = { controller: new AbortController(), received: 0 }
+    return ask('install', run, async () => {
+      try {
+        run.controller.signal.throwIfAborted()
         stop()
         await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
         await removeLeftovers()
         for (const entry of files) await fetchFile(entry, run)
-      })().catch((error) => {
+      } catch (error) {
         throw run.controller.signal.aborted && run.controller.signal.reason instanceof Error ? run.controller.signal.reason : error
-      }).finally(() => { download = null })
-    }
-    await download.done
-    return state()
+      }
+    })
   }
 
   /** Also ends a download that is running. */
-  const remove = async () => {
-    const running = download
-    running?.controller.abort(new Error('Der Download wurde abgebrochen.'))
-    await running?.done.catch(() => {})
+  const remove = () => ask('remove', null, async () => {
     stop()
     for (const entry of files) await fsp.rm(pathOf(entry), { force: true })
     await removeLeftovers()
     await fsp.rmdir(directory).catch(() => {})
-    return state()
-  }
+  })
 
   function stop() {
     clearTimeout(idleTimer)
@@ -176,7 +200,7 @@ function createFormulaRowModel({ appPath, resourcesPath, packaged, userDataPath,
     if (!(input instanceof Float32Array) || input.length !== SIDE * SIDE) throw new Error('Das Formelbild ist ungültig.')
     if (!await installed()) return null
     const list = words ?? await vocabulary()
-    if (download) return null
+    if (latest) return null
     words = list
     host ??= createHost({
       executable: nativeOcrExecutable(location),
