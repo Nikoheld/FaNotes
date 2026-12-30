@@ -33,7 +33,7 @@ class FamdOwnerOperationsTest {
         val famd = entry.obj("famd")?.let { caseFamdName(entry) }
         val original = famd?.let { case.disk.read(it)!!.toList() }
         val holds = entry.obj("famd")?.array("holds")?.items.orEmpty()
-        val marks = holds.isNotEmpty() || entry.obj("famd")?.string("text")?.contains("<!-- fanotes-pdf-marks-") == true
+        val marks = holds.isNotEmpty() || entry.obj("famd")?.string("text").orEmpty().let { "<!-- fanotes-pdf-marks-" in it || "<!-- fanotes-worksheet:" in it }
         val store = NoteStore(case.io, awaited = { case.awaited })
         store.createFolder("", "Ziel")
         val before = snapshot(case)
