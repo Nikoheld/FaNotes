@@ -41,7 +41,8 @@ try {
   // The app still names the same marker format and placement (App.tsx attachNoteInk).
   const app = readFileSync(join(root, 'src/App.tsx'), 'utf8')
   assert.match(app, /const separator = content && !content\.endsWith\('\\n'\) \? '\\n' : ''\n\s*return `\$\{content\}\$\{separator\}<!-- fanotes-ink:\$\{id\} -->\\n`/, 'attachNoteInk places the marker the same way')
-  assert.match(app, /noteRelativePath: notePath \?\? undefined/, 'the app passes the note path with every ink save')
+  assert.match(app, /await saveBoardInk\(unsavedInk, payload, notePath,/, 'the app passes the note path with every ink save')
+  assert.match(readFileSync(join(root, 'src/lib/inkStore.ts'), 'utf8'), /window\.fanotes\.saveDrawing\(\{\s*\.\.\.drawing,[^\n]*noteRelativePath: path \?\? undefined/, 'and the save sends it')
 } finally {
   await server.close()
 }
