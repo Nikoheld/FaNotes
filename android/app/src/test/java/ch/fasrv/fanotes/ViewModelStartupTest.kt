@@ -1587,8 +1587,9 @@ class ViewModelStartupTest {
     private val sheetRecord = ".fanotes/worksheets/sheet1.json"
 
     /** Note A with a placed picture, and the first write of the picture's record held on the disk. */
-    private fun pictureRecordHeld(): Pair<FaNotesViewModel, GatedVault> {
+    private fun pictureRecordHeld(annotations: Boolean = false): Pair<FaNotesViewModel, GatedVault> {
         sectionNote("A", "sheet1")
+        if (annotations) seedAnnotations()
         write("B.md", "# B\n")
         graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
         val model = started(expectOpen = "A.md")
@@ -1599,6 +1600,126 @@ class ViewModelStartupTest {
         awaitHeld(gated)
         gated.holdWrite = null
         return model to gated
+    }
+
+    private fun seedAnnotations() {
+        write(sheetRecord, file(sheetRecord).readText().dropLast(1) +
+            ""","textBoxes":[{"id":"box","text":"old"}],"highlights":[{"id":"mark"}]}""")
+    }
+
+    private fun storedBoxes() = ch.fasrv.fanotes.desk.parseWorksheetBoxes(file(sheetRecord).readText())
+    private fun storedMarks() = ch.fasrv.fanotes.desk.parseWorksheetHighlights(file(sheetRecord).readText())
+
+    private fun editBehindPicture(edit: (FaNotesViewModel) -> Unit) {
+        val (model, gated) = pictureRecordHeld(annotations = true)
+        settle("annotations") { model.worksheetBoxes.value.isNotEmpty() }
+        edit(model)
+        // An unguarded edit can finish here, only to be erased by the held picture write.
+        repeat(30) { idle(); Thread.sleep(10) }
+        gated.release.countDown()
+        model.openPath("B.md")
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertEquals(1.0, storedY("sheet1"), 1e-6)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test fun worksheetRecordAddBox() {
+        editBehindPicture { it.placeWorksheetBox("sheet1", 1, 0.2, 0.3) {} }
+        assertEquals(2, storedBoxes().size)
+    }
+
+    @Test fun worksheetRecordDeleteBox() {
+        editBehindPicture { it.removeWorksheetBox("box") }
+        assertTrue(storedBoxes().isEmpty())
+    }
+
+    @Test fun worksheetRecordAddHighlight() {
+        editBehindPicture { it.addWorksheetHighlight("sheet1", ch.fasrv.fanotes.desk.WorksheetHighlight("new", 1, 0.2, 0.3, 0.1, 0.1)) }
+        assertEquals(listOf("mark", "new"), storedMarks().map { it.id })
+    }
+
+    @Test fun worksheetRecordRemoveHighlight() {
+        editBehindPicture { it.removeWorksheetHighlight("mark") }
+        assertTrue(storedMarks().isEmpty())
+    }
+
+    private fun annotatedSheet(): Pair<FaNotesViewModel, GatedVault> {
+        sectionNote("A", "sheet1")
+        seedAnnotations()
+        write("B.md", "# B\n")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        settle("annotations") { model.worksheetBoxes.value.isNotEmpty() && model.worksheetHighlights.value.isNotEmpty() }
+        return model to gate()
+    }
+
+    @Test fun worksheetRecordFailureKeepsTextAndReleasesTheLock() {
+        val (model, gated) = annotatedSheet()
+        gated.failWrites = { it == sheetRecord }
+        model.message.value = null
+        model.updateWorksheetBox("box", "keep me")
+        settle("failed typing is reported") { model.message.value != null || crashes.isNotEmpty() }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+        model.openPath("B.md")
+        settle("failed retry") { model.openJob?.isCompleted == true }
+        assertEquals("A.md", model.open.value?.path)
+        assertEquals("old", storedBoxes().single().text)
+        gated.failWrites = { false }
+        model.removeWorksheetHighlight("mark")
+        settle("another write and overlay refresh") { model.worksheetHighlights.value.isEmpty() }
+        assertEquals("keep me", model.worksheetBoxes.value.single().box.text)
+        model.openPath("B.md")
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertEquals("keep me", storedBoxes().single().text)
+        assertTrue(storedMarks().isEmpty())
+    }
+
+    @Test fun worksheetRecordQueuedTextStaysInItsFolder() {
+        val (model, gated) = annotatedSheet()
+        val other = folderB()
+        val theirs = java.io.File(other, sheetRecord).apply { parentFile!!.mkdirs(); writeText(file(sheetRecord).readText()) }
+        val before = theirs.readText()
+        gated.holdWrite = sheetRecord
+        model.updateWorksheetBox("box", "first")
+        awaitHeld(gated)
+        model.changeFolder(other)
+        model.updateWorksheetBox("box", "last")
+        gated.release.countDown()
+        model.changedTo(other)
+        assertEquals("last", storedBoxes().single().text)
+        assertEquals(before, theirs.readText())
+    }
+
+    @Test fun worksheetRecordCloseWaitsForHighlightAndQueuedText() {
+        val (model, gated) = annotatedSheet()
+        gated.holdWrite = sheetRecord
+        model.removeWorksheetHighlight("mark")
+        awaitHeld(gated)
+        gated.holdWrite = null
+        model.updateWorksheetBox("box", "before closing")
+        model.closeCurrentTab()
+        try {
+            repeat(30) { idle(); Thread.sleep(10) }
+            assertEquals("A.md", model.open.value?.path)
+        } finally { gated.release.countDown() }
+        settle("last tab closed") { model.open.value == null }
+        assertEquals("before closing", storedBoxes().single().text)
+        assertTrue(storedMarks().isEmpty())
+    }
+
+    @Test fun worksheetRecordTypingDelaysLeaving() {
+        val (model, gated) = annotatedSheet()
+        gated.holdWrite = sheetRecord
+        model.updateWorksheetBox("box", "first")
+        awaitHeld(gated)
+        model.updateWorksheetBox("box", "last")
+        model.openPath("B.md")
+        try {
+            repeat(30) { idle(); Thread.sleep(10) }
+            assertEquals("A.md", model.open.value?.path)
+        } finally { gated.release.countDown() }
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertEquals("last", storedBoxes().single().text)
     }
 
     @Test

@@ -1530,6 +1530,7 @@
   "Das Arbeitsblatt konnte nicht gelesen werden.": "Impossibile leggere la scheda di lavoro.",
   "Das Arbeitsblatt konnte nicht geöffnet werden.": "Impossibile aprire la scheda di lavoro.",
   "Das Arbeitsblatt konnte nicht importiert werden.": "Impossibile importare la scheda di lavoro.",
+  "Das Arbeitsblatt wird noch gespeichert, aber der Speicher antwortet nicht. So lange bleibt die Notiz offen.": "Il salvataggio del foglio di lavoro è ancora in corso, ma la memoria non risponde. Nel frattempo la nota resta aperta.",
   "Das Arbeitsblatt wurde nicht gefunden.": "Scheda di lavoro non trovata.",
   "Das Arbeitsblatt-Dokument ist ungültig.": "Il documento della scheda di lavoro non è valido.",
   "das auf beliebige Szenentexte ausgelegte PP-OCR-Modell wurde durch ein spezialisiertes PyLaia-IAM-CTC-Modell mit 5,3 Millionen Parametern ersetzt; das ONNX-Modell bleibt mit rund 21 MB praktisch gleich groß, wird weiterhin ausschließlich bei einer Handschriftkonvertierung geladen und benötigt im vollständigen Blindtest median 19,08 statt 15,59 Millisekunden pro Zeile": "il modello PP-OCR, pensato per testi di scena generici, è stato sostituito da un modello PyLaia IAM CTC specializzato con 5,3 milioni di parametri; il modello ONNX resta praticamente della stessa dimensione, circa 21 MB, viene ancora caricato solo durante una conversione della scrittura a mano e nel test cieco completo impiega in mediana 19,08 anziché 15,59 millisecondi per riga",
