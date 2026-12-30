@@ -442,7 +442,8 @@ class VanishedFilesTest {
         val copy = account.single { Regex("""Blatt \(Konflikt [0-9a-f]{8}\)\.famd""").matches(it) }
         assertEquals(listOf(copy, "Blatt.pdf").sorted(), account)
         assertEquals(1, w.b.strokes(copy), "the handwriting, in the copy on B")
-        assertEquals(0, w.b.strokes("Blatt.pdf"))
+        // B cannot say whose it was: the delete waits a minute there and the PDF keeps showing it (11.6, points 2 and 3).
+        assertEquals(1, w.b.strokes("Blatt.pdf"))
     }
 
     /** What was not there is not marked: here no side pages, and not the history, which stays for the note that comes back. */

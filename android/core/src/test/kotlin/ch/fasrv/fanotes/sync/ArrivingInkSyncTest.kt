@@ -5,6 +5,7 @@ import ch.fasrv.fanotes.famd.parseFamd
 import ch.fasrv.fanotes.famd.serializeFamd
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.vault.NoteStore
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
@@ -265,6 +266,39 @@ class ArrivingInkSyncTest {
                 assertEquals(had, device.strokes(device.copy()), what)
             }
         }
+    }
+
+    /** Point 7: this device put the other PDF there itself, and the app ended right after its change was sent. */
+    @Test
+    fun aPdfReplacedHereIsAnotherOneAlsoAfterARestart() {
+        val w = pdfAndNote()
+        w.a.put("X.pdf", pdf("another"))
+        w.a.sync()
+        w.a.restart()
+        w.gone("X.md", "X.famd")
+        w.b.sync()
+        w.a.sync()
+        assertNull(w.a.bytes("X.famd"))
+        assertEquals(listOf("s1"), w.a.strokes(w.a.copy()))
+        w.settle()
+        assertEquals(listOf("X (Konflikt h).famd", "X.pdf"), w.server().visible())
+    }
+
+    /**
+     * An older desktop wrote the note's words into the file, so it counts as the note's: where its delete arrives with the
+     * note's, the PDF shows none, and the strokes are in the trash of each Android device that had them.
+     */
+    @Test
+    fun handwritingWithTheNotesWordsIsInTheTrashOfThisDevice() {
+        val w = World("X.pdf" to pdf(), "X.famd" to ink("s1", words = "# Made-up text\n"), "X.md" to note)
+        w.gone("X.md", "X.famd")
+        w.b.sync()
+        w.a.sync()
+        assertEquals(listOf("X.pdf"), w.a.visible())
+        assertEquals(listOf(listOf("s1")), w.a.trashed())
+        val entry = NoteStore(w.a.vault).listTrash().single { it.path == "X.famd" }
+        NoteStore(w.a.vault).restoreTrash(entry.id)
+        assertEquals(listOf("s1"), w.a.files().filter { it.endsWith(".famd") && !it.startsWith(".") }.flatMap { w.a.strokes(it)!! })
     }
 
     /** The desktop keeps the same bytes under the same name. */
