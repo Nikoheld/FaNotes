@@ -17,7 +17,16 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
+const { sameNote } = require('./ink-identity.cjs')
 const { assertReplaceable, composeSidePages, readSidePages } = require('./side-pages-save.cjs')
+
+/**
+ * The base of a page that belongs to none of the files there are: another note has its name, or its note is gone. No file ever
+ * has this date, so also a FaNotes from before this mark never puts it back in place, but always into a copy.
+ */
+const APART = 'apart'
+/** Why: another note has the name, its note is gone, nobody can say, its handwriting was never read, or the strokes are beside a page that cannot grow. */
+const APART_REASONS = new Set(['replaced', 'gone', 'unclear', 'unread', 'beside'])
 
 const BATCH_VERSION = 1
 const BATCH_FILE = 'batch.json'
@@ -35,6 +44,7 @@ function failureReason(error, { vaultReachable = true } = {}) {
   if (!vaultReachable) return 'vault-missing'
   if (!error) return 'slow'
   const text = `${error.code ?? ''} ${errorText(error)}`
+  if (/\bNOTE_(?:UNSURE|WAITS)\b/u.test(text)) return 'unclear'
   if (/\b(?:ENOSPC|EDQUOT)\b/u.test(text)) return 'disk-full'
   if (/\b(?:EACCES|EPERM|EROFS)\b|schreibgeschützt/u.test(text)) return 'read-only'
   if (/\b(?:ENOENT|ENOTDIR)\b|ausserhalb von FaNotes gelöscht/u.test(text)) return 'missing'
@@ -59,11 +69,12 @@ function createWriteCapture(describe) {
     /** A window is being closed: everything is being written right now. */
     armed: () => armed,
     disarm() { armed = false; failed.clear() },
-    started(channel, args) {
+    /** `owner`: the window that writes it. */
+    started(channel, args, owner) {
       const item = describe(channel, args)
       if (!item) return null
       counter += 1
-      running.set(counter, item)
+      running.set(counter, owner === undefined ? item : { ...item, owner })
       return counter
     },
     settled(token, error = null) {
@@ -71,8 +82,7 @@ function createWriteCapture(describe) {
       if (!item) return
       running.delete(token)
       // A later write of the same thing replaces the earlier one, and a success means it is on disk.
-      failed.delete(item.key)
-      early.delete(item.key)
+      for (const key of [item.key, ...(item.covers ?? [])]) { failed.delete(key); early.delete(key) }
       if (!error) return
       const entry = { ...item, error: { code: error.code ?? null, message: errorText(error) } }
       if (armed) failed.set(item.key, entry)
@@ -84,11 +94,11 @@ function createWriteCapture(describe) {
       const end = Date.now() + timeoutMs
       while (running.size && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 40))
     },
-    /** What is not on disk: failed writes, and the newest running write of each item. `hung`: earlier failures too. */
-    items({ hung = false } = {}) {
+    /** What is not on disk: failed writes, and the newest running write of each item. `hung`: earlier failures too. `only`: of this window. */
+    items({ hung = false, only } = {}) {
       const all = new Map([...(hung ? early : []), ...failed])
       for (const item of running.values()) all.set(item.key, { ...item, error: null })
-      return [...all.values()]
+      return [...all.values()].filter((item) => only === undefined || item.owner === only)
     },
   }
 }
@@ -103,9 +113,12 @@ function writeFlushed(file, data) {
   }
 }
 
-/** One batch per app session and vault; a new save of the same session replaces the one before only after it is complete. */
+/** What a window could not save when it closed, once per window: a new save of the same one replaces the one before only after it is complete. */
 function createUnsavedStore({ directory, now = () => new Date(), log = () => {} }) {
-  let session = null
+  /** Window -> its batches and their items. */
+  const sessions = new Map()
+  /** Pages that wait while the app goes on (`keep`): key -> its batches and items, and the window that has them. */
+  const kept = new Map()
   const root = () => (typeof directory === 'function' ? directory() : directory)
   const remove = (id) => {
     if (!/^[0-9a-z-]{8,80}$/u.test(String(id))) return
@@ -132,6 +145,24 @@ function createUnsavedStore({ directory, now = () => new Date(), log = () => {} 
     }
     return id
   }
+  /**
+   * One batch has at most one page of handwriting for a note, as every version before knows it: each further one gets a batch of
+   * its own. Null: not all of it could be written, and nothing was.
+   */
+  const writeAll = (meta, items) => {
+    const ids = []
+    try {
+      for (const part of batchesOf(items)) ids.push(write(meta, part))
+      return ids
+    } catch (error) {
+      log('unsaved work could not be stored', { error: errorText(error) })
+      drop(ids)
+      return null
+    }
+  }
+  const drop = (ids) => {
+    for (const id of ids) try { remove(id) } catch (error) { log('unsaved work: batch not removed', { error: errorText(error) }) }
+  }
   const read = (id) => {
     const target = path.join(root(), id)
     const batch = JSON.parse(fs.readFileSync(path.join(target, BATCH_FILE), 'utf8'))
@@ -146,34 +177,47 @@ function createUnsavedStore({ directory, now = () => new Date(), log = () => {} 
     return { id, at: batch.at, vaultPath: batch.vaultPath ?? null, items }
   }
   return {
-    /** Writes this session's batch. Returns false (and keeps the previous one) when the profile cannot be written. */
-    save({ vaultPath, items }) {
+    /** Writes the batches of this window. Returns false (and keeps the previous ones) when the profile cannot be written. */
+    save({ vaultPath, items, owner = 'main' }) {
       if (!items.some((item) => !item.context)) return false
-      try {
-        const previous = session
-        session = write({ vaultPath }, items)
-        if (previous) remove(previous)
-        return true
-      } catch (error) {
-        log('unsaved work could not be stored', { error: errorText(error) })
-        return false
-      }
+      const next = writeAll({ vaultPath }, items)
+      if (!next) return false
+      const earlier = sessions.get(owner)
+      sessions.delete(owner)
+      if (earlier) drop(earlier.ids)
+      // They are in this one now.
+      const stored = new Set(items.map((item) => item.key))
+      for (const list of [kept, sessions]) for (const [key, page] of [...list]) if (page.keys.every((one) => stored.has(one))) { list.delete(key); drop(page.ids) }
+      sessions.set(owner, { ids: next, keys: [...stored] })
+      return true
     },
-    /** Everything was saved after all: this session's batch is not needed. */
-    discardSession() {
-      if (!session) return
-      try { remove(session) } catch (error) { log('unsaved work: batch not removed', { error: errorText(error) }) }
-      session = null
+    /** One page that waits while the app goes on, in the place of its earlier state; without items it is saved. True: it is stored. */
+    keep(key, { vaultPath, items, owner = 'main' }) {
+      const earlier = kept.get(key)
+      const ids = items.length ? writeAll({ vaultPath }, items) : []
+      // The state from before is better than none.
+      if (!ids) return false
+      kept.delete(key)
+      if (earlier) drop(earlier.ids)
+      if (ids.length) kept.set(key, { ids, keys: items.map((item) => item.key), owner })
+      return ids.length > 0
     },
-    /** The user leaves this batch behind: nothing in this session touches it any more. */
-    sealSession() { session = null },
-    sessionId: () => session,
+    /** Everything was saved after all: these batches are not needed. `owner`: only those of this window. */
+    discardSession(owner) {
+      for (const [name, { ids }] of [...sessions]) if (owner === undefined || owner === name) { sessions.delete(name); drop(ids) }
+    },
+    /** The user leaves these batches behind: nothing in this session touches them any more. `owner`: only those of this window. */
+    sealSession(owner) {
+      for (const name of [...sessions.keys()]) if (owner === undefined || owner === name) sessions.delete(name)
+      for (const [key, page] of [...kept]) if (owner === undefined || owner === page.owner) kept.delete(key)
+    },
+    sessionIds: (owner) => [...[...sessions].filter(([name]) => owner === undefined || owner === name), ...[...kept].filter(([, page]) => owner === undefined || owner === page.owner)].flatMap(([, { ids }]) => ids),
     list() {
       let names = []
       try { names = fs.readdirSync(root()) } catch { return [] }
       const batches = []
       for (const name of names.sort()) {
-        if (name === session || !fs.existsSync(path.join(root(), name, BATCH_FILE))) continue
+        if ([...sessions.values(), ...kept.values()].some(({ ids }) => ids.includes(name)) || !fs.existsSync(path.join(root(), name, BATCH_FILE))) continue
         try { batches.push(read(name)) } catch (error) { log('unsaved work: unreadable batch kept', { id: name, error: errorText(error) }) }
       }
       return batches
@@ -188,16 +232,35 @@ function createUnsavedStore({ directory, now = () => new Date(), log = () => {} 
   }
 }
 
-/** Items of one note belong together: its text, ink, side pages and text boxes are restored in place or as one copy. */
+/**
+ * Items of one note belong together: its text, ink, side pages and text boxes are restored in place or as one copy. A page that
+ * is set apart, and a second one that waited for the same name, belong to nobody else: each with its own parts.
+ */
+const pageOf = (item) => String(item.key ?? '').split('\0')[2] ?? ''
 function groupByNote(items) {
   const notes = new Map()
   for (const item of items) {
     if (item.kind === 'story' || item.kind === 'worksheet') continue
-    const note = notes.get(item.path) ?? { path: item.path }
+    const page = pageOf(item)
+    const own = page && (item.base === APART || item.context || (item.kind === 'ink' && notes.get(item.path)?.ink)) ? `${item.path}\0${page}` : item.path
+    const note = notes.get(own) ?? { path: item.path }
     note[item.kind] = item
-    notes.set(item.path, note)
+    notes.set(own, note)
   }
   return [...notes.values()].filter((note) => ['text', 'ink', 'sidePages', 'textFields'].some((kind) => note[kind] && !note[kind].context))
+}
+
+const batchesOf = (items) => {
+  const rest = items.filter((item) => item.kind === 'story' || item.kind === 'worksheet')
+  const [first = [], ...further] = groupByNote(items).reduce((batches, note) => {
+    const own = [note.text, note.ink, note.sidePages, note.textFields].filter(Boolean)
+    const free = batches.find((batch) => !batch.some((item) => item.path === note.path))
+    if (free) free.push(...own)
+    else batches.push(own)
+    return batches
+  }, [])
+  const placed = new Set([first, ...further].flat())
+  return [[...rest, ...first, ...items.filter((item) => item.context && !placed.has(item))], ...further].filter((batch) => batch.length)
 }
 
 const inkStampOf = (payload) => {
@@ -238,7 +301,11 @@ async function openParts(note, io) {
     let damaged = false
     const stored = await orMissing(Promise.resolve(io.readInk(note.path)).catch((error) => { if (!/ist beschädigt/u.test(errorText(error))) throw error; damaged = true; return null }))
     const stamp = stored?.updatedAt ?? null
-    if (stamp === null || stamp !== inkStampOf(note.ink.data)) parts.ink = { inPlace: damaged ? false : note.ink.base !== undefined ? stamp === note.ink.base : stored === null, version: stored ? stored.inkVersion : '' }
+    const { madeOn } = note.ink.data
+    // Drawn on a note without handwriting, and there is none now: that can be another note. Where nobody knows on which one they
+    // were drawn (`madeOn` is missing: it could not be read, or an older version stored them), they are not put into this one.
+    const sameOne = stored !== null || Boolean(madeOn && sameNote(madeOn, await io.noteFacts(note.path)))
+    if (stamp === null || stamp !== inkStampOf(note.ink.data)) parts.ink = { inPlace: damaged || !sameOne ? false : note.ink.base !== undefined ? stamp === note.ink.base : stored === null, version: stored ? stored.inkVersion : '' }
   }
   if (note.sidePages) {
     const disk = await orMissing(io.readSidePages(note.path))
@@ -273,6 +340,9 @@ async function batchIsSettled(batch, io) {
   return true
 }
 
+/** A page for a file it was not made for. */
+const pageData = ({ data: { inkBase: _inkBase, madeOn: _madeOn, ...page } }) => page
+
 async function restoreInPlace(note, parts, io) {
   if (parts.text) await io.writeText(note.path, note.text.data.content)
   if (parts.sidePages) await io.writeSidePages(note.path, note.sidePages.data.source, note.sidePages.data.known)
@@ -280,7 +350,7 @@ async function restoreInPlace(note, parts, io) {
     // The file was the page these strokes were drawn on when it was looked at (`inPlace`): the save starts from the name it has
     // now, so what another device writes meanwhile stays, and what was erased does not come back. The name of the last session
     // (`inkBase`) means nothing any more.
-    const { inkBase: _inkBase, ...page } = note.ink.data
+    const { inkBase: _inkBase, madeOn: _madeOn, ...page } = note.ink.data
     const { version } = parts.ink
     const saved = await io.saveInk({ ...page, ...(typeof version === 'string' ? { inkBase: version } : {}), noteRelativePath: note.path })
     // The first ink of a note also adds its marker to the text, which the closing window never got to.
@@ -301,7 +371,7 @@ async function restoreAsCopy(note, io) {
     await io.copyPdfFrame?.(note.path, copyPath)
   } else {
     const text = note.text?.data.content ?? await orMissing(io.readText(note.path)) ?? ''
-    let ink = note.ink?.data ?? null
+    let ink = note.ink ? pageData(note.ink) : null
     const marker = NOTE_INK_MARKER.exec(text)?.[1]
     // Two notes must not share one drawing: the copy gets its own, also when only the text was unsaved.
     if (!ink && marker) ink = await Promise.resolve(io.readInkRecord(marker)).catch(() => null)
@@ -311,7 +381,7 @@ async function restoreAsCopy(note, io) {
     await io.writeText(copyPath, ink && !marker ? `${bare}${bare && !bare.endsWith('\n') ? '\n' : ''}<!-- fanotes-ink:${id} -->\n` : bare)
     if (ink) await io.saveInk({ ...ink, id, noteRelativePath: copyPath })
   }
-  if (isPdf(note.path) && note.ink) await io.saveInk({ ...note.ink.data, id: crypto.randomUUID(), noteRelativePath: copyPath })
+  if (isPdf(note.path) && note.ink) await io.saveInk({ ...pageData(note.ink), id: crypto.randomUUID(), noteRelativePath: copyPath })
   if (note.sidePages) await io.writeSidePages(copyPath, note.sidePages.data.source)
   if (note.textFields) await io.mergeTextFields(copyPath, { upserts: note.textFields.data.ops?.upserts ?? [], deletes: [] })
   return copyPath
@@ -431,4 +501,4 @@ async function exportBatch(items, parent, { folderName, serializeFamd, stripPayl
   return directory
 }
 
-module.exports = { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, groupByNote, inkStampOf, isLaterInk, isSavedInk, joinSidePages, restoreBatch, sameText }
+module.exports = { APART, APART_REASONS, batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, groupByNote, inkStampOf, isLaterInk, isSavedInk, joinSidePages, restoreBatch, sameText }

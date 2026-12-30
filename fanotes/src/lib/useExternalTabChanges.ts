@@ -110,6 +110,8 @@ export type ExternalTabChangeDeps = {
   settleTyping: (path: string) => void
   /** Take the text from disk for a tab without unsaved text; also reloads ink and statistics when `famdTouched`. */
   reloadCleanTab: (path: string, famdTouched: boolean, content?: string) => Promise<boolean>
+  /** The tab shows the text its file has now, whoever wrote it. */
+  noteShown: (path: string, content: string) => void
   /** Put `merged` (the typed text with the file's newer edits) into the tab; `disk` is what the file holds now. */
   takeArrivedText: (path: string, merged: string, disk: string, famdTouched: boolean) => void
   /** Move an open note's tab, split, history and statistics to a new path; returns the unsaved text that now belongs to it. */
@@ -401,6 +403,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
         dropUnsaved(path)
         d.setTabs((current) => current.map((candidate) => (candidate.path === path ? { ...candidate, content, savedContent: content } : candidate)))
         d.setHold(path, null)
+        d.noteShown(path, content)
         return
       }
       case 'reload': {

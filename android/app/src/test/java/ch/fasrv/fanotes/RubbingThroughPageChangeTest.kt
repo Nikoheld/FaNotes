@@ -152,6 +152,20 @@ class RubbingThroughPageChangeTest {
         }
         private fun of(id: Int, action: Int) = action or (down.keys.indexOf(id) shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
 
+        fun palmDrags() {
+            ink.inkTool = InkTool.LASSO
+            ink.fingerDraws = false
+            val index = session.document.strokes.indexOfFirst { it.points.size == 41 }
+            session.selectIndices(setOf(index))
+            val y = screenY(session.document.strokes[index].points[18].y)
+            val before = points()
+            down[0] = Triple(MotionEvent.TOOL_TYPE_FINGER, marginX, y)
+            send(MotionEvent.ACTION_DOWN)
+            down[0] = Triple(MotionEvent.TOOL_TYPE_FINGER, marginX + 60f, y)
+            send(MotionEvent.ACTION_MOVE)
+            assertNotEquals("the finger moved ink", before, points())
+        }
+
         /** The palm rubs over the middle of the stroke in section [section]. */
         fun palmRubs(section: Int, tool: Int = MotionEvent.TOOL_TYPE_FINGER) {
             val before = points()
@@ -302,6 +316,35 @@ class RubbingThroughPageChangeTest {
             assertEquals(before, state())
             assertTrue("the very same page", document === session.document)
         }
+    }
+
+    @Test fun bothPanesReturnHeldInkBeforeThePageChanges() {
+        for (split in listOf(false, true)) with(Desk(false, split)) {
+            val whole = points()
+            if (split) model.undoSplit() else model.undo()
+            val before = points()
+            palmDrags()
+            if (split) model.beforeSplitChange() else model.beforePageChange()
+            assertEquals(before, points())
+            if (split) model.redoSplit() else model.redo()
+            assertEquals(whole, points())
+            lifts()
+        }
+    }
+
+    @Test fun typingInABoxDuringADragKeepsTheOldRedo() = with(Desk(false)) {
+        val box = ch.fasrv.fanotes.desk.NoteTextField(id = "box", page = 1, x = 0.5, y = 0.3, width = 0.3, text = "A", fontSize = 16)
+        model.storePlacedTextField(box)
+        model.undo()
+        val before = points()
+        palmDrags()
+        model.updateNoteTextFieldText(box.id, "B")
+        model.beforePageChange()
+        assertEquals(before, points())
+        assertEquals("B", model.noteTextFields.value.single().text)
+        assertTrue(session.canRedo)
+        model.redo()
+        assertEquals("B", model.noteTextFields.value.single().text)
     }
 
     /** The page and the split of the app are wired as this test wires them. */
