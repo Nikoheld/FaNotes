@@ -17,6 +17,7 @@ import { createServer as createHttpServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { readFamdOwnerCases } from './lib/famd-owner-cases.mjs'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
@@ -3264,9 +3265,9 @@ try {
     end()
   })
 
-  // The shared cases of scripts/fixtures/famd-owner-cases.json, asked the way the shares ask: a disk for the desktop, the stores of the web app.
+  // The cases of lib/famd-owner-cases.mjs, asked the way the shares ask: a disk for the desktop, the stores of the web app.
   await scene('whose handwriting goes along, all shared cases', async () => {
-    const data = JSON.parse(await fsp.readFile(path.join(appRoot, 'scripts', 'fixtures', 'famd-owner-cases.json'), 'utf8'))
+    const data = readFamdOwnerCases(appRoot)
     const { inkIsOfAnother } = await vite.ssrLoadModule('/src/lib/sync/shareOwner.ts')
     const { createWebFamdOwners } = await vite.ssrLoadModule('/src/lib/famdOwnerWeb.ts')
     const { payload } = data
@@ -3305,7 +3306,7 @@ try {
         for (const name of [...entry.notes.map(({ file }) => file).filter((file) => !/\.fanote$/iu.test(file)), ...(entry.pdf ? [entry.pdf] : [])]) {
           const row = data.outcomes[entry.expect.outcome][name === entry.pdf ? 'pdf' : 'note']
           const other = entry.expect.outcome === 'note' && name !== entry.pdf && entry.expect.note !== name
-          const expected = entry.expect.outcome === 'unreadable' ? 'nothing is sent'
+          const expected = entry.expect.outcome === 'unreadable' || row.share === 'refused' ? 'nothing is sent'
             : ['note', 'pdf', 'pdf-not-here'].includes(entry.expect.outcome) && (other || !row.share.endsWith('with-famd'))
           for (const [where, ask] of [['desktop', desktop], ['web', web]]) {
             if (where === 'web' && entry.unreadable?.length) continue // its stores are always readable

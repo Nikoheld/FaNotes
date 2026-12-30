@@ -13,7 +13,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { armFault, BOOKKEEPING, buildVault, fakePdf, FAMD_OWNERS, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, ownerOfNote, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
+import { armFault, BOOKKEEPING, buildVault, fakePdf, FAMD_OWNERS, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, ownerOfNote, PDF_LAYOUT, sha, snapshot, T0, UNCLEAR_WAITS, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
 const convert = require('../electron/fanote-convert.cjs')
@@ -733,10 +733,10 @@ const firstStart = async (root, held, during = async () => {}) => {
   assert.equal(result.pending, 1)
 }
 /** The next starts, and the archives of the vault with their entries. No old file of a note is left. */
-const nextStarts = async (root) => {
+const nextStarts = async (root, waiting = []) => {
   for (let start = 0; start < 2; start += 1) assert.equal((await converterFor().convertVault(root)).failed, 0)
   const files = await walkFiles(root, '', BOOKKEEPING)
-  assert.deepEqual(files.filter((file) => LEGACY_FAMILY(file)), [], 'no old file is left')
+  assert.deepEqual(files.filter((file) => LEGACY_FAMILY(file)), waiting, 'no old file is left')
   const notes = {}
   for (const file of files) if (file.endsWith('.fanote') && file !== 'Andere.fanote') notes[file] = (await store.readFanoteFile(path.join(root, file))).archive
   return notes
@@ -941,33 +941,41 @@ await test('handwriting of a text note never goes to the PDF of the same name', 
   assert.deepEqual(notes.map((note) => [note.kind, entriesOf(note)]).sort(), [['markdown', ['note.famd', 'note.md']], ['pdf', ['document.pdf']]])
 })
 
-await test('who gets the .famd of several notes of one name: the text it mirrors, else the PDF, else the .md', async () => {
-  for (const [files, text, owner] of FAMD_OWNERS) for (const late of [false, true]) {
-    const root = await smallVault({ ...files, ...(late ? {} : { 'Mix.famd': famdFor(text, { ink: ink(33) }) }) })
+await test('who gets the .famd of several notes of one name: docs/FANOTE_FORMAT.md 11.3; where nobody can say, all files of the name stay', async () => {
+  for (const [files, text, owner, inkMore = {}, more = {}] of FAMD_OWNERS) for (const late of [false, true]) {
+    const drawn = famdFor(text, { ink: { ...ink(33), ...inkMore }, ...more })
+    const root = await smallVault({ ...files, ...(late ? {} : { 'Mix.famd': drawn }) })
     if (late) {
       await converterFor({ isBusy: async (relative) => relative.startsWith('Mix') }).convertVault(root)
-      await write(root, 'Mix.famd', famdFor(text, { ink: ink(33) }))
+      await write(root, 'Mix.famd', drawn)
     }
-    const notes = Object.values(await nextStarts(root)).filter((note) => note.has('note.famd'))
-    assert.deepEqual(notes.map(ownerOfNote), [owner], `${Object.keys(files)} ${JSON.stringify(text)} ${late ? 'later' : 'at once'}`)
+    const before = await snapshot(root)
+    const label = `${Object.keys(files)} ${JSON.stringify(text)} ${Object.keys(inkMore)} ${late ? 'later' : 'at once'}`
+    const notes = Object.values(await nextStarts(root, owner ? [] : [...Object.keys(files), 'Mix.famd'].sort())).filter((note) => note.has('note.famd'))
+    assert.deepEqual(notes.map(ownerOfNote), owner ? [owner] : [], label)
+    const after = await snapshot(root)
+    if (!owner) for (const file of UNCLEAR_WAITS) assert.equal(after[file], before[file], `${label}: ${file} stays`)
+    else assert.equal(after['Mix.famd'], undefined, label)
   }
 })
 
 await test('loose handwriting of a typed note that is an archive goes there, also when a PDF of the name waits', async () => {
-  for (const [text, owner] of [['# Mix\n', 'left for the importer'], ['', '.pdf']]) {
+  for (const [text, inkMore, owner] of [['# Mix\n', {}, 'left for the importer'], ['', { pdfLayout: PDF_LAYOUT }, '.pdf'], ['', {}, 'nobody can say']]) {
     const root = await smallVault({ 'Mix.md': utf8('# Mix\n') })
     await converterFor().convertVault(root)
     await write(root, 'Mix.pdf', fakePdf(900, 36))
-    await write(root, 'Mix.famd', famdFor(text, { ink: ink(36) }))
+    await write(root, 'Mix.famd', famdFor(text, { ink: { ...ink(36), ...inkMore } }))
+    const before = await snapshot(root)
     await converterFor().convertStragglers(root)
     await converterFor().convertStragglers(root)
     const notes = []
     for (const file of (await fsp.readdir(root)).filter((name) => /^Mix.*\.fanote$/u.test(name))) notes.push((await store.readFanoteFile(path.join(root, file))).archive)
     const kinds = notes.map((note) => note.kind).sort()
-    assert.deepEqual(kinds, ['markdown', 'pdf'])
+    assert.deepEqual(kinds, owner === 'nobody can say' ? ['markdown'] : ['markdown', 'pdf'])
     for (const note of notes.splice(0)) if (note.has('note.famd')) notes.push(note)
-    assert.deepEqual(notes.length ? notes.map(ownerOfNote) : ['left for the importer'], [owner], JSON.stringify(text))
-    assert.equal(await exists(root, 'Mix.famd'), owner !== '.pdf')
+    assert.deepEqual(notes.map(ownerOfNote), owner === '.pdf' ? ['.pdf'] : [], `${JSON.stringify(text)} ${owner}`)
+    assert.equal((await snapshot(root))['Mix.famd'], owner === '.pdf' ? undefined : before['Mix.famd'])
+    assert.equal((await snapshot(root))['Mix.pdf'], owner === 'nobody can say' ? before['Mix.pdf'] : undefined)
   }
 })
 
@@ -1049,7 +1057,7 @@ for (const kind of KILLED_KINDS) {
 
 await test('text and PDF of one name, killed at every file operation: handwriting made for the PDF afterwards goes to the PDF', async () => {
   const text = famdFor('# Mix\n', { ink: ink(34) })
-  const drawn = famdFor('', { ink: ink(35) })
+  const drawn = famdFor('', { ink: { ...ink(35), pdfLayout: PDF_LAYOUT } })
   let kills = 0
   let after = 0
   const wrong = []

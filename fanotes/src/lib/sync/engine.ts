@@ -15,14 +15,15 @@ import { trackActivity } from '../stallMonitor'
 import { ageWord, baseReason, baseWord, kindOfSyncPath, platformWord, sizeWord, syncErrorWord, type ConflictFacts, type MergeWhy, type SyncDiagnosticEvent } from './conflictInfo'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
-import { isFamdSyncPath, isFanoteSyncPath, noteIsNewer, type NoteSyncKind } from '../famd'
+import { conflictFamdName, extensionOfName, famdOwner, folderKey, nameKey, readFamdFacts, typedText } from '../../../electron/famdOwner.mjs'
+import { canonicalSyncBytes, identitySyncBytes, inkHasMarks, isFamdSyncPath, isFanoteSyncPath, noteIsNewer, parseFamd, stripFamdPayload, type NoteSyncKind } from '../famd'
 import { isOnlyZeros, isZeroedFile } from '../zeroedFile'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
 import { baseCreated, fanoteBaseParts, fanoteCreated, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
 import { isAnotherNote, madeAtAnotherTime } from '../fanote/noteDate'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
-import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
+import { ENTRY_NOTE_FAMD, ENTRY_PREVIEW_PDF, extractZipEntry, openFanote } from '../fanote'
 import { changedPath, isUnsafeWindowsName, originalPath, WindowsNames } from '../../../electron/windowsNames.mjs'
 import { stateShowsSync, storedStateShowsSync } from '../../../electron/syncHistory.mjs'
 
@@ -96,6 +97,7 @@ import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
   isKdfDowngrade, isValidKdf, KDF_DOWNGRADE_MESSAGE, KDF_ITERATIONS, newKdf, shouldUpgradeKdf, parseKdfMemory, rememberedKdf, rememberKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
+import { openNames } from './arriving'
 
 export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
 
@@ -167,10 +169,24 @@ export type SyncPublicState = {
 }
 
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** CRC-32 of the `preview.pdf` of a `.fanote` at the last sync: a changed preview alone is uploaded, a changed statistic is not. */ previewCrc?: number; /** The date in the manifest of the `.fanote` here at the last sync, "-" for none. Missing: a record of an older version. */ created?: string; /** All dates this note is known by when there is more than one, the common version's first: it was converted twice (see `noteDates`). */ dates?: string[]; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
+/** How long another PDF of the same name is told from the one that handwriting lay beside. Later it is one that was saved again. */
+const OLD_INK_MS = 7 * 24 * 60 * 60 * 1000
+/** Whether `other` has every stroke of `ink` and its words. In doubt it does not. */
+const holdsInk = (other: Uint8Array, ink: Uint8Array): boolean => {
+  try {
+    const [there, mine] = [other, ink].map((bytes) => parseFamd(new TextDecoder().decode(bytes)))
+    const marks = (list: unknown) => (Array.isArray(list) ? list : []).map((mark) => JSON.stringify(mark))
+    const { strokes, ...rest } = (mine.payload?.ink ?? {}) as Record<string, unknown>
+    // Strokes under a folded section are not looked for one by one.
+    if (inkHasMarks(rest)) return false
+    const known = new Set([...marks((there.payload?.ink as Record<string, unknown> | undefined)?.strokes), ...marks(there.payload?.textFields), ...marks(there.payload?.annotations)])
+    return [...marks(strokes), ...marks(mine.payload?.textFields), ...marks(mine.payload?.annotations)].every((mark) => known.has(mark)) && typedText(there.markdown).includes(typedText(mine.markdown))
+  } catch { return false }
+}
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** The `pendingDeletes` that the user's own rename, move or trash set (see `markGone`). */ gone?: string[]; /** What a rename, move or trash that is running takes away (see `beginLeaving`). Still here at the next start: the app ended in the middle of it. */ leaving?: string[]; /** Names on the server (`freedName`) whose note the user took away here, with the revision of the delete on the server: a new note there is another one, however short. */ freed?: Record<string, number>; /** Files that lay beside the synced file of the same name on the server (see `twinLosers`): what they hold did not come from it, or nobody knows. */ beside?: string[]; /** Paths where another note took the name of one that is gone, until it was uploaded (see `noteReplaced`). */ replaced?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Names the records of uploads whose answer is unknown (see `sentSlot`). Missing: nothing was sent. Older versions ignore the field and drop it. */ sentKey?: string; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; windowsMapped?: true; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** The `X.famd` that stayed here for its `X.pdf` although another device deleted it, with the hash of its content then (`contentOf`); `due`: the delete of the PDF is here as well (see `dropHeldInk`). Older versions ignore the field. */ oldInk?: Record<string, { pdf: string; content: string; at: number; /** A document in the other spelling (`Plan.pdf` for `plan.pdf`) was here already. */ own?: true }>; /** `X.famd` that is certainly a note's, by its SHA-256: said while that note was here, for a delete that comes after the note's. */ noteInk?: Record<string, string>; /** `X.famd` that stayed although it was deleted elsewhere. */ heldInk?: Record<string, { content: string; due?: true }>; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** The `pendingDeletes` that the user's own rename, move or trash set (see `markGone`). */ gone?: string[]; /** What a rename, move or trash that is running takes away (see `beginLeaving`). Still here at the next start: the app ended in the middle of it. */ leaving?: string[]; /** Names on the server (`freedName`) whose note the user took away here, with the revision of the delete on the server: a new note there is another one, however short. */ freed?: Record<string, number>; /** Files that lay beside the synced file of the same name on the server (see `twinLosers`): what they hold did not come from it, or nobody knows. */ beside?: string[]; /** Paths where another note took the name of one that is gone, until it was uploaded (see `noteReplaced`). */ replaced?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Names the records of uploads whose answer is unknown (see `sentSlot`). Missing: nothing was sent. Older versions ignore the field and drop it. */ sentKey?: string; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; windowsMapped?: true; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -537,6 +553,9 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string; sent?: true } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).map((item) => ({ from: item.from, to: item.to, ...(item.sent === true ? { sent: true as const } : {}) })) : [],
       ...(Array.isArray(parsed.skipDropped) ? { skipDropped: parsed.skipDropped.filter((item): item is string => typeof item === 'string') } : {}),
       ...(parsed.skipsCounted === true ? { skipsCounted: true as const } : {}),
+      ...(parsed.oldInk && typeof parsed.oldInk === 'object' && !Array.isArray(parsed.oldInk) ? { oldInk: Object.fromEntries(Object.entries(parsed.oldInk).filter(([, old]) => typeof old?.pdf === 'string' && typeof old.content === 'string' && Number.isFinite(old.at)).map(([path, { pdf, content, at, own }]) => [path, { pdf, content, at, ...(own ? { own: true as const } : {}) }])) } : {}),
+      ...(parsed.noteInk && typeof parsed.noteInk === 'object' && !Array.isArray(parsed.noteInk) ? { noteInk: Object.fromEntries(Object.entries(parsed.noteInk).filter(([, sha256]) => typeof sha256 === 'string')) } : {}),
+      ...(parsed.heldInk && typeof parsed.heldInk === 'object' && !Array.isArray(parsed.heldInk) ? { heldInk: Object.fromEntries(Object.entries(parsed.heldInk).filter(([path, held]) => files[path] && typeof held?.content === 'string').map(([path, held]) => [path, { content: held.content, ...(held.due === true ? { due: true as const } : {}) }])) } : {}),
       ...(Array.isArray(parsed.gone) ? { gone: parsed.gone.filter((item): item is string => typeof item === 'string' && Boolean(parsed.pendingDeletes?.includes(item))) } : {}),
       ...(Array.isArray(parsed.leaving) && parsed.leaving.length ? { leaving: parsed.leaving.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1100) } : {}),
       ...(parsed.freed && typeof parsed.freed === 'object' && !Array.isArray(parsed.freed) ? { freed: Object.fromEntries(Object.entries(parsed.freed).filter(([, revision]) => typeof revision === 'number').slice(-MAX_FREED_NAMES).map(([path, revision]) => [freedName(path), revision])) } : {}),
@@ -973,6 +992,23 @@ export class SyncEngine {
     if (!this.usesWindowsNames()) return path
     this.windows ??= new WindowsNames(Object.keys(this.state?.files ?? {}))
     return this.windows.local(path)
+  }
+
+  private isServerPath(path: string) {
+    return isSyncablePath(path, SERVER_PATHS) && !path.includes('\\')
+  }
+
+  /** Where a version from the server goes: into the file that is here under this name, also in another spelling of it. */
+  private placeOf(known: string | null | undefined, remote: string) {
+    return known && this.serverPath(known).normalize('NFC') === remote.normalize('NFC') ? known : this.localPath(remote)
+  }
+
+  /** `placeOf` for a name that this disk can hold, else null. */
+  private pathHere(known: string | undefined, remote: string) {
+    const windows = this.usesWindowsNames()
+    if (windows && !this.isServerPath(remote)) return null
+    const path = this.placeOf(known, remote)
+    return windows && this.tooLong(path) ? null : path
   }
 
   private reserveWindowsNames(scanned: readonly SyncScanEntry[]) {
@@ -1681,6 +1717,7 @@ export class SyncEngine {
       if (this.session) {
         this.windows = null
         this.state = parseState(await this.host.readState(this.vaultId), this.session.accountId)
+        this.rememberPdfs()
         this.unreadableLogged.clear()
         this.publishCounts()
         this.publishFailures()
@@ -1721,6 +1758,7 @@ export class SyncEngine {
     this.vaultId ??= await this.host.vaultId()
     this.windows = null
     this.state = parseState(await this.host.readState(this.vaultId), secrets.accountId)
+    this.rememberPdfs()
     // A new session starts without the previous one's pause and without its unreadable-file reports.
     this.throttledUntil = 0
     this.remoteSeen = 0
@@ -1771,6 +1809,7 @@ export class SyncEngine {
     const host = this.host
     const state = this.state
     const vaultId = this.vaultId
+    this.rememberPdfs()
     const { cursor: _cursor, lastSyncAt: _lastSyncAt, trimmed: edited = [], ...rest } = state
     const body = JSON.stringify(rest)
     const last = this.persisted
@@ -2300,6 +2339,9 @@ export class SyncEngine {
     this.vaultSecretBase64 = null
     this.state = null
     this.forgetFanoteView()
+    // Nothing is on its way any more.
+    this.comingPaths.clear()
+    await this.tellArriving(false).catch(() => undefined)
     this.uploadRefusals.clear()
     this.datesLookedAt.clear()
     // The pause belonged to this session. Whoever signs in next starts with an open gate.
@@ -2939,6 +2981,7 @@ export class SyncEngine {
       this.expressOpen = false
       if (poll !== null) window.clearTimeout(poll)
       await this.expressRun
+      await this.settleArriving()
     }
   }
 
@@ -2978,6 +3021,8 @@ export class SyncEngine {
     const written: string[] = []
     const writers = new Set<string>()
     try {
+      // All that is new, also the big files that stay for the pull: a PDF among them can be the one the handwriting is for.
+      await this.addArriving(listed.filter((entry) => !entry.deleted), idIndex)
       for (const entry of listed) {
         if (!this.expressOpen || this.stopRequested || this.state !== state) return
         if (entry.deleted || !entry.meta || !entry.sha256 || Number(entry.size) > SMALL_FILE_BYTES || idIndex.has(entry.id) || waiting.has(entry.id)) continue
@@ -2988,6 +3033,7 @@ export class SyncEngine {
         if (await this.exists(path)) continue
         const { result } = await this.applyRemote(entry, idIndex)
         if (result !== 'written' && result !== 'conflict') continue
+        if (this.comingPaths.delete(entry.id)) await this.tellArriving()
         written.push(path)
         this.accountStale = true
         if (entry.deviceId && entry.deviceId !== session.deviceId) writers.add(entry.deviceId)
@@ -3016,6 +3062,8 @@ export class SyncEngine {
     this.scanCache = null
     this.stopRequested = false
     if (!this.vaultSyncOn()) {
+      this.comingPaths.clear()
+      await this.tellArriving(false).catch(() => undefined)
       // Cloud sync is off: the account stays signed in (sharing needs it), but no vault file leaves or enters this device through it.
       this.setState({ status: 'idle', error: null, progress: null, pausedUntil: null, pendingLocal: 0, vaultSync: false })
       this.schedule(AUTO_INTERVAL_MS)
@@ -3118,6 +3166,455 @@ export class SyncEngine {
     }
   }
 
+  /** Entry id -> path of what the pull still has to bring or remove, for the names a PDF and a text note share (arriving.ts). */
+  private readonly comingPaths = new Map<string, string>()
+  private toldArriving = ''
+  private arrivingTurn: Promise<void> = Promise.resolve()
+
+  /** One after the other, each with the list of that moment: several files arrive at once, and an older list must not be the last one kept. */
+  private tellArriving(all = true): Promise<void> {
+    const turn = this.arrivingTurn.then(async () => {
+      if (!this.host?.arriving || !this.vaultId) return
+      const list = all && this.state ? openNames(this.comingPaths.values(), Object.keys(this.state.files)) : []
+      const told = JSON.stringify([this.vaultId, list])
+      if (told === this.toldArriving) return
+      // Without this list the app would decide whose handwriting it is on half of the files: a failure ends the pull.
+      this.toldArriving = ''
+      await this.host.arriving(list, this.vaultId)
+      this.toldArriving = told
+    })
+    this.arrivingTurn = turn.catch(() => undefined)
+    return turn
+  }
+
+  /** The records follow another spelling of a name on this disk (`followSpellings`): so does what is still on its way there. */
+  private async respellArriving(moved: ReadonlyMap<string, string>) {
+    let changed = false
+    for (const [key, path] of this.comingPaths) {
+      const now = moved.get(path)
+      if (now === undefined) continue
+      this.comingPaths.set(key, now)
+      changed = true
+    }
+    if (changed) await this.tellArriving()
+  }
+
+  /** Before the first file is written: where the pull will bring files of a name that a PDF and a text note share, by their names on this disk. */
+  private async announceArriving(pending: readonly SyncRemoteEntry[], idIndex: ReadonlyMap<string, string>) {
+    if (!this.host?.arriving || !this.keys || !this.state) return
+    this.comingPaths.clear()
+    await this.addArriving(pending, idIndex)
+  }
+
+  private async addArriving(pending: readonly SyncRemoteEntry[], idIndex: ReadonlyMap<string, string>) {
+    if (!this.host?.arriving || !this.keys || !this.state) return
+    // What an earlier pull gave up on (tried again each time) holds nothing up: the files that are here decide.
+    const givenUp = new Set(this.state.skipped.map((entry) => entry.id))
+    for (const entry of pending) {
+      if (givenUp.has(entry.id)) continue
+      const known = idIndex.get(entry.id)
+      if (known && (this.state.files[known]?.revision ?? -1) >= entry.revision) continue
+      const remote = entry.deleted || !entry.meta ? null : await decryptMeta(this.keys, entry.id, entry.meta).then((meta) => meta.path, () => null)
+      const path = remote === null ? known : this.pathHere(known, remote)
+      if (path && this.acceptsPath(path)) this.comingPaths.set(entry.id, path)
+      if (known && known !== path) this.comingPaths.set(`${entry.id}\0old`, known)
+    }
+    await this.tellArriving()
+  }
+
+  /**
+   * The transfers are over. What a whole pull listed (`dealtWith`) holds nothing up any more, also not when it was put off or
+   * cannot be read: what is here decides. Of the rest (offline, stopped, seen by the express lane only) just the PDFs that are
+   * missing count.
+   */
+  private async settleArriving(dealtWith?: ReadonlySet<string>) {
+    for (const [key, path] of [...this.comingPaths]) {
+      if (dealtWith?.has(key.split('\0')[0]) || !/\.pdf$/iu.test(path) || this.state?.files[path]) this.comingPaths.delete(key)
+    }
+    await this.tellArriving().catch(() => undefined)
+  }
+
+  /** Deletes of a PDF's handwriting that arrived without the one of the PDF: entry -> when it was first seen. */
+  private readonly inkDeletesSeen = new Map<string, number>()
+  /** Files whose delete the running pull has listed, all of its pages and what earlier ones put off. */
+  private listedDeletes: ReadonlySet<string> = new Set()
+  /** How long the delete of the PDF itself may take after that of its handwriting. Tests shorten it. */
+  inkDeleteWaitMs = 60_000
+
+  /** The files here, and those that are on their way, that share the name of `path` in its folder. */
+  private sameName(path: string): { here: string[]; coming: string[] } {
+    const folderOf = (other: string) => folderKey(other.slice(0, other.lastIndexOf('/') + 1))
+    const [name, folder] = [nameKey(path), folderOf(path)]
+    const same = (other: string) => nameKey(other) === name && folderOf(other) === folder
+    const here = [...new Set([...Object.keys(this.state?.files ?? {}), ...(this.scanCache?.keys() ?? [])])].filter(same)
+    return { here, coming: [...this.comingPaths].filter(([key, other]) => !key.endsWith('\0old') && !this.listedDeletes.has(other) && !here.includes(other) && same(other)).map(([, other]) => other) }
+  }
+
+  /** The PDF that `X.famd` may belong to: on this disk, or listed and not written yet. */
+  private async pdfBeside(path: string): Promise<string | null> {
+    const { here, coming } = this.sameName(path)
+    for (const other of here) if (extensionOfName(other) === '.pdf' && await this.presentHere(other)) return other
+    return coming.find((other) => extensionOfName(other) === '.pdf') ?? null
+  }
+
+  /**
+   * Whether the PDF of this name was converted with its handwriting: an archive of a PDF has some. 'no': the device that converted it had
+   * lost the handwriting before (an older version trashed the note with it). 'coming': an archive cannot be looked at yet.
+   */
+  private async archiveHasInk(path: string): Promise<'none' | 'yes' | 'no' | 'coming'> {
+    const files = this.state?.files ?? {}
+    const coming = [...this.comingPaths].filter(([key]) => !key.endsWith('\0old')).map(([, other]) => other)
+    let found: 'none' | 'no' | 'coming' = 'none'
+    for (const archive of archivesReplacing(path, new Set([...Object.keys(files), ...coming]))) {
+      if (files[archive] && !files[archive].pdf) continue
+      try {
+        if (!files[archive]) throw new Error('not here yet')
+        const bytes = await this.host!.read(archive)
+        const entry = openFanote(bytes).directory.byName.get(ENTRY_NOTE_FAMD)
+        const facts = entry && readFamdFacts(new TextDecoder().decode(extractZipEntry(bytes, entry)), { parseFamd, stripFamdPayload })
+        if (facts && (facts.marks || typedText(facts.text))) return 'yes'
+        if (found === 'none') found = 'no'
+      } catch { found = 'coming' }
+    }
+    return found
+  }
+
+  /** Whose `X.famd` is, by the rule of the app (electron/famdOwner.mjs) and the files that are here now. */
+  private async ownerOfInk(path: string, bytes: Uint8Array, pdf: string | null): Promise<'note' | 'pdf' | 'unclear'> {
+    const nameOf = (other: string) => other.slice(other.lastIndexOf('/') + 1)
+    const decode = (data: Uint8Array) => new TextDecoder().decode(data)
+    const notes: Array<{ file: string; text: string }> = []
+    for (const other of this.sameName(path).here) {
+      if (!['.md', '.markdown'].includes(extensionOfName(other)) || !await this.presentHere(other)) continue
+      const text = await this.host!.read(other).then(decode, () => null)
+      if (text === null) return 'unclear'
+      notes.push({ file: nameOf(other), text })
+    }
+    if (!pdf && !notes.length) return 'unclear'
+    const here = pdf !== null && await this.presentHere(pdf)
+    const answer = famdOwner({ notes, famd: { file: nameOf(path), ...readFamdFacts(decode(bytes), { parseFamd, stripFamdPayload }) }, pdf: here ? nameOf(pdf) : null, pending: here || !pdf ? [] : [nameOf(pdf)] })
+    return answer.noteSide === 'note' ? 'note' : answer.owner
+  }
+
+  /** What a file holds, without the page statistics: looking at a page is no change. */
+  private async contentOf(local: { bytes: Uint8Array; identity: string }) { return local.identity || sha256Hex(local.bytes) }
+
+  /** `X.famd` -> the PDF of its name at the last look, by its hash, and the handwriting that lay beside it. */
+  private readonly inkPairs = new Map<string, { pdf: string; content: string | null }>()
+  /** Deletes of handwriting that the running pull could not decide yet. They are asked again when all its files are here. */
+  private inkAgain: SyncRemoteEntry[] = []
+  /** What the running pull has listed, and the PDFs and handwriting among it once somebody asks (see `listedBeside`). */
+  private listed: readonly SyncRemoteEntry[] = []
+  private listedInk: Promise<Array<{ id: string; revision: number; path: string; sha256: string }>> | null = null
+  /** That last question runs: what the pull brings is here, also a copy or the new name of the same handwriting. */
+  private inkLast = false
+  /** Conflict copies of handwriting made in this pull. */
+  private inkCopies: string[] = []
+
+  /** The state `inkPairs` were learned from. */
+  private inkPairsOf: PersistedState | null = null
+  /** Handwriting whose PDF was changed or went away, until `lookAtPdfs` has read it from the disk. */
+  private readonly inkParted = new Set<string>()
+
+  /**
+   * Handwriting belongs to the content it was made on, not to the name: where the PDF of the name went away or another one took its
+   * place, `oldInk` remembers which one the handwriting lay beside. Asked at each save of the state and without a wait before it, so that
+   * no saved state knows the new PDF, or none, and not the old one: an app that ends at any moment decides the same at its next start.
+   */
+  private rememberPdfs() {
+    const state = this.state
+    if (!state) return
+    const { files } = state
+    const learning = this.inkPairsOf !== state
+    if (learning) { this.inkPairs.clear(); this.inkParted.clear() }
+    this.inkPairsOf = state
+    const old = state.oldInk ?? {}, pdfs = new Map<string, string>()
+    for (const [path, base] of Object.entries(files)) if (extensionOfName(path) === '.pdf' && base.sha256) pdfs.set(`${path.slice(0, -'.pdf'.length)}.famd`, base.sha256)
+    // One whose PDF is gone waits for its own delete, however long that takes.
+    for (const [ink, { at }] of Object.entries(old)) if (Date.now() - at > OLD_INK_MS && (!files[ink] || pdfs.has(ink))) delete old[ink]
+    const parted = [...this.inkPairs].filter(([ink, { pdf }]) => pdfs.has(ink) ? pdfs.get(ink) !== pdf : files[ink])
+    for (const [ink, before] of parted) {
+      const was = files[ink]?.contentSha256 || files[ink]?.sha256 || before.content
+      // Of several PDFs one after the other, the first is the one it was made on.
+      if (!was || old[ink]?.content === was) continue
+      const own = !pdfs.has(ink) && [...this.inkPairs.keys()].some((other) => other !== ink && pdfs.has(other) && nameKey(other) === nameKey(ink) && folderKey(other.slice(0, other.lastIndexOf('/') + 1)) === folderKey(ink.slice(0, ink.lastIndexOf('/') + 1)))
+      old[ink] = { pdf: before.pdf, content: was, at: Date.now(), ...(own ? { own: true as const } : {}) }
+      this.inkParted.add(ink)
+    }
+    for (const ink of this.inkPairs.keys()) if (!pdfs.has(ink) && !files[ink]) this.inkPairs.delete(ink)
+    for (const [ink, pdf] of pdfs) this.inkPairs.set(ink, { pdf, content: files[ink]?.contentSha256 || files[ink]?.sha256 || this.inkPairs.get(ink)?.content || null })
+    if (Object.keys(old).length) state.oldInk = old
+    else delete state.oldInk
+    if (state.noteInk) {
+      for (const ink of Object.keys(state.noteInk)) if (!files[ink]) delete state.noteInk[ink]
+      if (!Object.keys(state.noteInk).length) delete state.noteInk
+    }
+  }
+
+  /** The same, and strokes that are not sent yet were drawn on the PDF before this one as well. */
+  private async lookAtPdfs() {
+    this.rememberPdfs()
+    for (const ink of [...this.inkParted]) {
+      this.inkParted.delete(ink)
+      const local = this.state?.files[ink] && this.state.oldInk?.[ink] ? await this.localSnapshot(ink) : null
+      const old = this.state?.oldInk?.[ink]
+      if (local && old && local.kind !== 'unreadable') old.content = await this.contentOf(local)
+    }
+  }
+
+  /** Whether the PDF of the name is no longer the one this handwriting lay beside. */
+  private async pdfReplaced(ink: string, content: string): Promise<boolean> {
+    const old = this.state?.oldInk?.[ink]
+    if (!old || old.content !== content) return false
+    const pdfs = this.sameName(ink).here.filter((other) => extensionOfName(other) === '.pdf')
+    const pdf = pdfs.find((other) => other.slice(0, -'.pdf'.length) === ink.slice(0, -'.famd'.length)) ?? pdfs[0]
+    // A document of its own in the other spelling took nobody's place.
+    if (!pdf || old.own && pdf.slice(0, -'.pdf'.length) !== ink.slice(0, -'.famd'.length) || !await this.presentHere(pdf)) return false
+    const sha256 = this.state?.files[pdf]?.sha256 || (await this.localSnapshot(pdf))?.rawSha256
+    return Boolean(sha256) && sha256 !== old.pdf
+  }
+
+  /**
+   * Another version of the PDF is listed and not here yet, also one that earlier pulls could not write: whose the handwriting is
+   * shows when it is.
+   */
+  private async pdfComes(ink: string): Promise<boolean> {
+    return (await this.listedBeside(ink, '.pdf')).length > 0
+  }
+
+  /** What the pull lists under this name, by its path on the server. */
+  private async listedOf(ink: string, kind: '.pdf' | '.famd') {
+    const keys = this.keys
+    if (!keys) return []
+    this.listedInk ??= Promise.all(this.listed.map(async (entry) => {
+      const meta = entry.deleted || !entry.meta ? null : await decryptMeta(keys, entry.id, entry.meta).catch(() => null)
+      return meta && ['.pdf', '.famd'].includes(extensionOfName(meta.path)) ? [{ id: entry.id, revision: entry.revision, path: meta.path, sha256: meta.sha256 }] : []
+    })).then((found) => found.flat())
+    const folderOf = (path: string) => folderKey(path.slice(0, path.lastIndexOf('/') + 1))
+    return (await this.listedInk).filter(({ path }) => extensionOfName(path) === kind && nameKey(path) === nameKey(ink) && folderOf(path) === folderOf(ink))
+  }
+
+  /** Of these, what is not here yet. */
+  private async listedBeside(ink: string, kind: '.pdf' | '.famd') {
+    const same = await this.listedOf(ink, kind)
+    if (!same.length) return []
+    const here = new Map(Object.values(this.state?.files ?? {}).map((base) => [base.id, base.revision]))
+    return same.filter(({ id, revision }) => (here.get(id) ?? -1) < revision)
+  }
+
+  /**
+   * The PDF of just this spelling is gone, and there is one in another spelling (`Plan` for `plan`, or the other Unicode form).
+   * 'same': it was renamed only so. 'other': another PDF. 'own': a document of its own that was here before. Null: none of it.
+   */
+  private async pdfRespelled(ink: string): Promise<'same' | 'other' | 'own' | null> {
+    const files = this.state?.files ?? {}, stem = ink.slice(0, -'.famd'.length)
+    const pdfs = this.sameName(ink).here.filter((other) => extensionOfName(other) === '.pdf' && files[other] && !this.listedDeletes.has(other))
+    if (pdfs.some((other) => other.slice(0, -'.pdf'.length) === stem)) return null
+    const listed = (await this.listedOf(ink, '.pdf')).filter(({ path }) => path !== this.serverPath(`${stem}.pdf`))
+    const hashes = [...pdfs.map((other) => files[other].sha256), ...listed.map(({ sha256 }) => sha256)]
+    if (!hashes.length) return null
+    // Not known any more, after a restart: the handwriting itself is compared then.
+    const old = this.state?.oldInk?.[ink], was = this.inkPairs.get(ink)?.pdf ?? old?.pdf
+    if (!was || hashes.includes(was)) return 'same'
+    // Its own PDF is still to go: asked again when the pull is through.
+    if (files[`${stem}.pdf`] && this.inkLast) return null
+    return old?.own ? 'own' : 'other'
+  }
+
+  /** The same `X.famd` under the other spelling, where it went along with its PDF. `here` null: listed, and not on this disk yet. */
+  private async otherSpelling(ink: string): Promise<{ here: string | null; id: string } | null> {
+    if (await this.pdfRespelled(ink) !== 'same') return null
+    for (const other of this.spellingsHere(ink)) if (await this.presentHere(other)) return { here: other, id: this.state!.files[other].id }
+    const coming = (await this.listedBeside(ink, '.famd')).find(({ path }) => path !== this.serverPath(ink))
+    return coming ? { here: null, id: coming.id } : null
+  }
+
+  private spellingsHere(ink: string) {
+    return this.sameName(ink).here.filter((other) => other !== ink && extensionOfName(other) === '.famd' && this.state?.files[other])
+  }
+
+  /** Whether the file under the other spelling has all that this one has, here or on the server. Null: it cannot be read now. */
+  private async spelledHolds(ink: string, other: { here: string | null; id: string }, local: { bytes: Uint8Array; identity: string }): Promise<boolean | null> {
+    let there = other.here ? await this.host!.read(other.here).catch(() => null) : null
+    if (!other.here) {
+      const download = await this.api.download(this.session!, other.id)
+      if (!('deleted' in download) && await sha256Hex(download.blob) === download.sha256) there = await decryptBytes(this.keys!, other.id, download.blob)
+    }
+    const judged = there && await judgeNote(ink, there)
+    if (!there || !judged || isUnreadable(judged)) return null
+    return identityOf(judged) === await this.contentOf(local) || holdsInk(there, local.bytes)
+  }
+
+  /** On a disk that ignores the spelling both names are one file: it is listed once. */
+  private async isOneFile(ink: string): Promise<boolean> {
+    const others = extensionOfName(ink) === '.famd' ? this.spellingsHere(ink) : []
+    if (!others.length) return false
+    const names = new Set((await this.host!.scan()).map((file) => file.path))
+    return others.some((other) => !names.has(ink) || !names.has(other))
+  }
+
+  /** The same handwriting is certainly kept in another file here: under the new name of its PDF, in its archive, or as a copy. */
+  private async inkElsewhere(ink: string, content: string): Promise<boolean> {
+    const files = this.state?.files ?? {}
+    for (const [path, base] of Object.entries(files)) {
+      if (path === ink || extensionOfName(path) !== '.famd' || path.startsWith('.fanotes/') || (base.contentSha256 || base.sha256) !== content) continue
+      if (this.isPendingDelete(path) || this.listedDeletes.has(path)) continue
+      const local = await this.localSnapshot(path)
+      if (local && await this.contentOf(local) === content) return true
+    }
+    for (const archive of archivesReplacing(ink, new Set(Object.keys(files)))) {
+      if (!files[archive].pdf) continue
+      try {
+        const bytes = await this.host!.read(archive)
+        const entry = openFanote(bytes).directory.byName.get(ENTRY_NOTE_FAMD)
+        const identity = entry && identitySyncBytes('note.famd', extractZipEntry(bytes, entry))
+        if (identity && await sha256Hex(identity) === content) return true
+      } catch { /* not certain */ }
+    }
+    return false
+  }
+
+  /**
+   * Handwriting that has to leave its name: one conflict copy, unless there is nothing in it or it is kept elsewhere. Without the page statistics
+   * of this device and named by its hash, so that every device makes the same file.
+   */
+  private async setInkAside(ink: string, local: { bytes: Uint8Array; identity: string }) {
+    const facts = readFamdFacts(new TextDecoder().decode(local.bytes), { parseFamd, stripFamdPayload })
+    if (!facts.marks && !facts.damaged && !typedText(facts.text)) return
+    if (await this.inkElsewhere(ink, await this.contentOf(local))) return
+    const bytes = canonicalSyncBytes(ink, local.bytes)
+    const hash = await sha256Hex(bytes)
+    for (const whole of [false, true]) {
+      const copy = changedPath(ink, (name) => conflictFamdName(name.slice(0, -'.famd'.length), hash, whole))
+      if (!await this.presentHere(copy)) await this.host!.write(copy, bytes, Date.now(), undefined, { sha256: null }).catch((error: unknown) => { if (!(error instanceof Error && error.message.includes('SYNC_STALE'))) throw error })
+      if (await sha256Hex(await this.host!.read(copy)) !== hash) continue
+      this.inkCopies.push(copy)
+      this.log('warn', `„${ink}“ gehört zu einem anderen PDF als dem, das jetzt so heisst. Die Handschrift liegt als „${copy}“ daneben.`)
+      return
+    }
+    throw new Error('The conflict copy of the handwriting could not be kept.')
+  }
+
+  /**
+   * Before the first file goes: what the list of the whole pull says about handwriting whose delete comes in another pull than
+   * that of its note or PDF.
+   */
+  private async lookAtInk() {
+    if (!this.state || !this.host) return
+    let learned = false
+    for (const gone of this.listedDeletes) {
+      const kind = extensionOfName(gone)
+      if (!['.md', '.markdown', '.pdf'].includes(kind)) continue
+      for (const ink of this.sameName(gone).here.filter((other) => extensionOfName(other) === '.famd')) {
+        const held = this.state.heldInk?.[ink]
+        if (kind === '.pdf' && !held) continue
+        const local = await this.localSnapshot(ink)
+        const pdf = local && await this.pdfBeside(ink)
+        if (!local || !pdf) continue
+        const owner = await this.ownerOfInk(ink, local.bytes, pdf)
+        if (kind !== '.pdf') {
+          const sha256 = await sha256Hex(local.bytes)
+          if (owner === 'note' && this.state.noteInk?.[ink] !== sha256) { (this.state.noteInk ??= {})[ink] = sha256; learned = true }
+          continue
+        }
+        if (gone === pdf && owner === 'pdf' && !held!.due && held!.content === await this.contentOf(local)) held!.due = learned = true
+      }
+    }
+    // With the note or the PDF gone nobody could say it again, should the app end during this pull.
+    if (learned) await this.persistState()
+  }
+
+  /**
+   * An `X.famd` that was kept because its PDF stayed (`inkStaysWithPdf`), and the delete of the PDF came after all: the other device
+   * was interrupted between the two. It goes too, here and on the server, unless it was changed since.
+   */
+  private async dropHeldInk(removed: string[]) {
+    for (const ink of Object.keys(this.state?.heldInk ?? {})) await this.dropHeld(ink, removed).catch((error: unknown) => this.inkPutOff(error))
+    if (this.state?.heldInk && !Object.keys(this.state.heldInk).length) delete this.state.heldInk
+  }
+
+  /** One file of handwriting that cannot be removed, or whose copy cannot be written, does not hold up the sync of all others. */
+  private inkPutOff(error: unknown): RemoteOutcome {
+    if (cycleWide(error)) throw error
+    if (!(error instanceof SyncStale)) this.log('warn', `Ein Eintrag konnte nicht übernommen werden und wird später erneut versucht (${error instanceof Error ? error.message : 'unbekannt'}).`)
+    return { result: 'deferred', path: null }
+  }
+
+  private async dropHeld(ink: string, removed: string[]) {
+    const held = this.state?.heldInk
+    if (!this.state || !this.host || !held?.[ink]) return
+    const { content, due } = held[ink]
+    const local = this.state.files[ink] ? await this.localSnapshot(ink) : null
+    if (!local) { if (!this.state.files[ink] || !await this.presentHere(ink)) delete held[ink]; return }
+    if (await this.contentOf(local) !== content) { delete held[ink]; return }
+    if (await this.pdfComes(ink)) return
+    // The other spelling came after this one was sent back.
+    const spelled = await this.otherSpelling(ink)
+    const holds = spelled && (spelled.here || this.foldsCase()) ? await this.spelledHolds(ink, spelled, local) : null
+    const respelled = holds !== null
+    // Another PDF took the name after the handwriting was sent back: it does not stay on that one.
+    const replaced = !respelled && (await this.pdfReplaced(ink, content) || await this.pdfRespelled(ink) === 'other')
+    if (!due && !replaced && !respelled) return
+    if (this.pathBusy(ink) || this.offlineFolderOf(ink)) return
+    // The PDF was brought back: the handwriting stays with it.
+    if (!replaced && !respelled && await this.pdfBeside(ink)) { delete held[ink].due; return }
+    if (replaced || holds === false) await this.setInkAside(ink, local)
+    const archive = replaced || respelled ? 'none' : await this.archiveHasInk(ink)
+    if (archive === 'coming') return
+    if (archive === 'no') { delete held[ink]; return }
+    if (!await this.isOneFile(ink)) await this.removeGuarded(ink, local.bytes)
+    delete held[ink]
+    // This file alone: nobody deleted the note of its name.
+    this.state.pendingDeletes = [...new Set([...this.state.pendingDeletes, ink])]
+    removed.push(ink)
+  }
+
+  /**
+   * Whether the `X.famd` of a delete stays because `X.pdf` stays (docs/FANOTE_FORMAT.md 11.6): up to 2026.12.2-beta.8 trashing, renaming or
+   * moving `X.md` took the handwriting of the PDF along, on every device, also after it had written the text of the note into it.
+   * Only what is certainly the note's goes with the note. 'wait': the PDF may be next, or its archive is here and only
+   * its own delete is missing. 'aside': another PDF has the name now, so it becomes a conflict copy. Null: the delete applies, or the file was changed here and stays anyway.
+   */
+  private async inkStaysWithPdf(entry: SyncRemoteEntry, path: string, local: { bytes: Uint8Array; kind: NoteSyncKind; sha256: string; rawSha256: string; identity: string }): Promise<'wait' | 'keep' | 'aside' | null> {
+    const files = this.state?.files
+    if (!files || extensionOfName(path) !== '.famd' || local.kind === 'unreadable' || this.isPendingDelete(path)) return null
+    const base = files[path]
+    const changed = local.sha256 !== base.sha256 && local.rawSha256 !== base.sha256 && !(base.contentSha256 && local.identity === base.contentSha256)
+    // Its PDF was renamed only in the spelling: this one goes where the other has all of it. Where the disk takes both names for one, the new one can only come once this one is gone.
+    const respelled = changed ? null : await this.pdfRespelled(path)
+    const spelled = respelled === 'same' ? await this.otherSpelling(path) : null
+    if (spelled) {
+      const holds = spelled.here || this.foldsCase() ? await this.spelledHolds(path, spelled, local) : null
+      return holds ? null : holds === null || !this.inkLast ? 'wait' : 'aside'
+    }
+    if (await this.pdfComes(path)) return 'wait'
+    const content = await this.contentOf(local)
+    if (await this.pdfReplaced(path, content) || respelled === 'other') return !this.inkLast ? 'wait' : this.state?.noteInk?.[path] === await sha256Hex(local.bytes) ? null : 'aside'
+    // Changed here, so it stays, unless the pull brings another PDF: that shows at its end.
+    if (changed) return !this.inkLast && this.inkPairs.has(path) ? 'wait' : null
+    // Sent back from here once, deleted again, and kept as a copy: another device knows that it was not made on this PDF.
+    if (this.state?.heldInk?.[path]?.content === content && await this.inkElsewhere(path, content)) return null
+    const pdf = await this.pdfBeside(path)
+    if (pdf && this.isPendingDelete(pdf)) return null
+    const archive = await this.archiveHasInk(path)
+    // Renamed, trashed or converted elsewhere: both deletes are in the list, whichever comes first.
+    const pdfGoes = !pdf || this.listedDeletes.has(pdf) || respelled === 'own'
+    if (pdfGoes && (archive === 'none' || archive === 'yes')) return null
+    if (this.state?.noteInk?.[path] === await sha256Hex(local.bytes) || await this.ownerOfInk(path, local.bytes, pdf) === 'note') return null
+    if (archive === 'coming') return 'wait'
+    // Converted without it: nothing else has the handwriting.
+    if (pdfGoes) {
+      const facts = readFamdFacts(new TextDecoder().decode(local.bytes), { parseFamd, stripFamdPayload })
+      return facts.marks || typedText(facts.text) ? 'keep' : null
+    }
+    const seen = this.inkDeletesSeen.get(entry.id) ?? Date.now()
+    this.inkDeletesSeen.set(entry.id, seen)
+    // The archive of the PDF has the handwriting already: sent back, the old file would stand beside it everywhere.
+    if (archive === 'yes' || Date.now() - seen < this.inkDeleteWaitMs) return 'wait'
+    this.inkDeletesSeen.delete(entry.id)
+    return 'keep'
+  }
+
   private async pull(): Promise<number> {
     if (!this.session || !this.host || !this.state || !this.keys) return 0
     const windows = this.usesWindowsNames()
@@ -3152,6 +3649,12 @@ export class SyncEngine {
     }
     this.expressSince = since
     this.expressWanted = false
+    this.inkAgain = []
+    this.inkLast = false
+    this.inkCopies = []
+    this.listed = pending
+    this.listedInk = null
+    await this.lookAtPdfs()
     if (!stateShowsSync(this.state)) {
       // The first sync of this vault reached the server. Saved before a file comes or goes: a stop or crash from here on,
       // also between a finished upload and its entry in `files`, must not leave a vault that looks as if it never synced.
@@ -3182,7 +3685,14 @@ export class SyncEngine {
         if (respelled.size) this.options?.onExternalRenames?.(respelled)
       }
     }
-    if (!pending.length) return 0
+    if (!pending.length) {
+      this.comingPaths.clear()
+      await this.tellArriving()
+      this.listedDeletes = new Set()
+      await this.dropHeldInk(removed)
+      this.tellApplied(this.inkCopies, removed, writers)
+      return 0
+    }
     // Small files first: a note or a sheet does not wait behind a video. The order does not matter to the cursor (it
     // stops before the first entry that is still open) nor to renames (both halves ran side by side before, too).
     const big = (entry: SyncRemoteEntry) => !entry.deleted && Number(entry.size) > SMALL_FILE_BYTES
@@ -3190,6 +3700,9 @@ export class SyncEngine {
     const bigBytes = pending.reduce((sum, entry) => sum + (big(entry) ? Number(entry.size) : 0), 0)
     this.setState({ progress: { phase: 'pull', done: 0, total: pending.length } })
     const idIndex = new Map(Object.entries(this.state.files).map(([path, base]) => [base.id, path]))
+    this.listedDeletes = new Set(pending.flatMap((entry) => (entry.deleted ? idIndex.get(entry.id) ?? [] : [])))
+    await this.announceArriving(pending, idIndex)
+    await this.lookAtInk()
     // A `.fanote` that is open keeps its edits in a working copy; the host packs the settled ones into the archive when
     // it scans. Looked at before that, the archive reads as "unchanged here" and the server's version replaces it; the
     // pack that follows finds both sides changed and keeps a conflict copy for edits that merge. Scan first.
@@ -3240,17 +3753,32 @@ export class SyncEngine {
         // off: it waits on the skip list and is tried again on every pull, while the cursor moves on. Holding
         // the cursor back instead would list everything after it again on every cycle, for as long as the
         // note stays open or locked.
+        if (result === 'deferred' && entry.deleted && path && extensionOfName(path) === '.famd') this.inkAgain.push(entry)
         if (result === 'deferred') this.rememberSkip(entry, true)
         else if (result === 'skipped') this.rememberSkip(entry)
         else this.forgetSkip(entry.id)
         if (path && !unreadable) this.unreadableLogged.delete(path)
         unfinished.delete(entry)
+        if (result !== 'deferred' && result !== 'skipped' && this.comingPaths.delete(entry.id)) {
+          this.comingPaths.delete(`${entry.id}\0old`)
+          await this.tellArriving()
+        }
         done += 1
         this.setState({ progress: { phase: 'pull', done, total: pending.length } })
       }))
+      await this.lookAtPdfs()
+      this.inkLast = true
+      for (const entry of this.inkAgain.splice(0)) {
+        const { result, path } = await this.applyRemote(entry, idIndex).catch((error: unknown) => this.inkPutOff(error))
+        if (result === 'removed' && path) removed.push(path)
+        if (result !== 'deferred') this.forgetSkip(entry.id)
+      }
+      await this.dropHeldInk(removed)
+      written.push(...this.inkCopies)
       completed = true
     } finally {
       this.foldIndex = null
+      await this.settleArriving(completed ? new Set(pending.map((entry) => entry.id)) : undefined)
       if (this.state) {
         // Everything before the first entry that is still open has been dealt with. After a failure that is where
         // the next pull goes on: it neither skips an entry nor lists the finished ones again.
@@ -3338,6 +3866,7 @@ export class SyncEngine {
     if (!this.host) throw new Error('No host.')
     try {
       await this.host.remove(path, undefined, { sha256: await sha256Hex(bytes) })
+      this.scanCache?.delete(path)
     } catch (error) {
       if (error instanceof Error && error.message.includes('SYNC_STALE')) throw new SyncStale(path)
       throw error
@@ -3374,15 +3903,39 @@ export class SyncEngine {
         idIndex.delete(entry.id)
         return { result: 'noop', path: knownPath }
       }
-      if (this.pathBusy(knownPath)) return { result: 'deferred', path: knownPath }
+      // Handwriting that stays here whatever the delete says need not wait until its page is closed: what is drawn on it meanwhile
+      // could not be sent so long, and would be on this device alone. Nothing below writes a file that stays.
+      const busy = this.pathBusy(knownPath)
+      if (busy && extensionOfName(knownPath) !== '.famd') return { result: 'deferred', path: knownPath }
       // On a drive that is not connected: the delete waits until the note can be looked at again.
       if (this.offlineFolderOf(knownPath)) return { result: 'deferred', path: knownPath }
       const local = await this.localSnapshot(knownPath)
       if (!local && (await this.presentHere(knownPath))) return this.unreadableHere(knownPath)
       if (!local) {
+        if (busy) return { result: 'deferred', path: knownPath }
         delete this.state.files[knownPath]
         this.dropBase(entry.id)
         idIndex.delete(entry.id)
+        return { result: 'noop', path: knownPath }
+      }
+      const inkOfPdf = await this.inkStaysWithPdf(entry, knownPath, local)
+      if (inkOfPdf === 'wait') return { result: 'deferred', path: knownPath }
+      if (inkOfPdf === 'aside') {
+        if (busy) return { result: 'deferred', path: knownPath }
+        await this.setInkAside(knownPath, local)
+        if (!await this.isOneFile(knownPath)) await this.removeGuarded(knownPath, local.bytes)
+        delete this.state.files[knownPath]
+        if (this.state.heldInk) delete this.state.heldInk[knownPath]
+        this.dropBase(entry.id)
+        idIndex.delete(entry.id)
+        return { result: 'removed', path: knownPath }
+      }
+      if (inkOfPdf === 'keep') {
+        // Sent again on top of the tombstone, as an edit that came after a delete.
+        const { contentSha256: _own, ...record } = base
+        this.state.files[knownPath] = { ...record, revision: entry.revision, sha256: '' }
+        ;(this.state.heldInk ??= {})[knownPath] = { content: await this.contentOf(local) }
+        this.log('info', `„${knownPath}“ kann die Handschrift eines PDFs sein, das bleibt. Ein anderes Gerät hat sie mit der gleichnamigen Notiz gelöscht; sie bleibt hier und wird wieder gesendet.`)
         return { result: 'noop', path: knownPath }
       }
       // Unchanged here, apart from what never counts as an edit (page statistics, a new timestamp): the delete applies.
@@ -3391,8 +3944,9 @@ export class SyncEngine {
       // Nor to one the user took away and brought back (out of the trash, renamed back): the delete is then this computer's own,
       // whose answer was lost, and what came after it counts.
       if (local.kind !== 'unreadable' && !this.isPendingDelete(knownPath) && !this.isReplaced(knownPath) && !isAnotherNote(noteDate(knownPath, local.bytes) ?? null, await this.datesOf(knownPath, local)) && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
+        if (busy) return { result: 'deferred', path: knownPath }
         // A save that landed since the snapshot is not removed: the host refuses (SyncStale), the delete waits.
-        await this.removeGuarded(knownPath, local.bytes)
+        if (!await this.isOneFile(knownPath)) await this.removeGuarded(knownPath, local.bytes)
         delete this.state.files[knownPath]
         this.dropBase(entry.id)
         idIndex.delete(entry.id)
@@ -3419,9 +3973,8 @@ export class SyncEngine {
       return { result: 'skipped', path: null }
     }
     const windows = this.usesWindowsNames()
-    if (windows && (!isSyncablePath(meta.path, SERVER_PATHS) || meta.path.includes('\\'))) return { result: 'skipped', path: null }
-    const path = knownPath && this.serverPath(knownPath).normalize('NFC') === meta.path.normalize('NFC')
-      ? knownPath : this.localPath(meta.path)
+    if (windows && !this.isServerPath(meta.path)) return { result: 'skipped', path: null }
+    const path = this.placeOf(knownPath, meta.path)
     if (windows && this.tooLong(path)) {
       this.rememberUnsupported(entry.id, meta.path)
       return { result: 'noop', path: null }
@@ -3695,6 +4248,8 @@ export class SyncEngine {
       // Deleted here, changed on another device in the meantime: the newer edit wins and the note comes back.
       this.log('warn', `„${path}“ wurde hier gelöscht, auf einem anderen Gerät aber inzwischen geändert. Die neuere Fassung ist wieder da.`)
     }
+    // Drawn elsewhere on the emptied PDF while the handwriting deleted there still waits here: that one is kept beside it.
+    if (local && !localChanged && extensionOfName(path) === '.famd' && this.state.skipped.some((skipped) => skipped.id === entry.id && skipped.deleted) && !holdsInk(plain, local.bytes)) await this.setInkAside(path, local)
     let newCopy: SyncConflict | null = null
     // A blank version over this device's unchanged note is the other device's deliberate clear (the server takes a blank
     // upload only with the clear flag): it applies, and the host keeps the replaced version in the note's history. A
@@ -4179,7 +4734,10 @@ export class SyncEngine {
     const respelled = await this.followSpellings(scanned)
     if (this.usesWindowsNames()) this.reserveWindowsNames(scanned)
     this.twinLosers = this.findUnicodeTwins(entries)
-    if (respelled.size) this.options?.onExternalRenames?.(respelled)
+    if (respelled.size) {
+      await this.respellArriving(respelled)
+      this.options?.onExternalRenames?.(respelled)
+    }
     for (const [loser, winner] of this.twinLosers) this.failures.set(loser, this.serverPath(loser) !== loser || this.serverPath(winner) !== winner ? `„${winner}“ hat auf den anderen Geräten denselben Namen und wird schon synchronisiert. Benenne eine der Dateien um.` : `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
     if (this.state.gone) for (const entry of entries) await this.noteReplaced(entry.path, entry)
     for (const path of this.state.replaced ?? []) if (this.acceptsPath(path) && !present.has(path) && !this.offlineFolderOf(path)) this.forgetReplaced(path)

@@ -14,6 +14,8 @@ export type TrashSnapshot = {
   paper: Array<{ path: string; style: unknown }>
   /** Linked-folder mappings the trash forgot (logical folder -> stored folders); put back on restore. */
   locations?: Record<string, string[]>
+  /** The note or PDF was deleted from beside the other file of its name: it may go back there. */
+  sharedName?: boolean
 }
 
 const request = <T,>(value: IDBRequest<T>) => new Promise<T>((resolve, reject) => {

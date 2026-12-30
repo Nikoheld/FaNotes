@@ -46,7 +46,9 @@ const folder = () => path.join(scratch, `v${count += 1}`)
 const TEXT = '# Mix\n\nMein Text\n'
 const LATER = `${TEXT}Noch eine Zeile\n`
 const [ON_PDF, IN_NOTE, BY_SYNC] = ['s41', 's42', 's43']
-const drawn = (text, n) => famdFor(text, { ink: ink(n) })
+// Drawn on the PDF: the drawing names the pages it was made on (FANOTE_FORMAT.md 11.3); without that nobody could tell whose it is.
+const ON_PAGES = { version: 1, width: 700, pages: [900] }
+const drawn = (text, n) => famdFor(text, { ink: { ...ink(n), ...(text ? {} : { pdfLayout: ON_PAGES }) } })
 const FILES = { 'Mix.md': utf8(TEXT), 'Mix.pdf': fakePdf(900, 5), 'Mix.famd': drawn('', 41) }
 const has = (root, file) => fsp.access(path.join(root, file)).then(() => true, () => false)
 const read = (root, file) => fsp.readFile(path.join(root, file))
@@ -241,7 +243,9 @@ test('conversion: resumed from an older version, whose backup was a hard link th
 const SIDE = '.fanotes/pdf-side/Mix.pdf.famd'
 const INK_LINE = '<!-- fanotes-ink:draw-1 -->'
 const pen = (...ns) => ({ ...ink(ns[0]), strokes: ns.flatMap((n) => ink(n).strokes) })
-const penned = (text, ns, more = {}) => famdFor(text, { ...(ns.length ? { ink: pen(...ns) } : {}), ...more })
+/** What nobody typed into was drawn on the PDF, and names its pages. `unsigned`: it does not, so nobody can tell whose it is while note and PDF are loose. */
+const unsigned = (...ns) => famdFor('', { ink: pen(...ns) })
+const penned = (text, ns, more = {}) => famdFor(text, { ...(ns.length ? { ink: { ...pen(...ns), ...(text ? {} : { pdfLayout: ON_PAGES }) } } : {}), ...more })
 /** Side pages as the app writes them: one entry per page of the PDF. */
 const sided = (...ns) => famdFor('', { ink: { schemaVersion: 1, kind: 'fanotes-pdf-side-pages', pdf: 'Mix.pdf', updatedAt: '2026-03-01T10:00:00.000Z', ink: ns.map((n) => ({ page: n, width: 595, height: 842, ink: { sourceWidth: 1, sourceHeight: 1, ...ink(n) } })) } })
 const idsIn = (value) => {
@@ -428,17 +432,17 @@ const STAYS = {
   },
   'a stroke was moved in the file': async () => {
     const { root } = await converted()
-    await write(root, 'Mix.famd', famdFor('', { ink: { version: 1, strokes: [{ id: 's41', points: [[5, 5], [46, 46]] }, ...ink(43).strokes] } }))
+    await write(root, 'Mix.famd', famdFor('', { ink: { version: 1, strokes: [{ id: 's41', points: [[5, 5], [46, 46]] }, ...ink(43).strokes], pdfLayout: ON_PAGES } }))
     return { root, reason: 'unclear', pdf: ['s41'] }
   },
   'the archive had no handwriting, and the file does not say where it was written': async () => {
     const { 'Mix.famd': _ink, ...files } = VAULTS[RECORD]
     const { root } = await converted(files)
-    await write(root, 'Mix.famd', penned('', [43]))
+    await write(root, 'Mix.famd', unsigned(43))
     return { root, reason: 'unclear', pdf: [] }
   },
   'the archive has a text box on an empty sheet that lies elsewhere': async () => {
-    const sheet = (origin, ...ns) => penned('', [], { ink: { version: 1, sourceWidth: 900, sourceHeight: 1200, ...origin, strokes: ns.flatMap((n) => ink(n).strokes) }, textFields: [{ id: 'b1', x: 0.1, y: 0.1, text: 'Text' }] })
+    const sheet = (origin, ...ns) => penned('', [], { ink: { version: 1, pdfLayout: ON_PAGES, sourceWidth: 900, sourceHeight: 1200, ...origin, strokes: ns.flatMap((n) => ink(n).strokes) }, textFields: [{ id: 'b1', x: 0.1, y: 0.1, text: 'Text' }] })
     const { root } = await converted({ ...VAULTS[RECORD], 'Mix.famd': sheet({}) })
     await write(root, 'Mix.famd', sheet({ sourceOriginY: 5 }, 43))
     return { root, reason: 'unclear', pdf: [] }

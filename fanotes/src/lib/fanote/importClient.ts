@@ -426,7 +426,7 @@ export class OldNotesImporter {
     }
     // An empty note is nothing to look at, and another device may know where handwriting belongs: Settings names them. Side pages
     // are in no list anybody sees, so they are said here too.
-    const fresh = left.filter((note) => !SILENT.has(note.reason) && note.reason !== 'empty' && (note.reason !== 'unclear' || pdfOfSidePages(note.path)) && !this.announced.has(`${note.path}\0${note.reason}`))
+    const fresh = left.filter((note) => !SILENT.has(note.reason) && note.reason !== 'empty' && note.reason !== 'same-name' && (note.reason !== 'unclear' || pdfOfSidePages(note.path)) && !this.announced.has(`${note.path}\0${note.reason}`))
     for (const note of fresh) this.announced.add(`${note.path}\0${note.reason}`)
     if (done.imported || done.duplicates || fresh.length) this.options.onImported?.({ ...done, left: fresh })
   }

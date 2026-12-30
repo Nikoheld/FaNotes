@@ -229,6 +229,8 @@ function createNoteInsert(host) {
    * `pictures` are the new files `prepare` writes first.
    */
   const writeAll = async ({ target, op, files, pictures = [], prepare = async () => {} }) => {
+    // A PDF and a note of one name: refused where the handwriting is not this one's, a copy first where nobody can say.
+    const asked = await host.beforeInkChange(target.notePath)
     const pending = await host.pending.begin({ vault: await host.vaultRoot(), notePath: target.notePath, op, files, still: [inkInsideArchive(target.main, target.companionFile)].filter(Boolean), pictures })
     const done = []
     let restored = true
@@ -264,6 +266,7 @@ function createNoteInsert(host) {
       if (restored) await pending.done()
       else pending.leave()
     }
+    await host.inkChanged(asked)
   }
 
   const textBytes = (value) => (value === null ? null : Buffer.from(value, 'utf8'))

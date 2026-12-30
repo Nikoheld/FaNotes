@@ -246,7 +246,9 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
         const loaded = await window.fanotes.readNoteHistory(selectedPath ? historyPathFor(selectedPath) : '', selected.id)
         const raw = typeof loaded.content === 'string' ? loaded.content : ''
         const companion = typeof loaded.companion === 'string' ? loaded.companion : ''
-        const ink = parseFamd(companion || raw).payload?.ink
+        // The handwriting of this name is the PDF's or another note's: a restore brings back the text only (App.tsx, readHistoryVersion).
+        const foreign = selectedPath ? (await window.fanotes.famdOwner?.(selectedPath))?.says : null
+        const ink = foreign ? null : parseFamd(companion || raw).payload?.ink
         if (!cancelled) setPreview({ status: 'ready', content: stripFamdPayload(raw), ink: Boolean(ink && typeof ink === 'object' && inkHasMarks(ink)), copyOnly: loaded.copyOnly, parts: loaded.parts })
       } catch (cause) {
         if (!cancelled) setPreview({ status: 'error', message: message(cause, uiText('Die Version konnte nicht geladen werden.', 'The version could not be loaded.')) })

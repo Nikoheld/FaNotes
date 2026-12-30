@@ -8,6 +8,8 @@
 // With FANOTES_TEST_UPDATER=<file> an update is always staged, and the install it would start is written to that file.
 // With FANOTES_TEST_HOLD_NEW=<path> the first file that is about to get this name (by a link or a rename) is held:
 // `<name>.held` in the folder of FANOTES_TEST_DIALOGS says so, and it goes on once `<name>.go` is there.
+// With FANOTES_TEST_HOLD_FROM=<before|after><tab><path> the first time this file goes (renamed or deleted) is held, before or after
+// it is done: `<name>.from.held` says so, and it goes on once `<name>.from.go` is there.
 // A file `<FANOTES_TEST_DIALOGS>.hold-pack` with a folder in it holds the next save of a .fanote there: after the app read the
 // archive, before it writes the new one. The file is then called `.held-pack`; the save goes on once that is removed.
 // `.hold-compose` (any text) and `.held-compose` do the same for the next rewrite of a big .famd: read and composed, not written.
@@ -29,6 +31,22 @@ const { app, BrowserWindow, dialog, shell } = require('electron')
 
 // The main process does not reach the live host either, unless FANOTES_TEST_LIVE_HOST=1 (launch(…, { liveHost: true })), and never GitHub's API.
 require('./lib/no-live-host.cjs').blockLiveHost(process.env.FANOTES_TEST_LIVE_HOST === '1')
+
+// With FANOTES_TEST_COUNT=<file> each call to the main process adds a line there once it is answered: its name, its path, how often it
+// listed a folder of the vault and how often it opened a loose `.famd` to read it, `{ call, of, lists, inks }`.
+if (process.env.FANOTES_TEST_COUNT) {
+  const { ipcMain } = require('electron')
+  const running = new (require('node:async_hooks').AsyncLocalStorage)()
+  const { readdir, open } = fs.promises
+  const inVault = (target) => !/[\\/]\.fanotes(?:[\\/]|$)/u.test(String(target))
+  fs.promises.readdir = (target, ...rest) => { const now = running.getStore(); if (now && inVault(target)) now.lists += 1; return readdir(target, ...rest) }
+  fs.promises.open = (target, flags, ...rest) => { const now = running.getStore(); if (now && inVault(target) && /\.famd$/iu.test(String(target)) && !(Number(flags) & (fs.constants.O_WRONLY | fs.constants.O_RDWR))) now.inks += 1; return open(target, flags, ...rest) }
+  const handle = ipcMain.handle.bind(ipcMain)
+  ipcMain.handle = (channel, listener) => handle(channel, (...args) => {
+    const count = { call: channel.replace(/^fanotes:/u, ''), of: typeof args[1] === 'string' ? args[1] : args[1]?.notePath ?? '', lists: 0, inks: 0 }
+    return running.run(count, async () => { try { return await listener(...args) } finally { fs.appendFileSync(process.env.FANOTES_TEST_COUNT, `${JSON.stringify(count)}\n`) } })
+  })
+}
 
 // With FANOTES_TEST_INK_WRITES=1, `{ "read": ms }` in `ink-writes.json` (lib/slow-ink-writes.cjs) holds back each page of ink the
 // window asked for: it is read at once and handed over that much later. `{ "boxes": ms }` does it for the note's text boxes,
@@ -127,6 +145,24 @@ if (process.env.FANOTES_TEST_HOLD_NEW) {
         while (!fs.existsSync(`${sign}.go`)) await new Promise((resolve) => { setTimeout(resolve, 50) })
       }
       return original(from, target)
+    }
+  }
+}
+
+if (process.env.FANOTES_TEST_HOLD_FROM) {
+  const [when, held] = process.env.FANOTES_TEST_HOLD_FROM.split('\t')
+  const sign = path.join(path.dirname(process.env.FANOTES_TEST_DIALOGS), `${path.basename(held)}.from`)
+  let waited = false
+  const hold = async () => { fs.writeFileSync(`${sign}.held`, when); while (!fs.existsSync(`${sign}.go`)) await new Promise((resolve) => { setTimeout(resolve, 20) }) }
+  for (const way of ['rename', 'unlink']) {
+    const original = fs.promises[way]
+    fs.promises[way] = async (from, ...rest) => {
+      const mine = !waited && from === held
+      if (mine) waited = true
+      if (mine && when === 'before') await hold()
+      const result = await original(from, ...rest)
+      if (mine && when === 'after') await hold()
+      return result
     }
   }
 }

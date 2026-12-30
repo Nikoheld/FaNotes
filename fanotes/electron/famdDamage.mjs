@@ -11,7 +11,7 @@ const endsInHeader = (source) => {
 
 /**
  * `companion`: the file belongs to a note or PDF beside it. A page of its own can be plain text that somebody typed, so without
- * a payload it is damaged only when it says so itself. A payload of a later app version is not damaged.
+ * a payload it is damaged only when it says so itself. One a later app version wrote is not damaged.
  */
 export const famdIsDamaged = (source, { parseFamd, companion }) => {
   if (!source.trim()) return true
