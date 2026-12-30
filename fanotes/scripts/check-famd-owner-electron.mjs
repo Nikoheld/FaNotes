@@ -6,6 +6,7 @@
 //      the conflict copy before the first stroke where nobody can say whose the file is
 //   3. backups and versions of such a note, clicked through: its text comes back, the file of the handwriting keeps every byte
 //   4. the PDF and its ink arrive while a stroke or inserted handwriting in the note is not saved yet: it says so, and the button saves it
+//      the same for a stroke drawn before a slow page was read, and for a dot whose board closes at once
 //   5. a PDF with pasted pictures and nothing drawn: every change by the note or the PDF keeps the file as a copy first
 // Real Electron under Xvfb, temp profile, made-up files. Needs `vite build` (dist/), xvfb-run, playwright-core.
 import { spawnSync } from 'node:child_process'
@@ -27,7 +28,7 @@ try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { s
 const { parseFamd, serializeFamd, emptyFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
 const cases = readFamdOwnerCases(root)
 const { ok, failed } = createReporter()
-const profile = createProfile('famd-owner-', { experimentalFanoteFormat: false, shapeSnapSensitivity: 0 })
+const profile = createProfile('famd-owner-', { experimentalFanoteFormat: false, shapeSnapSensitivity: 0, experimentalHandwritingToText: true, experimentalHandwritingToTextSeenVersion: createRequire(import.meta.url)('../package.json').version })
 const inVault = (name) => path.join(profile.vault, name)
 const AT = '2026-11-01T08:00:00.000Z'
 const OLD = 3
@@ -68,7 +69,14 @@ fs.writeFileSync(inVault('Bilder.pdf'), pdf)
 const RESTORED = { VerlaufPdf: 'pdf', VerlaufOffen: 'unclear' }
 for (const [name, whose] of Object.entries(RESTORED)) make(name, whose)
 for (const whose of ['pdf', 'note', 'unclear']) make(`sichern-${whose}`, whose)
-const LATE = Object.fromEntries(['Spaet', 'Druck'].map((name) => { make(name, 'pdf'); return [name, Object.fromEntries(['pdf', 'famd'].map((kind) => { const file = inVault(`${name}.${kind}`); const data = fs.readFileSync(file); fs.rmSync(file); return [kind, data] }))] }))
+const LATE = Object.fromEntries(['Spaet', 'Druck', 'Punkt', 'Langsam'].map((name) => { make(name, 'pdf'); return [name, Object.fromEntries(['pdf', 'famd'].map((kind) => { const file = inVault(`${name}.${kind}`); const data = fs.readFileSync(file); fs.rmSync(file); return [kind, data] }))] }))
+// Their PDF is here, and the ink is the note's until that of the PDF comes. In `Punkt` a double tap calculates, so a dot waits a moment for the second tap.
+for (const name of ['Punkt', 'Langsam']) make(name, 'note')
+fs.writeFileSync(inVault('Vorn.md'), textOf('Vorn'))
+{
+  const { markdown, payload } = parseFamd(fs.readFileSync(inVault('Punkt.famd'), 'utf8'))
+  fs.writeFileSync(inVault('Punkt.famd'), serializeFamd(markdown, { ...payload, ink: { ...payload.ink, mathSolverEnabled: true } }))
+}
 fs.mkdirSync(inVault('Ordner'))
 // A `.famd` that cannot be read now, with and without a PDF of the name.
 for (const name of ['Zu', 'ZuAllein']) { make(name, 'note'); fs.chmodSync(inVault(`${name}.famd`), 0o000) }
@@ -84,6 +92,9 @@ const copies = (name) => fs.readdirSync(profile.vault).filter((file) => file.sta
 const originals = Object.fromEntries(fs.readdirSync(profile.vault).filter((name) => name.endsWith('.famd')).filter((name) => !name.startsWith('Zu')).map((name) => [name, fs.readFileSync(inVault(name))]))
 const untouched = (name, at = name) => hash(bytes(at)) === hash(originals[name])
 
+// In this file: what a note keeps beside its text, its ink too, is read at once and reaches the window when the file is gone (electron-test-stub.cjs).
+process.env.FANOTES_TEST_INK_WRITES = '1'
+const holdReads = (hold) => (hold ? fs.writeFileSync(path.join(profile.configHome, 'ink-writes.json'), '{"companion":true,"of":"Langsam"}') : fs.rmSync(path.join(profile.configHome, 'ink-writes.json'), { force: true }))
 const app = launch(profile)
 let browser = null
 try {
@@ -378,6 +389,58 @@ try {
     await until(() => bytes(`${name} (PDF).pdf`), 'own name', 8000).catch(() => {})
     ok(`${what}: the button gives the PDF its own name with its ink, and what was written is saved with the note`, await until(() => drawn(`${name}.famd`) >= 1 && old(`${name}.famd`, name) === 0, 'the ink', 30_000).then(() => true, () => false) && hash(bytes(`${name} (PDF).famd`)) === hash(LATE[name].famd), `${fs.readdirSync(profile.vault).filter((file) => file.startsWith(name)).join()}; ${drawn(`${name}.famd`)} strokes`)
   }
+
+  // Ink nobody but the user can have made, that reaches the page on another way than a finished stroke: it is refused like any other,
+  // never dropped as "nothing changed here".
+  const arrives = (name) => { for (const kind of ['pdf', 'famd']) fs.writeFileSync(inVault(`${name}.${kind}`), LATE[name][kind]) }
+  /** `sentence`: how it is said. Closing the app asks, and once the PDF has another name the ink is saved. */
+  const staysUnsaved = async (name, what, sentence) => {
+    const said = await until(() => page.locator('.toast', { hasText: sentence }).filter({ hasText: `„${name}“` }).count(), 'the sentence', 15_000).then(() => true, () => false)
+    ok(`${what}: it says that it is not saved yet`, said, (await toasts()).slice(0, 300))
+    await shot(`unsaved-${name}`)
+    ok(`${what}: the ink of the PDF keeps every byte`, hash(bytes(`${name}.famd`)) === hash(LATE[name].famd))
+    // Dropped without a word: the app would close here, and the rest of this check with it.
+    if (said) await page.evaluate(() => { void window.fanotes.requestClose() })
+    const question = page.locator('.dialog-frame:has(#fanotes-unsaved-title), [aria-labelledby="fanotes-unsaved-title"]').first()
+    const asked = await question.waitFor({ timeout: said ? 30_000 : 1 }).then(() => question.innerText(), () => '')
+    ok(`${what}: closing the app asks and names the note`, asked.includes(name), asked.replace(/\s+/gu, ' ').slice(0, 200))
+    if (asked) await question.getByRole('button', { name: 'Abbrechen', exact: true }).last().click()
+    const renamed = await call('renameEntry', `${name}.pdf`, `${name} (PDF).pdf`)
+    ok(`${what}: saved with the note once the name is free, beside the ink the note had`, await until(() => drawn(`${name}.famd`) === 1 && old(`${name}.famd`, name) === OLD, 'the ink', 40_000).then(() => true, () => false) && hash(bytes(`${name} (PDF).famd`)) === hash(LATE[name].famd), `${renamed.error ?? ''} ${fs.readdirSync(profile.vault).filter((file) => file.startsWith(name)).join()}; ${drawn(`${name}.famd`)} strokes`)
+  }
+  // The second pane is left while a dot waits for its second tap: its board closes at once.
+  await row('Vorn.md').click()
+  await page.waitForFunction(() => document.querySelector('.note-tab.active')?.textContent?.includes('Vorn'), null, { timeout: 20_000 })
+  await row('Punkt.md').click({ modifiers: ['Shift'] })
+  await page.locator('.split-pane .cm-content').first().click()
+  if (!await page.locator('.split-pane .lw-drawing-board.is-input-active').count()) await page.locator('button[aria-label="Stift"]').first().click()
+  await page.locator('.split-pane .lw-drawing-board.is-input-active').first().waitFor({ timeout: 20_000 })
+  await sleep(1500)
+  {
+    const box = await page.locator('.split-pane').first().boundingBox()
+    const front = await page.locator('.note-tab.active .note-tab-main').first().boundingBox()
+    arrives('Punkt')
+    // The pen asks whose the name is, and has begun before the answer.
+    await pen('mousePressed', box.x + 200, box.y + 300)
+    await sleep(120)
+    await pen('mouseReleased', box.x + 200, box.y + 300)
+    for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x: front.x + 20, y: front.y + front.height / 2, button: 'left', clickCount: 1 })
+  }
+  await staysUnsaved('Punkt', 'a dot in the second pane, which is left at once', 'ist noch nicht gespeichert')
+  // Drawn while the page of the note is still not read after ten seconds.
+  holdReads(true)
+  await row('Langsam.md').click()
+  await page.waitForFunction(() => document.querySelector('.note-tab.active')?.textContent?.includes('Langsam'), null, { timeout: 20_000 })
+  await page.locator('button[aria-label="Stift"]').first().click()
+  await page.locator('.lw-draw-notice', { hasText: 'wird noch geladen' }).first().waitFor({ timeout: 15_000 })
+  await stroke()
+  await sleep(300)
+  arrives('Langsam')
+  await sleep(1200)
+  await page.evaluate(() => { window.__beautifyTest = true })
+  holdReads(false)
+  await staysUnsaved('Langsam', 'drawn before the page was read', unsaved)
+  ok('drawn before the page was read: it is on the page the whole time', await page.evaluate(() => window.__beautifyStrokes?.().length) === OLD + 1)
 
   // ---- 5. a PDF with pasted pictures and nothing drawn -------------------------------------------------------------------
   const paste = async (file) => {
