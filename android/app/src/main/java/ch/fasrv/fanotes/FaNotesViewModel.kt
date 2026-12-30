@@ -206,12 +206,11 @@ private const val MANAGED_RETRY_MS = 5_000L
 private const val MANAGED_RETRY_MAX_MS = 300_000L
 /** How long a change of the folder waits for the saves that run (a folder on a network drive may not answer). */
 private const val SWITCH_WAIT_MS = 15_000L
-/** Shown when a save fails for a reason that has no friendlier text. */
 /** How long somebody waits for a picture's record before it is said, and how often it is said again. */
 private const val SHEET_WAIT_MS = 3_000L
 private const val SHEET_WAIT_AGAIN_MS = 15_000L
 internal const val SHEET_WAITS_NOTICE = "Der Platz eines Bildes wird noch gespeichert, aber der Speicher antwortet nicht. So lange bleibt die Notiz offen."
-
+/** Shown when a save fails for a reason that has no friendlier text. */
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
 internal const val PHOTO_IMPOSSIBLE_NOTICE = "Das Foto kann nicht aufgenommen werden. Schaffe zuerst Speicherplatz."
 private const val PHOTO_WAITS_NOTICE = "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist."
