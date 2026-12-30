@@ -493,7 +493,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (pictureFree) ink.pageStep(next) else { ink.replace(next); pageSteps.clear() }
         if (editor != null && boxesBefore != null) {
             // Undo and redo of this step put the boxes back or move them again.
-            if (pictureFree) pageSteps.add(ink.undoStamp, PageStep(BoxSide(SheetFrame(before), boxesBefore), BoxSide(SheetFrame(next), editor.fields)), ink::holds)
+            if (pictureFree) pageSteps.add(ink.undoStamp, PageStep(pageSteps.now(SheetFrame(before), boxesBefore), BoxSide(SheetFrame(next), editor.fields)), ink::holds)
             // The boxes are already on the new sheet: the sheet-grow rule must not move them a second time.
             rememberSheet(next)
         }
@@ -767,18 +767,20 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 if (left != frame) editor.withBoxes(now.map { placedOn(it, BoxPlace.of(it, left), frame) })
             } else if (back) {
                 spare = step.made.filter { made -> editor.field(made.id)?.let { made.untouched(it, left) } == true }.map { it.id }
-                val places = step.boxes(now, back = true, left, frame)
+                val side = pageSteps.now(left, now)
+                val places = step.boxes(now, side, back = true, frame)
                 step.made = step.made.map { made -> editor.field(made.id)?.let { made.seen(it, left) } ?: made }
-                step.after = BoxSide(left, now)
-                editor.withBoxes(places)
+                step.after = side
+                editor.withBoxes(places.fields)
                 spare.forEach { if (selectedTextField == it) selectedTextField = null; editor.delete(it) }
-                step.before = BoxSide(frame, editor.fields)
+                step.before = places.later(frame, editor.fields).also(pageSteps::left)
             } else {
-                val places = step.boxes(now, back = false, left, frame)
-                step.before = BoxSide(left, now)
-                editor.withBoxes(places)
+                val side = pageSteps.now(left, now)
+                val places = step.boxes(now, side, back = false, frame)
+                step.before = side
+                editor.withBoxes(places.fields)
                 for (made in step.made) editor.putBack(placedOn(made.last, made.place, frame))
-                step.after = BoxSide(frame, editor.fields)
+                step.after = places.later(frame, editor.fields).also(pageSteps::left)
             }
             // The boxes are on this sheet already: the sheet-grow rule must not move them again.
             rememberSheet(to)

@@ -18,8 +18,9 @@ data class BoxPlace(val left: Double, val top: Double, val width: Double) {
 
     companion object {
         private const val NEAR = 0.5
+        /** Not held to the sheet's end: a box folded away may lie below the short sheet, and that is its place all the same. */
         fun of(field: NoteTextField, frame: SheetFrame) =
-            BoxPlace(field.x * frame.width - frame.originX, noteTextFieldTopPx(field, frame.width, frame.height) - frame.originY, field.width * frame.width)
+            BoxPlace(field.x * frame.width - frame.originX, (field.aspect?.let { field.y * it * frame.width } ?: noteTextFieldTopPx(field, frame.width, frame.height)) - frame.originY, field.width * frame.width)
     }
 }
 
@@ -43,11 +44,21 @@ private const val MAX_WIDTH = 0.92
 /** A box is never narrower or wider than a share of the sheet: this one as the sheet [frame] alone leaves it. */
 private fun BoxPlace.heldBy(frame: SheetFrame) = copy(width = width.coerceIn(MIN_WIDTH * frame.width, MAX_WIDTH * frame.width))
 
-/** The text boxes as they lay on one side of a step. */
-class BoxSide(val frame: SheetFrame, fields: List<NoteTextField>) {
+/**
+ * The text boxes as they lay on one side of a step. [tops]: the true height of those that could only be shown elsewhere, because
+ * there is no such place on this page. Undo and redo reckon with the true one, so the way through a short page loses nothing.
+ */
+class BoxSide(val frame: SheetFrame, val fields: List<NoteTextField>, private val tops: Map<String, Double> = emptyMap()) {
     private val byId = fields.associateBy { it.id }
     fun field(id: String): NoteTextField? = byId[id]
-    fun place(id: String): BoxPlace? = byId[id]?.let { BoxPlace.of(it, frame) }
+    fun shown(id: String): BoxPlace? = byId[id]?.let { BoxPlace.of(it, frame) }
+    fun place(id: String): BoxPlace? = shown(id)?.let { shown -> tops[id]?.let { shown.copy(top = it) } ?: shown }
+
+    /** The boxes [fields] on this same page, later: one still shown at the height it was given here has its true one, too. */
+    fun later(frame: SheetFrame, fields: List<NoteTextField>) = BoxSide(frame, fields, tops.filterKeys { id ->
+        val now = fields.firstOrNull { it.id == id } ?: return@filterKeys false
+        abs(BoxPlace.of(now, frame).top - shown(id)!!.top) < 0.5
+    })
 }
 
 /**
@@ -71,24 +82,29 @@ class PageStep(var before: BoxSide, var after: BoxSide) {
     }
 
     /**
-     * [now], the boxes on a page of [from], as they lie on the other side of the step, on a page of [to]. A box both sides know
+     * [now], the boxes [fields] as they lie on the other side of the step, on a page of [to]. A box both sides know
      * goes where it was there, moved by what the user has moved it since; every other one keeps its place on the paper.
      * Also one that is folded away now: it can have been moved while its section was open.
      */
-    fun boxes(now: List<NoteTextField>, back: Boolean, from: SheetFrame, to: SheetFrame): List<NoteTextField> {
+    fun boxes(fields: List<NoteTextField>, now: BoxSide, back: Boolean, to: SheetFrame): BoxSide {
+        val from = now.frame
+        val tops = HashMap<String, Double>()
+        fun placed(field: NoteTextField, place: BoxPlace) = placedOn(field, place, to).also {
+            if (abs(BoxPlace.of(it, to).top - place.top) > 1e-3) tops[field.id] = place.top
+        }
         val left = if (back) after else before
         val goal = if (back) before else after
-        return now.map { field ->
+        return BoxSide(to, fields.map { field ->
             val was = left.place(field.id)
             val there = goal.field(field.id)
-            val place = BoxPlace.of(field, from)
-            if (was == null || there == null) return@map if (from == to) field else placedOn(field, place, to)
+            val place = now.place(field.id)!!
+            if (was == null || there == null) return@map if (from == to && place == now.shown(field.id)) field else placed(field, place)
             val target = goal.place(field.id)!!
             val still = place.near(was)
-            if (still && goal.frame == to) return@map field.copy(x = there.x, y = there.y, width = there.width, aspect = there.aspect)
+            if (still && goal.frame == to) return@map field.also { if (target != goal.shown(field.id)) tops[field.id] = target.top }.copy(x = there.x, y = there.y, width = there.width, aspect = there.aspect)
             val wider = place.width - was.heldBy(from).width
-            placedOn(field, if (still) target else BoxPlace(target.left + place.left - was.left, target.top + place.top - was.top, target.width + wider), to)
-        }
+            placed(field, if (still) target else BoxPlace(target.left + place.left - was.left, target.top + place.top - was.top, target.width + wider))
+        }, tops)
     }
 }
 
@@ -100,7 +116,14 @@ class PageSteps {
     private val steps = LinkedHashMap<Long, PageStep>()
 
     operator fun get(id: Long): PageStep? = steps[id]
-    fun clear() = steps.clear()
+    fun clear() { steps.clear(); shown = null }
+
+    /** The boxes as the last step, undo or redo left them. */
+    private var shown: BoxSide? = null
+    fun left(side: BoxSide) { shown = side }
+
+    /** The boxes [fields] as they lie now, with their true heights. */
+    fun now(frame: SheetFrame, fields: List<NoteTextField>): BoxSide = shown?.later(frame, fields) ?: BoxSide(frame, fields)
 
     /**
      * The new step [id]. Those the ink no longer [holds] go: a new step or stroke ended their redo, or the ink history let go
@@ -109,5 +132,6 @@ class PageSteps {
     fun add(id: Long, step: PageStep, holds: (Long) -> Boolean) {
         steps.keys.removeAll { !holds(it) }
         steps[id] = step
+        shown = step.after
     }
 }
