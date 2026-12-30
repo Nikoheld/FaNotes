@@ -99,6 +99,17 @@ class InkSession(document: InkDocument) {
     /** The list the latest rub left; another one on the page may hold strokes [eraseOrder] does not know yet. */
     private var eraseLeft: List<InkStroke>? = null
     private var eraseStep = 0L
+    /** The page and the counters at the start of the running erase ([beginErase]). */
+    private var eraseStart: EraseStart? = null
+    /**
+     * Set while [redo] is set aside: the running erase rubbed something out, and it may turn out to be a palm. Then [cancelErase]
+     * gives the redo back, but only on the very page the erase began on; anything else that happens ends it for good.
+     */
+    private var setAside: EraseStart? = null
+    /** Palms whose step is gone without a trace: [changeCount] does not count them, their ids are never used again. */
+    private var forgotten = 0L
+
+    private class EraseStart(val page: InkDocument, val stamp: Long, val changes: Long)
 
     private class RubbedOut(val stroke: InkStroke, val page: InkDocument)
 
@@ -115,9 +126,16 @@ class InkSession(document: InkDocument) {
     var lastDelta: InkDelta? = null
         private set
     val canUndo get() = pendingBefore != null || undo.isNotEmpty()
-    val canRedo get() = redo.isNotEmpty()
+    val canRedo get() = redo.isNotEmpty() && setAside == null
+    /** The running erase has rubbed something out, and [cancelErase] would give the redo back. Until then [canRedo] is false. */
+    val redoSetAside: Boolean get() = setAside != null
     /** Id of the newest undo entry (0: none). It changes with every new change, undo and redo. */
     val undoStamp: Long get() = if (pendingBefore != null) pendingId else undo.lastOrNull()?.id ?: 0L
+
+    /** The page before the newest undo step when that step put another whole page in place (a section edit); right after a redo of it, the page left. */
+    internal val pageBehind: InkDocument? get() = if (pendingBefore != null) null else undo.lastOrNull()?.swap?.document
+    /** Right after an undo of such a step: the page that was left. */
+    internal val pageAhead: InkDocument? get() = redo.lastOrNull()?.swap?.document
 
     /** Undo steps held right now (tests and diagnostics). */
     val undoDepth: Int get() = undo.size + (if (pendingBefore != null) 1 else 0)
@@ -129,8 +147,11 @@ class InkSession(document: InkDocument) {
     fun holds(id: Long): Boolean = (pendingBefore != null && id == pendingId) ||
         undo.binarySearchBy(id) { it.id } >= 0 || redo.binarySearchBy(-id) { -it.id } >= 0
 
-    /** Count of changes pushed so far; a new change also empties the redo list. */
-    val changeCount: Long get() = nextUndoId - 1
+    /**
+     * Count of changes pushed so far; a new change also empties the redo list. When [cancelErase] gives the redo back, the count
+     * is the one before the erase again: other histories compare it to know whether their own redo still belongs to this page.
+     */
+    val changeCount: Long get() = nextUndoId - 1 - forgotten
     /** Counts [replace] calls: each one starts a new history. */
     var generation: Long = 0
         private set
@@ -153,6 +174,7 @@ class InkSession(document: InkDocument) {
         selection = emptySet()
         undo.clear()
         redo.clear()
+        setAside = null
         historyBytes = 0L
         folded = null
         pendingBefore = null
@@ -179,8 +201,7 @@ class InkSession(document: InkDocument) {
         val swap = PageSwap(document, frameLog.toList())
         val step = InkChange(nextUndoId++, IntArray(0), emptyArray(), frameLog.size, IntArray(0), emptyArray(), frameLog.size, swap)
         swap.bytes = pageSwapBytes(swap.document, next)
-        for (change in redo) historyBytes -= change.bytes
-        redo.clear()
+        dropRedo()
         undo.addLast(step)
         historyBytes += step.bytes
         trimHistory()
@@ -222,8 +243,7 @@ class InkSession(document: InkDocument) {
         // The very same list holds no stroke more.
         swap.bytes = if (same) 64L else pageSwapBytes(before, next)
         val step = InkChange(nextUndoId++, IntArray(0), emptyArray(), frameLog.size, IntArray(0), emptyArray(), frameLog.size, swap)
-        for (change in redo) historyBytes -= change.bytes
-        redo.clear()
+        dropRedo()
         undo.addLast(step)
         historyBytes += step.bytes
         document = next.copy(updatedAt = maxOf(before.updatedAt, next.updatedAt))
@@ -297,6 +317,11 @@ class InkSession(document: InkDocument) {
         a is JsonValue.Arr && b is JsonValue.Arr -> a.items.size == b.items.size && a.items.indices.all { sameJson(a.items[it], b.items[it]) }
         else -> a == b
     }
+
+    /** The same page but for its edit time: the same strokes, by id and content, in the same order, and nothing else changed. */
+    private fun samePage(a: InkDocument, b: InkDocument) = a.strokes.size == b.strokes.size &&
+        a.strokes.indices.all { val one = a.strokes[it]; val other = b.strokes[it]; one === other || (one.key == other.key && one == other) } &&
+        sameSheet(a, b) && a.title == b.title && a.paperStyle == b.paperStyle && a.opaqueStrokes == b.opaqueStrokes && sameJson(a.extras, b.extras)
 
     private fun sameSheet(a: InkDocument, b: InkDocument) =
         a.sourceWidth == b.sourceWidth && a.sourceHeight == b.sourceHeight && a.originX == b.originX && a.originY == b.originY
@@ -594,10 +619,18 @@ class InkSession(document: InkDocument) {
     fun beginErase() {
         endErase()
         erasing = true
+        eraseStart = EraseStart(document, undoStamp, changeCount)
     }
 
+    /** The erase is over and meant: a redo it set aside is gone, as after every change. */
     fun endErase() {
+        dropSetAsideRedo()
+        forgetErase()
+    }
+
+    private fun forgetErase() {
         erasing = false
+        eraseStart = null
         eraseCheckpoint = false
         eraseCarry = null
         rubbedOut.clear()
@@ -611,6 +644,7 @@ class InkSession(document: InkDocument) {
      * Ends an eraser gesture that was none (a palm): what it took comes back, and nothing else changes. Its own undo step is taken
      * back while it is the latest one. When something else changed the page meanwhile, only the strokes it took are put back, as a
      * step of their own. False when nothing had to come back: then undo would take back somebody's last work.
+     * On exactly the page the erase began on, with nothing else done since, the redo of before is there again.
      */
     fun cancelErase(now: String): Boolean {
         if (rubbedOut.isNotEmpty() && document.strokes !== eraseLeft) learnEraseOrder(document.strokes)
@@ -618,13 +652,22 @@ class InkSession(document: InkDocument) {
         val pieces = rubbedPieces.keys.toSet()
         val order = eraseOrder
         val step = eraseStep
-        endErase()
+        val start = setAside
+        forgetErase()
         if (lost.isEmpty()) return false
-        if (undoStamp == step && undo()) {
+        if (undoStamp == step && takeBack()) {
             // A palm's rubbing is no work to do again either.
             redo.removeLastOrNull()?.let { historyBytes -= it.bytes }
+            if (start != null) {
+                // The budget may have taken the redo meanwhile.
+                if (setAside === start && undoStamp == start.stamp && changeCount == start.changes + 1 && samePage(document, start.page)) {
+                    setAside = null
+                    forgotten++
+                } else dropRedo()
+            }
             return true
         }
+        dropSetAsideRedo()
         val page = document
         val left = page.strokes.filter { it.key !in pieces }
         val there = left.mapTo(HashSet()) { it.key }
@@ -739,7 +782,10 @@ class InkSession(document: InkDocument) {
         }
         if (next == null) return false
         if (!eraseCheckpoint) {
-            pushUndo()
+            // The first it takes: until the erase ends nobody knows whether it was a palm.
+            val start = eraseStart?.takeIf { eraseStep == 0L && redo.isNotEmpty() && it.page === document && it.stamp == undoStamp && it.changes == changeCount }
+            pushUndo(keepRedo = start != null)
+            setAside = start
             eraseCheckpoint = true
             if (eraseStep == 0L) eraseStep = undoStamp
         }
@@ -881,6 +927,11 @@ class InkSession(document: InkDocument) {
     }
 
     fun undo(): Boolean {
+        dropSetAsideRedo()
+        return takeBack()
+    }
+
+    private fun takeBack(): Boolean {
         closeStep()
         val change = undo.removeLastOrNull() ?: return false
         change.swap?.let { swap ->
@@ -900,6 +951,7 @@ class InkSession(document: InkDocument) {
     }
 
     fun redo(): Boolean {
+        if (setAside != null) return false
         closeStep()
         val change = redo.removeLastOrNull() ?: return false
         change.swap?.let { swap ->
@@ -917,20 +969,29 @@ class InkSession(document: InkDocument) {
         return true
     }
 
-    private fun pushUndo() {
+    private fun pushUndo(keepRedo: Boolean = false) {
         moveCheckpoint = false
         closeStep()
         pendingBefore = document.strokes
         pendingEpoch = frameLog.size
         pendingId = nextUndoId++
+        if (!keepRedo) dropRedo()
+    }
+
+    private fun dropRedo() {
         for (change in redo) historyBytes -= change.bytes
         redo.clear()
+        setAside = null
     }
+
+    /** The owner changed something beside the ink (a text box): a redo that is set aside does not come back. */
+    fun dropSetAsideRedo() { if (setAside != null) dropRedo() }
 
     /** Forgets every undo and redo step; returns false (nothing was undone). */
     private fun dropHistory(): Boolean {
         undo.clear()
         redo.clear()
+        setAside = null
         historyBytes = 0L
         folded = null
         pendingBefore = null
@@ -967,6 +1028,8 @@ class InkSession(document: InkDocument) {
     private fun trimHistory() {
         shareFolded()
         countFolded()
+        // Work that is there goes before work that may come back.
+        if (historyBytes > HISTORY_BUDGET_BYTES) dropSetAsideRedo()
         // The newest step always stays, however large (clearing a big page must be undoable).
         while (undo.size > 1 && (historyBytes > HISTORY_BUDGET_BYTES || undo.size > MAX_UNDO_STEPS)) {
             historyBytes -= undo.removeFirst().bytes

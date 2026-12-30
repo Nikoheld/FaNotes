@@ -5,7 +5,9 @@ import android.os.Looper
 import android.view.MotionEvent
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.desk.BoxPlace
 import ch.fasrv.fanotes.desk.NoteTextField
+import ch.fasrv.fanotes.desk.SheetFrame
 import ch.fasrv.fanotes.desk.noteTextFieldTopPx
 import ch.fasrv.fanotes.famd.isoNow
 import ch.fasrv.fanotes.ink.HiddenSectionInk
@@ -21,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -177,6 +180,45 @@ class SectionUndoTest {
     private fun NoteEditorController.dragBox(id: String, top: Double, x: Double = 0.4) { moveTextField(id, ch.fasrv.fanotes.desk.NoteLinkPoint(1, x, top / doc().sourceHeight)); assertEquals(px(top), topOf(id)) }
     private fun NoteEditorController.topOf(id: String) = boxes().single { it[0] == id }[2] as Long
 
+    @Test fun aBoxDraggedOutOfAnOpenedSectionStaysOnShow() {
+        for (top in listOf(20.0, 1500.0)) {
+            val name = "Out${top.toInt()}"
+            val editor = open(name, two(), listOf(box("in", 0.3, "in"), box("low", 0.8, "low")))
+            val low = editor.topOf("low")
+            editor.toggleSection("a"); val step = low - editor.topOf("low")
+            assertTrue(step > 0); assertEquals(1, editor.boxes().size)
+            editor.toggleSection("a")
+            editor.dragBox("in", top)
+            val open = editor.page()
+            editor.undo()
+            assertEquals("undo", if (top == 20.0) 20L else 1500 - step, editor.topOf("in"))
+            val folded = editor.page()
+            editor.redo(); assertEquals("redo", open, editor.page())
+            editor.undo(); assertEquals("undo again", folded, editor.page())
+            val again = reopen(editor, name)
+            assertEquals("reopened", folded, again.page())
+            again.toggleSection("a"); assertEquals("opened by hand", open.first, again.page().first)
+        }
+    }
+
+    @Test fun aBoxMovedAfterAStepKeepsItsMove() {
+        val editor = open("Moved", two(), listOf(box("a", 0.8, "a"), box("b", 0.85, "b"), box("c", 0.9, "c")))
+        val before = editor.topOf("c")
+        editor.placeSection(0.6, false)
+        val step = editor.topOf("c") - before
+        assertTrue(step > 0)
+        editor.dragBox("a", 1700.0); editor.dragBox("b", 200.0)
+        val moved = editor.page()
+        editor.undo()
+        assertEquals(listOf(1700 - step, 200L, before), listOf("a", "b", "c").map { editor.topOf(it) })
+        editor.redo(); assertEquals(moved, editor.page())
+        editor.undo(); editor.dragBox("a", 300.0); editor.dragBox("b", 1400.0)
+        editor.redo()
+        assertEquals(listOf(300L, 1400 + step, before + step), listOf("a", "b", "c").map { editor.topOf(it) })
+        val last = editor.page()
+        assertEquals(last, reopen(editor, "Moved").page())
+    }
+
     @Test fun aBoxDraggedToItsNarrowestOrWidestKeepsThatWidth() {
         for ((index, width) in listOf(0.5, 0.05, 1.0).withIndex()) {
             val editor = open("Width$index", two(), listOf(box("low", 0.8, "low")))
@@ -327,7 +369,7 @@ class SectionUndoTest {
     // ---- a hand that rubs ------------------------------------------------------------------------------------------------
 
     /** A finger that rubs on the open note's sheet, as the view gets it. */
-    private inner class Rubbing(val editor: NoteEditorController) {
+    private inner class Rubbing(val editor: NoteEditorController, val tool: Int = MotionEvent.TOOL_TYPE_FINGER) {
         val view = CompanionInkView(ApplicationProvider.getApplicationContext<Application>(), editor.session!!, editor::inkChanged).also {
             it.onPenDown = editor::penDown
             it.eraser = true
@@ -338,7 +380,7 @@ class SectionUndoTest {
         private var at = 0f to 0f
         fun send(action: Int, to: Pair<Float, Float> = at) {
             at = to; time += 8
-            val event = MotionEvent.obtain(1_000_000L, time, action, 1, arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }),
+            val event = MotionEvent.obtain(1_000_000L, time, action, 1, arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = tool }),
                 arrayOf(MotionEvent.PointerCoords().apply { x = to.first; y = to.second; pressure = 0.5f }), 0, 0, 1f, 1f, 0, 0, 0x4002, 0)
             view.onTouchEvent(event)
             event.recycle()
@@ -392,14 +434,116 @@ class SectionUndoTest {
         editor.redo()
         assertEquals(after, editor.page())
         editor.undo()
-        // Rubbing ends the redo, as every change of the ink does, also when it is taken back.
+        // The rubbing is taken back, and the redo of before goes through.
         hand.rub()
+        assertTrue(editor.canRedo)
         editor.redo()
-        assertEquals(before, editor.page())
+        assertEquals(after, editor.page())
         assertFalse(editor.canRedo)
         hand.send(MotionEvent.ACTION_UP)
-        assertEquals(before, editor.page())
-        assertEquals(before, reopen(editor, "RubUndo").page())
+        assertEquals(after, editor.page())
+        assertEquals(after, reopen(editor, "RubUndo").page())
+    }
+
+    /** Undone steps wait while a palm rubs, and their text boxes and the box of a title with them. */
+    @Test fun aRedoThatOutlivesAPalmBringsTheTextBoxesAlong() {
+        for (tap in listOf(true, false)) {
+            val name = "PalmRedo$tap"
+            val editor = open(name, two(), listOf(box("in", 0.3, "Drin"), box("low", 0.8, "Low")))
+            val pages = mutableListOf(editor.page())
+            for (act in listOf<NoteEditorController.() -> Unit>({ dragSection("b", 0.01, 0.0) }, { removeSection("a") }, { toggleSection("b") })) { editor.act(); pages += editor.page() }
+            for (at in 2 downTo 0) { editor.undo(); assertEquals(pages[at], editor.page()) }
+            for (at in 1..3) {
+                val hand = Rubbing(editor)
+                hand.rub()
+                assertTrue("the button while the palm rubs", editor.canRedo)
+                // Redo tapped while it rubs, or after the system took the palm away.
+                if (!tap) { hand.send(MotionEvent.ACTION_CANCEL); assertEquals(pages[at - 1], editor.page()); assertTrue(editor.canRedo) }
+                editor.redo()
+                assertEquals("redo to $at", pages[at], editor.page())
+                hand.send(MotionEvent.ACTION_UP)
+                assertEquals("the hand leaves at $at", pages[at], editor.page())
+            }
+            assertFalse(editor.canRedo)
+            assertEquals(pages.last(), reopen(editor, name).page())
+        }
+    }
+
+    /**
+     * A save while the palm rubs writes the rubbed page. With the palm taken back the session counts as before it: that may not
+     * make the note count as saved, nor the older save, whether it had ended or was still being written then.
+     */
+    @Test fun aSaveWhileAPalmRubsIsNotTakenForThePageAfterIt() {
+        for (running in listOf(false, true)) for (tap in listOf(true, false)) {
+            val name = "PalmSave$running$tap"
+            val editor = open(name, two(), listOf(box("low", 0.8, "Low")))
+            fun onDisk() = runBlocking { model.graph.store.readNote("$name.md") }.document.strokes.map { it.points.size }
+            fun shown() = editor.doc().strokes.map { it.points.size }
+            editor.toggleSection("a")
+            val folded = editor.page()
+            editor.undo()
+            assertTrue(runBlocking { editor.save() })
+            assertFalse(editor.dirty)
+            val page = editor.page(); val counts = editor.session!!.let { it.undoStamp to it.changeCount }
+            val hand = Rubbing(editor)
+            hand.rub()
+            assertTrue(editor.dirty)
+            val rubbed = shown()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+            val entered = CountDownLatch(1); val go = CountDownLatch(1)
+            var done = false
+            if (running) {
+                editor.beforeSave = { entered.countDown(); go.await(30, TimeUnit.SECONDS) }
+                scope.launch { editor.save(); done = true }
+                val end = System.currentTimeMillis() + 20_000
+                while (entered.count > 0 && System.currentTimeMillis() < end) { idle(); Thread.sleep(5) }
+                assertEquals(0L, entered.count)
+                editor.beforeSave = {}
+            } else {
+                assertTrue(runBlocking { editor.save() })
+                assertFalse(editor.dirty)
+                assertEquals(rubbed, onDisk())
+            }
+            if (tap) editor.redo() else hand.send(MotionEvent.ACTION_CANCEL)
+            val wanted = if (tap) folded else page
+            assertEquals(wanted, editor.page())
+            if (!tap) assertEquals(counts, editor.session!!.let { it.undoStamp to it.changeCount })
+            if (running) {
+                go.countDown()
+                val end = System.currentTimeMillis() + 20_000
+                while (!done && System.currentTimeMillis() < end) { idle(); Thread.sleep(5) }
+                assertTrue(done)
+                assertEquals("the save that was running", rubbed, onDisk())
+            }
+            assertTrue("$name: the page is not on the disk yet", editor.dirty)
+            assertTrue(runBlocking { editor.save() })
+            assertFalse(editor.dirty)
+            assertEquals(shown(), onDisk())
+            assertEquals(wanted, editor.page())
+            // The other way round: a redo after that save is an edit too.
+            if (!tap) { editor.redo(); assertEquals(folded, editor.page()); assertTrue(editor.dirty) }
+            hand.send(MotionEvent.ACTION_UP)
+            scope.cancel()
+            assertEquals(folded, reopen(editor, name).page())
+        }
+    }
+
+    @Test fun rubbingThatIsMeantAndATextBoxChangedMeanwhileEndTheRedo() {
+        fun undone(name: String) = open(name, two(), listOf(box("low", 0.8, "Low"))).also { it.toggleSection("a"); it.undo(); assertTrue(it.canRedo) }
+        // The finger lifts: it was the eraser.
+        undone("Meant").let { editor -> Rubbing(editor).run { rub(); send(MotionEvent.ACTION_UP) }; assertFalse(editor.canRedo); val page = editor.page(); editor.redo(); assertEquals(page, editor.page()) }
+        // A pen is no palm: what it takes stays taken, so the button is off at once.
+        undone("Pen").let { editor -> val pen = Rubbing(editor, MotionEvent.TOOL_TYPE_STYLUS); pen.rub(); assertFalse(editor.canRedo); pen.send(MotionEvent.ACTION_UP); assertFalse(editor.canRedo) }
+        // Text typed in a box while the palm rubs.
+        undone("Typed").let { editor ->
+            val hand = Rubbing(editor)
+            hand.rub()
+            editor.setTextFieldText("low", "Neu")
+            assertFalse(editor.canRedo)
+            hand.send(MotionEvent.ACTION_CANCEL)
+            assertFalse(editor.canRedo)
+            val page = editor.page(); editor.redo(); assertEquals(page, editor.page()); assertTrue("Neu" in editor.words())
+        }
     }
 
     /** Rubbing that has ended is an edit like any other. */

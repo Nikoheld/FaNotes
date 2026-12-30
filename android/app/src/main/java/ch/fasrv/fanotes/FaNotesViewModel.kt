@@ -206,6 +206,10 @@ private const val MANAGED_RETRY_MS = 5_000L
 private const val MANAGED_RETRY_MAX_MS = 300_000L
 /** How long a change of the folder waits for the saves that run (a folder on a network drive may not answer). */
 private const val SWITCH_WAIT_MS = 15_000L
+/** How long somebody waits for a picture's record before it is said, and how often it is said again. */
+private const val SHEET_WAIT_MS = 3_000L
+private const val SHEET_WAIT_AGAIN_MS = 15_000L
+internal const val SHEET_WAITS_NOTICE = "Der Platz eines Bildes wird noch gespeichert, aber der Speicher antwortet nicht. So lange bleibt die Notiz offen."
 /** Shown when a save fails for a reason that has no friendlier text. */
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
 internal const val PHOTO_IMPOSSIBLE_NOTICE = "Das Foto kann nicht aufgenommen werden. Schaffe zuerst Speicherplatz."
@@ -914,6 +918,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val saves = ch.fasrv.fanotes.desk.savesBeforeOpen(replacesChangedFile)
                 // The same note again is only read once its work is in the file: a recovery copy would be left behind.
                 if (saves) if (open.value?.path == path) saveNow() else saveToLeave()
+                sheetsWritten()
                 val leaving = open.value?.path
                 val revision = editRevision
                 val read = withContext(noteIo) { hold.take(); readForPane(path, shown = leaving == path) }
@@ -2427,6 +2432,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * fresh copy with all of the work is stored, it may be left. Throws when the note has to stay.
      */
     private suspend fun saveToLeave() {
+        sheetsWritten()
         try {
             saveNow()
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -3051,6 +3057,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun flushSplitNow() {
+        sheetsWritten()
         splitSaveJob?.cancel()
         splitSaveGeneration += 1
         var rounds = 0
@@ -3623,7 +3630,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         saveMutex.withLock {
                             splitSaveMutex.withLock {
                                 // An edit made while the note was written: write it first, then try again.
-                                if (dirty || splitUnsaved.value || queuedListSaves > 0) return@withLock false
+                                if (dirty || splitUnsaved.value || queuedListSaves > 0 || sheetWrites > 0) return@withLock false
                                 // An edit that no storage takes would be gone with the screen.
                                 if (homeworkCopy.onlyOnScreen() || calendarCopy.onlyOnScreen()) return@withLock null
                                 saveJob?.cancel()
@@ -3785,8 +3792,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             // An undone section edit (insert, fold, unfold) puts the text boxes it moved back as well.
-            sectionBoxHistory().undo(stamp)?.let(::restoreTextBoxPlaces)
-            sectionPictureHistory().undo(stamp)?.let(::restoreSheetPlacements)
+            sectionBoxHistory().undo(stamp, session, noteTextFields.value)?.let(::restoreTextBoxPlaces)
+            sectionPictureHistory().undo(stamp, session, placedSheets())?.let(::restoreSheetPlacements)
             noteChanged()
         }
     }
@@ -3815,8 +3822,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 showNoteParts(joined.first, joined.second)
                 return
             }
-            sectionBoxHistory().redo(session.undoStamp)?.let(::restoreTextBoxPlaces)
-            sectionPictureHistory().redo(session.undoStamp)?.let(::restoreSheetPlacements)
+            sectionBoxHistory().redo(session.undoStamp, session, noteTextFields.value)?.let(::restoreTextBoxPlaces)
+            sectionPictureHistory().redo(session.undoStamp, session, placedSheets())?.let(::restoreSheetPlacements)
             noteChanged()
         }
     }
@@ -3886,16 +3893,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (!splitSession.canUndo) return
         val stamp = splitSession.undoStamp
         if (!splitSession.undo()) return
-        splitSectionBoxHistory().undo(stamp)?.let(::restoreSplitTextBoxPlaces)
-        splitSectionPictureHistory().undo(stamp)?.let(::restoreSplitSheetPlacements)
+        splitSectionBoxHistory().undo(stamp, splitSession, splitTextFields())?.let(::restoreSplitTextBoxPlaces)
+        splitSectionPictureHistory().undo(stamp, splitSession, splitSheets)?.let(::restoreSplitSheetPlacements)
         splitCanvasToken.value += 1
         splitChanged()
     }
 
     fun redoSplit() {
         if (!splitSession.canRedo || !splitSession.redo()) return
-        splitSectionBoxHistory().redo(splitSession.undoStamp)?.let(::restoreSplitTextBoxPlaces)
-        splitSectionPictureHistory().redo(splitSession.undoStamp)?.let(::restoreSplitSheetPlacements)
+        splitSectionBoxHistory().redo(splitSession.undoStamp, splitSession, splitTextFields())?.let(::restoreSplitTextBoxPlaces)
+        splitSectionPictureHistory().redo(splitSession.undoStamp, splitSession, splitSheets)?.let(::restoreSplitSheetPlacements)
         splitCanvasToken.value += 1
         splitChanged()
     }
@@ -3912,8 +3919,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun restoreSplitSheetPlacements(places: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>) {
-        val changes = places.filter { (id, place) -> splitSheets.any { it.id == id && it.placement.y != place.y } }
-            .mapValues { (id, place) -> splitSheets.first { it.id == id }.placement.copy(y = place.y) }
+        val changes = places.filter { (id, place) -> splitSheets.any { it.id == id && it.placement != place } }
         if (changes.isEmpty()) return
         splitSheets = splitSheets.map { sheet -> changes[sheet.id]?.let { sheet.copy(placement = it) } ?: sheet }
         writeSheetPlacements(changes, splitSheets.associate { it.id to it.aspect })
@@ -3934,13 +3940,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val note = open.value ?: return
         if (note.kind == NoteKind.PDF) return
         val history = sheetImageHistory()
-        val now = placedSheets().associate { it.id to it.placement }
-        for ((id, place) in places) {
-            if (id !in note.worksheets) continue
-            val current = now[id] ?: continue
-            if (current.y != place.y) history.shift(id, place.y - current.y)
-            updateWorksheetPlacement(id, record = false) { it.copy(y = place.y) }
-        }
+        val sheets = placedSheets().filter { it.id in note.worksheets }
+        val changes = places.filter { (id, place) -> sheets.any { it.id == id && it.placement != place } }
+        if (changes.isEmpty()) return
+        for ((id, place) in changes) history.shift(id, place.y - sheets.first { it.id == id }.placement.y)
+        // On show at once: another undo right after reads the places from there.
+        backdrop.value = backdrop.value.map { slice -> changes[slice.worksheetId]?.let { slice.copy(placement = it) } ?: slice }
+        writeSheetPlacements(changes, sheets.associate { it.id to it.aspect })
     }
 
     /** Section edits of the open note that moved text boxes, tied to their ink undo steps (one history per loaded note). */
@@ -3965,6 +3971,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, next))
         noteTextFields.value = next
     }
+
+    private fun splitTextFields() = ch.fasrv.fanotes.desk.parseNoteTextFields(splitNote?.payload?.array("textFields"))
 
     private fun restoreSplitTextBoxPlaces(places: Map<String, ch.fasrv.fanotes.desk.SectionTextBoxHistory.Place>) {
         val note = splitNote ?: return
@@ -4149,11 +4157,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** The split pane's note: the places a fold there gave its text boxes go into its payload (the pane shows no boxes). */
     private fun applySplitSectionTextBoxes(edit: ch.fasrv.fanotes.ink.SectionPicturesEdit) {
         val note = splitNote ?: return
-        if (note.kind == NoteKind.PDF || edit.textBoxMoves.isEmpty()) return
-        val fields = ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
+        if (note.kind == NoteKind.PDF) return
+        val fields = splitTextFields()
+        splitSectionBoxHistory().record(splitSession, fields, edit)
         val moved = ch.fasrv.fanotes.desk.noteTextFieldsAfterSectionMoves(fields, edit.textBoxMoves, edit.document.sourceWidth, edit.document.sourceHeight)
         if (moved === fields) return
-        splitSectionBoxHistory().record(splitSession.undoStamp, fields, moved)
         splitNote = note.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(note.payload, moved))
     }
 
@@ -4166,8 +4174,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (source.kind == NoteKind.PDF) return
         // A box being typed in that the fold takes away: its editor closes (NotePageView stores the text first).
         if (noteTextFieldFocus.value?.let { it in edit.hiddenTextBoxes } == true) noteTextFieldFocus.value = null
-        if (edit.textBoxMoves.isEmpty()) return
         val before = noteTextFields.value
+        sectionBoxHistory().record(session, before, edit)
         val moved = ch.fasrv.fanotes.desk.noteTextFieldsAfterSectionMoves(
             before,
             edit.textBoxMoves,
@@ -4175,7 +4183,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             edit.document.sourceHeight,
         )
         if (moved === before) return
-        sectionBoxHistory().record(session.undoStamp, before, moved)
         open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, moved))
         noteTextFields.value = moved
     }
@@ -4193,33 +4200,82 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (note.kind == NoteKind.PDF) return
         val history = sheetImageHistory()
         edit.hidden.forEach { history.purge(it) }
-        if (edit.moves.isEmpty()) return
         val current = backdrop.value
         val sheets = placedSheets().filter { it.id in note.worksheets }
+        sectionPictureHistory().record(session, sheets, edit)
         val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(sheets, edit.moves)
         if (changes.isEmpty()) return
         for ((id, next) in changes) sheets.first { it.id == id }.let { history.shift(id, next.y - it.placement.y) }
-        sectionPictureHistory().record(
-            session.undoStamp,
-            changes.keys.associateWith { id -> sheets.first { it.id == id }.placement },
-            changes,
-        )
         backdrop.value = current.map { slice -> changes[slice.worksheetId]?.let { slice.copy(placement = it) } ?: slice }
         writeSheetPlacements(changes, sheets.associate { it.id to it.aspect })
     }
 
-    private fun writeSheetPlacements(changes: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>, aspects: Map<String, Double?>) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                for ((id, next) in changes) {
-                    val path = ".fanotes/worksheets/$id.json"
-                    val root = graph.vault.read(path)?.decodeToString()?.let { parseJson(it) } as? JsonValue.Obj ?: continue
-                    ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: aspects[id])
-                    root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
-                    graph.vault.write(path, root.stringify().encodeToByteArray())
+    /** Writes of picture records that run or wait for [worksheetBoxMutex]. Main thread only. */
+    private var sheetWrites = 0
+
+    /**
+     * Runs [work] on the picture records of the folder open now, after those asked for before (the lock is first come,
+     * first served). Never cancelled: the place is on show already. [worksheetBoxMutex] cannot be taken twice, so
+     * nothing that holds it may call this.
+     */
+    private suspend fun <T> writingSheets(work: (ch.fasrv.fanotes.vault.VaultIo) -> T): T {
+        val home = graph.boundVault()
+        sheetWrites += 1
+        return withContext(kotlinx.coroutines.NonCancellable) {
+            worksheetBoxMutex.withLock {
+                // Only from here on: the lock is handed over on the main thread, which stands still while it waits for the disk.
+                val ticket = diskWrites.begin()
+                try {
+                    withContext(Dispatchers.IO) { try { work(home.io) } finally { ticket.end() } }
+                } finally {
+                    ticket.end()
+                    sheetWrites -= 1
+                    graph.engine.notifyLocalChange()
                 }
             }
-            graph.engine.notifyLocalChange()
+        }
+    }
+
+    /** Whoever leaves or reads a note waits for its picture records first. A storage that does not answer is said, again and again. */
+    private suspend fun sheetsWritten() {
+        if (sheetWrites == 0) return
+        val notice = viewModelScope.launch {
+            kotlinx.coroutines.delay(SHEET_WAIT_MS)
+            while (true) {
+                message.value = SHEET_WAITS_NOTICE
+                kotlinx.coroutines.delay(SHEET_WAIT_AGAIN_MS)
+            }
+        }
+        try {
+            while (sheetWrites > 0) worksheetBoxMutex.withLock { }
+        } finally {
+            notice.cancel()
+            if (message.value == SHEET_WAITS_NOTICE) message.value = null
+        }
+    }
+
+    private fun sheetNotWritten(error: Exception) {
+        message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Der Platz eines Bildes konnte nicht gespeichert werden.")
+    }
+
+    private fun writeSheetPlacements(changes: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>, aspects: Map<String, Double?>) {
+        viewModelScope.launch {
+            val failed = writingSheets { io ->
+                // One record that cannot be written keeps none of the others back.
+                changes.mapNotNull { (id, next) ->
+                    try {
+                        val path = ".fanotes/worksheets/$id.json"
+                        val root = io.read(path)?.decodeToString()?.let { parseJson(it) } as? JsonValue.Obj ?: return@mapNotNull null
+                        ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: aspects[id])
+                        root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
+                        io.write(path, root.stringify().encodeToByteArray())
+                        null
+                    } catch (error: Exception) {
+                        error
+                    }
+                }
+            }
+            failed.firstOrNull()?.let(::sheetNotWritten)
         }
     }
 
@@ -4233,6 +4289,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (note == null || note.kind == NoteKind.PDF || note.worksheets.isEmpty()) return
         val path = note.path
         splitSheetsJob = viewModelScope.launch {
+            sheetsWritten()
             val read = withContext(Dispatchers.IO) {
                 note.worksheets.mapNotNull { id ->
                     val json = graph.vault.read(".fanotes/worksheets/$id.json")?.decodeToString()?.let { parseJson(it) } as? JsonValue.Obj ?: return@mapNotNull null
@@ -4251,10 +4308,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun applySplitSectionPictures(edit: ch.fasrv.fanotes.ink.SectionPicturesEdit) {
-        if (edit.moves.isEmpty()) return
+        splitSectionPictureHistory().record(splitSession, splitSheets, edit)
         val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(splitSheets, edit.moves)
         if (changes.isEmpty()) return
-        splitSectionPictureHistory().record(splitSession.undoStamp, changes.keys.associateWith { id -> splitSheets.first { it.id == id }.placement }, changes)
         splitSheets = splitSheets.map { sheet -> changes[sheet.id]?.let { sheet.copy(placement = it) } ?: sheet }
         writeSheetPlacements(changes, splitSheets.associate { it.id to it.aspect })
     }
@@ -4361,24 +4417,27 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             ?.takeIf { !it.isRecycled && it.width > 0 }?.let { it.height.toDouble() / it.width }
         val inkStamp = session.undoStamp
         viewModelScope.launch {
-            val step = withContext(Dispatchers.IO) {
+            val step = try { writingSheets { io ->
                 val path = ".fanotes/worksheets/$id.json"
-                val raw = graph.vault.read(path)?.decodeToString() ?: return@withContext null
-                val root = parseJson(raw) as? JsonValue.Obj ?: return@withContext null
-                val current = ch.fasrv.fanotes.desk.readSheetPlacement(root) ?: return@withContext null
+                val raw = io.read(path)?.decodeToString() ?: return@writingSheets null
+                val root = parseJson(raw) as? JsonValue.Obj ?: return@writingSheets null
+                // Read here, not when asked for: a step that waited counts from the place written before it.
+                val current = ch.fasrv.fanotes.desk.readSheetPlacement(root) ?: return@writingSheets null
                 val next = ch.fasrv.fanotes.desk.clampSheetPlacement(change(current))
                 ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: natural)
                 root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
-                graph.vault.write(path, root.stringify().encodeToByteArray())
+                io.write(path, root.stringify().encodeToByteArray())
                 ch.fasrv.fanotes.desk.SheetImageHistory.Step(id, current, next)
+            } } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                sheetNotWritten(error)
+                null
             }
             // A moved picture only changes its own slice: reloading the backdrop would blank (and for a PDF note
             // re-render) every page. A failed write or an unchanged placement reloads, which also drops the drag preview.
-            if (open.value?.path != note.path) {
-                // Another note is open now: the sheet record is written, but this note's overlays are not on screen.
-                if (step != null) graph.engine.notifyLocalChange()
-                return@launch
-            }
+            // Another note is open now: the sheet record is written, but this note's overlays are not on screen.
+            if (open.value?.path != note.path) return@launch
             val before = backdrop.value.firstOrNull { it.worksheetId == id }?.placement
             if (step != null && open.value?.path == note.path && ch.fasrv.fanotes.desk.canPatchSheetPlacement(before, step.after)) {
                 backdrop.value = backdrop.value.map { if (it.worksheetId == id) it.copy(placement = step.after, storedAspect = it.storedAspect ?: natural) else it }
@@ -4388,7 +4447,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (step == null) return@launch
             if (record) sheetImageHistory().record(step, inkStamp)
             noteChanged()
-            graph.engine.notifyLocalChange()
         }
     }
 
@@ -6588,7 +6646,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeSplit() {
-        if (!splitUnsaved.value) return letGoOfSplit()
+        if (!splitUnsaved.value && sheetWrites == 0) return letGoOfSplit()
         val path = splitPath.value
         viewModelScope.launch { if (leaveSplit() && splitPath.value == path) letGoOfSplit() }
     }
@@ -7619,6 +7677,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val hold = graph.noteGate.hold(editorFiles(path))
         val saves = splitSaveGeneration
         return viewModelScope.launch {
+            sheetsWritten()
             val read = try {
                 withContext(Dispatchers.IO) { hold.take(); readForPane(path, shown = splitNote?.path == path) }
             } catch (error: Exception) {
