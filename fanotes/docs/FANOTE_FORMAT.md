@@ -1650,6 +1650,16 @@ took the handwriting of the PDF along, also after typing had written the note's 
 9. A PDF that was only saved again, with no delete of `X.famd`, changes nothing.
 10. Another `X.famd` that arrives while a delete still waits replaces the one that stayed, which is kept as a copy first if
     its strokes are not in the new one.
+11. An app that ends at any moment decides the same after its next start. All that the decision needs is in the saved state before
+    the cursor moves past the entry it came from: the hash of the PDF (`oldInk`) as soon as `X.pdf` is gone or has other content
+    while `X.famd` is still here, not only when another PDF arrives; and that a file is certainly the note's (`noteInk`, by its
+    SHA-256) before the first delete of the pull is applied. While `X.pdf` is gone and `X.famd` is here, the entry does not expire.
+12. Another spelling of the same name (`plan.pdf` and `Plan.pdf`, or the two Unicode forms) is decided by the PDF. The same content:
+    the PDF was only renamed. The old `plan.famd` goes once the new `Plan.famd` holds the same strokes or more; else it becomes a
+    conflict copy first. Other content: point 7. Were both PDFs there before, they are two documents, and each delete applies to
+    its own. On a disk that takes both spellings for one file, only the record of the old spelling goes, never the file.
+13. One `X.famd` that cannot be removed now, or whose copy cannot be written, is tried again with the next sync. Everything else in
+    the pull is applied, and the device goes on sending.
 
 **Backups** made by hand of a note whose `X.famd` is not certainly its own are kept on the device, beside the vault, and go into the
 note's own file with the first backup after it has one. Restoring a backup or a version there brings back the text only.

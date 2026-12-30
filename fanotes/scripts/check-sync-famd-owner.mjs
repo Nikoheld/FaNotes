@@ -43,8 +43,17 @@ const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { openNames } = await vite.ssrLoadModule('/src/lib/sync/arriving.ts')
 
-const createHost = (id) => {
-  const files = new Map(), state = new Map()
+/** The names of a disk that takes `Plan`, `plan` and both Unicode forms for one file and keeps the spelling it was made with. */
+class FoldingMap extends Map {
+  names = new Map()
+  key(path) { return path.normalize('NFC').toLowerCase() }
+  get(path) { return super.get(this.names?.get(this.key(path)) ?? path) }
+  has(path) { return super.has(this.names?.get(this.key(path)) ?? path) }
+  set(path, file) { const name = this.names?.get(this.key(path)) ?? path; this.names?.set(this.key(path), name); return super.set(name, file) }
+  delete(path) { const name = this.names.get(this.key(path)) ?? path; this.names.delete(this.key(path)); return super.delete(name) }
+}
+const createHost = (id, folds = false) => {
+  const files = folds ? new FoldingMap() : new Map(), state = new Map()
   let secrets = null, clock = 1_700_000_000_000
   const directory = join(dataDirectory, `device-${id}`), folder = () => host.folder
   const list = createArrivingFiles({ directory: () => directory })
@@ -72,13 +81,21 @@ const createHost = (id) => {
       if (host.refuse === path) host.onRefuse()
       if (host.refuse === path) throw new Error('EIO: the drive does not answer')
       files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || (clock += 1000) })
+      host.onStep()
       return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs }
     },
-    remove: async (path) => { files.delete(path) },
+    /** Held open by another program. */
+    locked: null,
+    remove: async (path) => { if (host.locked === path) throw new Error('EBUSY: resource busy or locked'); files.delete(path); host.onStep() },
     // An older, longer list takes longer: it must not be the one that is kept in the end.
     arriving: async (paths, vault) => { if (host.full) throw new Error('ENOSPC'); if (paths.length) await new Promise((resolve) => setTimeout(resolve, 40)); host.told.push(paths); await list.set(vault, paths) },
+    /** The device as it is now: files, saved state and sign-in, for another start from here. */
+    copyTo: (other) => { for (const [path, file] of files) other.files.set(path, { ...file }); other.vaultId = host.vaultId; other.restore(new Map(state), secrets) },
+    restore: (saved, login) => { for (const [vault, json] of saved) state.set(vault, json); secrets = login },
+    /** Called after each thing that is on the disk. */
+    onStep: () => undefined,
     readState: async (vault) => state.get(vault) ?? null,
-    writeState: async (vault, json) => { if (json === null) state.delete(vault); else state.set(vault, json) },
+    writeState: async (vault, json) => { if (json === null) state.delete(vault); else state.set(vault, json); host.onStep() },
     readSecrets: async () => secrets,
     writeSecrets: async (json) => { secrets = json },
     waiting: () => list.namesIn(directory, folder()).sort(),
@@ -681,6 +698,152 @@ try {
     }
     assert.deepEqual([wrong, [...seenOn]], [[], []])
     for (const { engine } of devices) engine.dispose()
+  }
+  // Renamed only in the spelling; and a file that cannot be removed or written now. B and D are Linux, E is a disk without upper and lower case.
+  {
+    const hosts = { A: createHost('a3'), B: createHost('b3'), D: createHost('d3'), E: createHost('e3', true) }
+    const engines = {}
+    for (const [name, host] of Object.entries(hosts)) {
+      engines[name] = createEngine(host, name, name === 'E' ? 'darwin' : 'linux')
+      engines[name].archivesAllowed = async () => true
+      engines[name].inkDeleteWaitMs = 60_000
+      await engines[name].start()
+      await engines[name][name === 'A' ? 'register' : 'login']('spelling@example.com', 'korrektes pferd batterie')
+    }
+    const { A } = hosts, wrong = [], check = (fine, why) => { if (!fine) wrong.push(why) }
+    const everyone = async (times = 1) => { for (let time = 0; time < times; time += 1) for (const [name, engine] of Object.entries(engines)) { await engine.syncNow(); check(engine.getState().status === 'idle', `${name}: ${engine.getState().status} ${engine.getState().error}`) } }
+    const take = (path) => { A.files.delete(path); engines.A.markGone(path, []) }
+    const rename = (from, to, ink = null) => { for (const kind of ['pdf', 'famd']) { const text = A.text(`S/${from}.${kind}`); take(`S/${from}.${kind}`); A.put(`S/${to}.${kind}`, kind === 'famd' && ink ? ink : text) } }
+    const fresh = (() => { const { markdown, payload } = parseFamd(inkOf('ink-neu')); return serializeFamd(markdown, { ...payload, ink: { ...payload.ink, strokes: payload.ink.strokes.map((stroke) => ({ ...stroke, points: points.map((point) => ({ ...point, y: 0.9 })) })) } }) })()
+    const more = (famd) => { const { markdown, payload } = parseFamd(famd); return serializeFamd(markdown, { ...payload, ink: { ...payload.ink, strokes: [...payload.ink.strokes, { ...payload.ink.strokes[0], points: points.map((point) => ({ ...point, y: 0.4 })) }] } }) }
+    const own = (name) => inkOf(`ink-${name}`), pdf = (name) => `%PDF-1.4 ${name}`
+    const NAMES = ['gross', 'form\u00e9', 'notiz', 'mehr', 'anders', 'getrennt', 'spaet', 'tausch']
+    for (const name of NAMES) { A.put(`S/${name}.pdf`, pdf(name)); A.put(`S/${name}.famd`, own(name)) }
+    A.put('S/notiz.md', words('notiz'))
+    await everyone(2)
+    const [form, turned] = ['form\u00e9', 'forme\u0301']
+    rename('gross', 'Gross'); rename(form, turned); rename('notiz', 'Notiz')
+    rename('mehr', 'Mehr', more(own('mehr'))); rename('anders', 'Anders', fresh)
+    // One is trashed, and another PDF takes its name in the other spelling.
+    for (const kind of ['pdf', 'famd']) take(`S/tausch.${kind}`)
+    A.put('S/Tausch.pdf', '%PDF-1.4 another one')
+    // First only the PDF and the delete of the old file.
+    const kept = A.text('S/getrennt.famd'); rename('getrennt', 'Getrennt'); A.files.delete('S/Getrennt.famd')
+    rename('spaet', 'Spaet'); A.files.delete('S/Spaet.famd')
+    await everyone(); A.put('S/Getrennt.famd', kept); await everyone()
+    // The minute is over, the old one is sent back, and only then comes the new one.
+    for (const name of ['B', 'D', 'E']) engines[name].inkDeleteWaitMs = 0
+    await everyone(2)
+    A.put('S/Spaet.famd', own('spaet'))
+    await everyone(5)
+    const copies = (host, name) => [...host.files.keys()].filter((path) => path.toLowerCase().startsWith(`s/${name} (konflikt`))
+    const spellings = (host, name) => [...host.files.keys()].filter((path) => path.normalize('NFC').toLowerCase() === `s/${name}.famd`)
+    for (const [name, host] of Object.entries(hosts)) {
+      for (const [old, now, want, aside] of [['gross', 'Gross', own('gross'), 0], [form, turned, own(form), 0], ['notiz', 'Notiz', own('notiz'), 0], ['mehr', 'Mehr', more(own('mehr')), 0], ['anders', 'Anders', fresh, 1], ['getrennt', 'Getrennt', own('getrennt'), 0], ['spaet', 'Spaet', own('spaet'), 0]]) {
+        // The other Unicode form is the same entry on the server: each device keeps the one it has.
+        check(spellings(host, old).length === 1 && (old === form || spellings(host, old)[0] === `S/${now}.famd`), `${name} ${old}: one file, in the new spelling: ${spellings(host, old).join()}`)
+        check(host.text(spellings(host, old)[0]) === want, `${name} ${old}: with its strokes`)
+        check(copies(host, old).length === aside, `${name} ${old}: ${aside} copies: ${copies(host, old).join()}`)
+      }
+      check(host.text('S/notiz.md') === words('notiz'), `${name}: the note stays`)
+      check(copies(host, 'tausch').length === 1 && !spellings(host, 'tausch').length, `${name}: the old ink is not beside another PDF in the other spelling: ${[...host.files.keys()].filter((path) => /tausch/iu.test(path)).join()}`)
+    }
+    const before = JSON.stringify(Object.values(engines).map((engine) => Object.values(engine.state.files).map((base) => base.revision)))
+    await everyone(3)
+    check(JSON.stringify(Object.values(engines).map((engine) => Object.values(engine.state.files).map((base) => base.revision))) === before, 'nothing goes back and forth')
+    assert.deepEqual(wrong, [], 'renamed only in the spelling')
+
+    // B cannot remove one file and cannot write the copy of another: its own new notes still go up, and both follow once it can.
+    for (const name of ['zu', 'lang']) { A.put(`S/${name}.pdf`, pdf(name)); A.put(`S/${name}.famd`, own(name)) }
+    await everyone(2)
+    const { B } = hosts, write = B.write
+    B.locked = 'S/zu.famd'
+    B.write = async (path, ...rest) => { if (path.startsWith('S/lang (Konflikt')) throw new Error('ENAMETOOLONG: name too long'); return write(path, ...rest) }
+    for (const name of ['zu', 'lang']) { take(`S/${name}.pdf`); take(`S/${name}.famd`); A.put(`S/${name}.pdf`, `%PDF-1.4 another ${name}`) }
+    A.put('S/von-a.md', '# von A\n'); B.put('S/von-b.md', '# von B\n')
+    await engines.A.syncNow()
+    for (let round = 0; round < 2; round += 1) { await engines.B.syncNow(); check(engines.B.getState().status === 'idle', `B, one file locked: ${engines.B.getState().status} ${engines.B.getState().error}`) }
+    await engines.A.syncNow()
+    check(A.text('S/von-b.md') === '# von B\n' && B.text('S/von-a.md') === '# von A\n', 'the other notes go both ways')
+    check(B.text('S/lang.famd') === own('lang') && B.text('S/zu.famd') === own('zu'), 'what could not be done is not half done')
+    B.locked = null; B.write = write
+    await everyone(3)
+    for (const [name, host] of Object.entries(hosts)) for (const file of ['zu', 'lang']) check(host.text(`S/${file}.famd`) === null && copies(host, file).length === 1, `${name} ${file}: it follows once it can`)
+    assert.deepEqual(wrong, [], 'a file that cannot be written or removed now')
+    for (const engine of Object.values(engines)) engine.dispose()
+
+    // Linux with a disk that ignores the spelling, which the app is not told: both names are one file, and the delete of the old one does not take it.
+    const from = createHost('a4'), folding = createHost('f4', true), pair = []
+    for (const [host, name] of [[from, 'A'], [folding, 'F']]) { const engine = createEngine(host, name); engine.inkDeleteWaitMs = 60_000; await engine.start(); await engine[name === 'A' ? 'register' : 'login']('folding@example.com', 'korrektes pferd batterie'); pair.push(engine) }
+    from.put('S/gross.pdf', pdf('gross')); from.put('S/gross.famd', own('gross'))
+    for (const engine of [...pair, ...pair]) await engine.syncNow()
+    for (const kind of ['pdf', 'famd']) { const text = from.text(`S/gross.${kind}`); from.files.delete(`S/gross.${kind}`); pair[0].markGone(`S/gross.${kind}`, []); from.put(`S/Gross.${kind}`, text) }
+    const removed = [], remove = folding.remove
+    folding.remove = async (path) => { removed.push(path); return remove(path) }
+    for (const engine of [...pair, ...pair, ...pair]) await engine.syncNow()
+    assert.ok(!removed.some((path) => /famd$/u.test(path)), `one file under two names is not removed with the old name: ${removed}`)
+    assert.equal(folding.text('S/Gross.famd'), own('gross'), 'its strokes are there')
+    assert.ok([...from.files.keys()].some((path) => /gross\.famd$/iu.test(path)), 'and not elsewhere either')
+    for (const engine of pair) engine.dispose()
+  }
+  // The app ends after any single step of a pull, or between two pulls, and starts again: it decides the same as without that.
+  {
+    const hostA = createHost('a5'), hostB = createHost('b5'), wrong = []
+    const A = createEngine(hostA, 'A'), B = createEngine(hostB, 'B')
+    for (const [engine, how] of [[A, 'register'], [B, 'login']]) { engine.archivesAllowed = async () => true; await engine.start(); await engine[how]('crash@example.com', 'korrektes pferd batterie') }
+    const take = (name, ...kinds) => { for (const kind of kinds) { hostA.files.delete(`S/${name}.${kind}`); A.markGone(`S/${name}.${kind}`, []) } }
+    const other = (name) => hostA.put(`S/${name}.pdf`, `%PDF-1.4 another ${name}`)
+    const to = (from, next) => { hostA.put(`S/${next}.pdf`, `%PDF-1.4 ${from}`); hostA.put(`S/${next}.famd`, inkOf(`ink-${from}`)) }
+    // name -> the steps of A, a pull of B after each; then the handwriting B has: under which names, `*` for the conflict copy.
+    const SCENES = {
+      ersetzt: [[(n) => { take(n, 'pdf', 'famd'); other(n) }], '*'],
+      pdfzuerst: [[(n) => take(n, 'pdf'), (n) => { other(n); take(n, 'famd') }], '*'],
+      pdfeinzeln: [[(n) => take(n, 'pdf'), other, (n) => take(n, 'famd')], '*'],
+      tintezuerst: [[(n) => take(n, 'famd'), other], '*'],
+      neuzuerst: [[other, (n) => take(n, 'famd')], '*'],
+      umbenannt: [[(n) => { to(n, `${n}-neu`); take(n, 'pdf', 'famd'); other(n) }], '-neu'],
+      umbenannteinzeln: [[(n) => to(n, `${n}-neu`), (n) => take(n, 'pdf'), (n) => { other(n); take(n, 'famd') }], '-neu'],
+      weg: [[(n) => take(n, 'pdf', 'famd')], ''],
+      wegeinzeln: [[(n) => take(n, 'pdf'), (n) => take(n, 'famd')], ''],
+      schreibweise: [[(n) => { take(n, 'pdf', 'famd'); to(n, n.toUpperCase()) }], '^'],
+      schreibweiseeinzeln: [[(n) => { take(n, 'pdf'); hostA.put(`S/${n.toUpperCase()}.pdf`, `%PDF-1.4 ${n}`) }, (n) => { to(n, n.toUpperCase()); take(n, 'famd') }], '^'],
+      // `ZWEI` is a document of its own with its own ink, and stays.
+      zwei: [[(n) => take(n, 'pdf', 'famd')], '^'],
+      zweieinzeln: [[(n) => take(n, 'pdf'), (n) => take(n, 'famd')], '^'],
+      zweitinte: [[(n) => take(n, 'famd')], '=,^'],
+      dernotiz: [[(n) => take(n, 'md'), (n) => take(n, 'famd')], ''],
+      gespeichert: [[other], '='],
+    }
+    for (const name of Object.keys(SCENES)) {
+      hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`); hostA.put(`S/${name}.famd`, inkOf(`ink-${name}`))
+      if (name.startsWith('zwei')) { hostA.put(`S/${name.toUpperCase()}.pdf`, '%PDF-1.4 a second one'); hostA.put(`S/${name.toUpperCase()}.famd`, inkOf('ink-zweites')) }
+      // Its note names this very handwriting: that goes with the note.
+      if (name === 'dernotiz') { hostA.put(`S/${name}.md`, `${words(name)}\n<!-- fanotes-ink:ink-${name} -->\n`); hostA.put(`S/${name}.famd`, inkOf(`ink-${name}`, `${words(name)}\n<!-- fanotes-ink:ink-${name} -->\n`, false)) }
+    }
+    for (const engine of [A, B, A, B]) await engine.syncNow()
+    // From here on B and all that start from it only read, so that none of them learns from another.
+    const readOnly = (host) => { host.net.hold = (method, route) => { if (method !== 'GET' && route.startsWith('/files')) throw new Error('only reading') } }
+    readOnly(hostB)
+    const saved = []
+    hostB.onStep = () => { const host = createHost(`crash-${saved.length}`); hostB.copyTo(host); saved.push(host) }
+    for (let step = 0; step < 3; step += 1) {
+      for (const [name, [steps]] of Object.entries(SCENES)) steps[step]?.(name)
+      await A.syncNow(); await B.syncNow()
+    }
+    hostB.onStep = () => undefined
+    const see = (host) => Object.fromEntries(Object.keys(SCENES).map((name) => [name, [...host.files.keys()].filter((path) => path.toLowerCase().startsWith(`s/${name}`) && !Object.keys(SCENES).some((longer) => longer.length > name.length && path.toLowerCase().startsWith(`s/${longer}`)) && path.endsWith('.famd')).map((path) => path.slice(2 + name.length, -5) + (path.startsWith(`S/${name}`) ? '' : '^')).map((rest) => (rest === '' ? '=' : rest.startsWith(' (Konflikt') ? '*' : rest)).sort().join()]))
+    const want = Object.fromEntries(Object.entries(SCENES).map(([name, [, end]]) => [name, end]))
+    assert.deepEqual(see(hostB), want, 'without a crash')
+    for (let from = 0; from < saved.length; from += 8) await Promise.all(saved.slice(from, from + 8).map(async (host, index) => {
+      const engine = createEngine(host, 'B'); readOnly(host); engine.archivesAllowed = async () => true
+      await engine.start(); await engine.syncNow(); await engine.syncNow()
+      const got = see(host)
+      for (const name of Object.keys(want)) if (got[name] !== want[name]) wrong.push(`ended after step ${from + index + 1} of ${saved.length}, ${name}: "${got[name]}" instead of "${want[name]}"`)
+      engine.dispose()
+    }))
+    assert.ok(saved.length > 30, `${saved.length} steps`)
+    assert.deepEqual(wrong, [], 'ended after a step and started again')
+    for (const engine of [A, B]) engine.dispose()
   }
   console.log('check-sync-famd-owner: ok')
 } finally {
