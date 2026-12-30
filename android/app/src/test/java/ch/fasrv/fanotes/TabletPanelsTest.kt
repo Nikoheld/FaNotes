@@ -1959,7 +1959,10 @@ class TabletPanelsTest {
         start("Haupt.md")
         model.openInSplit("Bild.md")
         settle("the split") { model.splitPath.value == "Bild.md" && model.splitEditable.value }
-        val pane = under(activity.window.decorView).filterIsInstance<InkSurfaceView>().first { it.splitPane }
+        fun surface() = under(activity.window.decorView).filterIsInstance<InkSurfaceView>().firstOrNull { it.splitPane && it.width > 0 }
+        // The note is there one frame before the sheet that shows it.
+        settle("the sheet of the split") { surface() != null }
+        val pane = surface()!!
         writeAtTheEdges(pane) { model.splitSession.document }
         assertEquals(listOf(900.0, 1273.0, 0.0, 0.0), page(model.splitSession.document))
     }
