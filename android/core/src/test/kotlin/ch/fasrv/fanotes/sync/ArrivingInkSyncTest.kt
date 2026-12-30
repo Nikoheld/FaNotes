@@ -285,12 +285,12 @@ class ArrivingInkSyncTest {
     }
 
     /**
-     * An older desktop wrote the note's words into the file, so it counts as the note's: where its delete arrives with the
+     * An older desktop wrote the note's words into a file without a record of a PDF, so it counts as the note's: where its delete arrives with the
      * note's, the PDF shows none, and the strokes are in the trash of each Android device that had them.
      */
     @Test
     fun handwritingWithTheNotesWordsIsInTheTrashOfThisDevice() {
-        val w = World("X.pdf" to pdf(), "X.famd" to ink("s1", words = "# Made-up text\n"), "X.md" to note)
+        val w = World("X.pdf" to pdf(), "X.famd" to ink("s1", words = "# Made-up text\n", layout = false), "X.md" to note)
         w.gone("X.md", "X.famd")
         w.b.sync()
         w.a.sync()
