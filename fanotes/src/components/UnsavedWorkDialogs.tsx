@@ -15,6 +15,11 @@ const reasonText = (reason: UnsavedReason) => {
     case 'offline': return 'Das Laufwerk antwortet nicht.'
     case 'missing': return 'Die Datei wurde ausserhalb von FaNotes gelöscht oder verschoben.'
     case 'changed': return 'Die Datei wurde inzwischen geändert.'
+    case 'replaced': return 'Unter diesem Namen liegt jetzt eine andere Notiz.'
+    case 'gone': return 'Diese Notiz gibt es nicht mehr.'
+    case 'unclear': return 'Die Datei wurde ausserhalb von FaNotes ersetzt. Ob es noch dieselbe Notiz ist, lässt sich nicht sicher sagen.'
+    case 'unread': return 'Die gespeicherte Handschrift dieser Notiz konnte nicht gelesen werden.'
+    case 'beside': return 'Die Striche liegen neben der Seite, und diese Seite kann nicht grösser werden.'
     case 'slow': return 'Das Speichern ist noch nicht fertig.'
     default: return 'Die Datei konnte nicht geschrieben werden.'
   }

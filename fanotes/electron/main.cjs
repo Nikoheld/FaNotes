@@ -173,9 +173,10 @@ const {
 const { createLocalPageStats } = require('./page-stats-local.cjs')
 const { createExcerpt } = require('./search-ink.cjs')
 const { toLf, stripBom } = require('./line-endings.cjs')
+const { ANOTHER_NOTE, anotherNoteError, editOf, fileFacts, inkMarkOf, pdfFacts, proseFacts, sameNote, unsureNoteError } = require('./ink-identity.cjs')
 const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFileIdentity, staleNoteError, unchangedFile } = require('./note-save-guard.cjs')
 const { noteTextFingerprint } = require('./noteTextMark.mjs')
-const { composeInkSave } = require('./ink-arrival.cjs')
+const { composeInkSave, strokesOnOneSpot } = require('./ink-arrival.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
 const { assertReplaceable, composeSidePages } = require('./side-pages-save.cjs')
 const { companionInkNeedsRecord, isUnexplainedEmptyPage, pageOnlyInRecords, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
@@ -641,6 +642,9 @@ const IPC = Object.freeze({
   listDrawings: 'fanotes:list-drawings',
   readDrawing: 'fanotes:read-drawing',
   readFamdInk: 'fanotes:read-famd-ink',
+  readBareInk: 'fanotes:read-bare-ink',
+  readInkJudgement: 'fanotes:read-ink-judgement',
+  inkNoteTaken: 'fanotes:ink-note-taken',
   hasInkReading: 'fanotes:has-ink-reading',
   nextUnreadInk: 'fanotes:next-unread-ink',
   saveInkReading: 'fanotes:save-ink-reading',
@@ -773,6 +777,7 @@ const IPC = Object.freeze({
   rememberedWritten: 'fanotes:remembered-written',
   closeCheck: 'fanotes:close-check',
   unsavedReport: 'fanotes:unsaved-report',
+  unsavedKeep: 'fanotes:unsaved-keep',
   unsavedExport: 'fanotes:unsaved-export',
   unsavedList: 'fanotes:unsaved-list',
   unsavedRestore: 'fanotes:unsaved-restore',
@@ -3037,12 +3042,14 @@ const blockedInk = (asked) => famdRefusal({
 /**
  * Before the user's ink, box, mark or link goes into the `.famd` of a note or PDF: refuses where it is not its own, and keeps the
  * file as a conflict copy where nobody can say. Asked again under the lock of the file. Returns what `inkChanged` is told after.
+ * `ofThisNote`: whether the strokes were made on the note that is there now (`assertInkNote`). That is the second question: while the
+ * file is not its own nothing is decided about them, and for strokes that never go into it nothing is copied.
  */
-async function beforeInkChange(notePath, was = undefined) {
+async function beforeInkChange(notePath, was = undefined, ofThisNote = null) {
   const asked = await inkSideOf(notePath, was)
-  if (!asked) return null
-  if (asked.row.write === 'blocked' || asked.row.write === 'refused') throw blockedInk(asked)
-  if (asked.row.write === 'copy-then-famd') await famdOwners.keepCopy(asked, { writing: true })
+  if (asked?.row.write === 'blocked' || asked?.row.write === 'refused') throw blockedInk(asked)
+  await ofThisNote?.()
+  if (asked?.row.write === 'copy-then-famd') await famdOwners.keepCopy(asked, { writing: true })
   return asked
 }
 const inkChanged = async (asked) => {
@@ -4231,7 +4238,7 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
   if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown, options.unedited === true)) return
   if (!target) await writableNoteInkFile(markdownRelativePath)
   const write = async () => {
-    const saved = await writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, grownMarks: options.grownMarks, alike: options.alike })
+    const saved = await writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, late: options.late, board: options.board, grownMarks: options.grownMarks, alike: options.alike })
     if (ink !== undefined) await inkChanged(asked)
     return saved
   }
@@ -4324,12 +4331,122 @@ async function loadCompanionVersion(notePath) {
     const loaded = await loadFamdCompanion(notePath)
     if (!loaded?.ink || !before) return { loaded }
     if (!sameFileIdentity(before, await famdFileState(target))) continue
+    // Read by itself, behind the page: the note opens without waiting for it.
+    const named = (name) => { void openedNoteFacts(notePath).then((note) => inkVersions.describe(name, note), () => undefined); return { loaded, inkVersion: name } }
     const known = inkVersions.find(target, before)
-    if (known) return { loaded, inkVersion: known }
+    // Beside a PDF that was replaced the page gets a new name: strokes that still wait keep the one of the PDF they were drawn on.
+    if (known && !await pdfFileChanged(notePath, known)) return named(known)
     const source = (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).toString('utf8')
-    if (sameFileIdentity(before, await famdFileState(target))) return { loaded, inkVersion: inkVersions.add(target, before, source) }
+    if (sameFileIdentity(before, await famdFileState(target))) return named(inkVersions.add(target, before, source, loaded.ink.createdAt))
   }
   return { loaded: await loadFamdCompanion(notePath) }
+}
+
+/** What is known of a note that was just opened. When it cannot be read it is asked again, and counts only if its file is still the one. */
+async function openedNoteFacts(notePath) {
+  const asked = Date.now()
+  for (const wait of [0, 300, 1_000, 3_000]) {
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
+    try {
+      const note = await noteFacts(notePath)
+      return !wait || (note && (await fsp.lstat(note.file.target)).ctimeMs <= asked) ? note : null
+    } catch (error) { if (wait === 3_000) throw error }
+  }
+}
+
+/** What tells the note at this path from any other (ink-identity.cjs). Null: there is no such note. Throws when nobody can read it. */
+async function noteFacts(notePath, onText = () => undefined) {
+  try {
+    const { target } = await resolveVaultPath(notePath, { expected: 'file' }).catch((error) => {
+      // A page of handwriting that has no text file has the name: its own words are in it.
+      const page = companionNotePath(notePath, '.famd')
+      if (error?.code !== 'ENOENT' || page === notePath) throw error
+      return resolveVaultPath(page, { expected: 'file' })
+    })
+    const file = fileFacts(target, await fsp.lstat(target))
+    const made = fanoteVaultInstance?.sessionForWorkPath(target)?.session.manifest?.created ?? null
+    const textOf = (bytes) => { const text = bytes.toString('utf8'); onText(text); return text }
+    if (path.extname(target).toLocaleLowerCase('en-US') === '.famd') return { file, made, ...proseFacts(textOf(await readRegularFileNoFollow(target, MAX_FAMD_BYTES))) }
+    if (!isPdfNoteExtension(path.extname(notePath).toLocaleLowerCase('en-US'))) return { file, made, ...proseFacts(textOf(await readRegularFileNoFollow(target, noteByteLimit(notePath)))) }
+    const handle = await openWithRetry(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    try { return { file, made, ...await pdfFacts(handle, file.size) } } finally { await handle.close() }
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+    throw error
+  }
+}
+
+/** The text files the sync replaces right now, as they were. */
+const syncedTexts = new Map()
+/** The sync brought a newer text of a note, or the same one with the mark of its first handwriting: it is the note it was, also a blank one. */
+async function syncedTextWritten(notePath) {
+  const before = syncedTexts.get(notePath)
+  syncedTexts.delete(notePath)
+  const now = before && await noteFacts(notePath).catch(() => null)
+  if (now && (now.digest === before.digest || (editOf(before, now) && !(before.marker && now.marker && before.marker !== now.marker)))) inkVersions.noteWritten(before.file.target, before.file, now)
+}
+
+/** The note at this path as its files are. `facts`: what is known of its text already. */
+async function inkNoteNow(notePath, facts = noteFacts(notePath)) {
+  const [note, source] = [await facts, await readNoteInkFile(notePath)]
+  const page = source ? parseFamd(source, { unpack: false }) : null
+  const ink = page?.payload?.ink ?? null
+  return { note, ink, made: ink?.createdAt, inkMark: page && inkMarkOf(page.markdown ?? ''), source }
+}
+
+/**
+ * Whether a page that comes from the version `base` was made on the note that is at this path now: `same`, `other` or `unsure`.
+ * `waits`: nothing speaks against it, but something is not read (yet).
+ */
+async function judgeInkNote(notePath, base, late) {
+  if (!base) return { verdict: 'unsure', waits: true }
+  const { source, ...now } = await inkNoteNow(notePath)
+  const verdict = inkVersions.judge(base, now, {
+    late,
+    sharedSpot: () => { const from = inkVersions.fileOf(base) ?? inkVersions.get(base)?.source; return !from || strokesOnOneSpot(parseFamd(from).payload?.ink, parseFamd(source).payload?.ink) },
+  })
+  return { verdict, waits: !now.note || !inkVersions.noteOf(base) }
+}
+
+/**
+ * The last look before strokes go into a file, inside its queue: only into the note they were made on. `late`: nobody sees them
+ * there, their board is gone or they wait for another try. A window that says nothing about its page is not asked, nor is one that
+ * has just looked and found no handwriting (an empty name). From a `board` that says: nobody could tell it the name of its note yet.
+ */
+async function assertInkNote(notePath, base, late, board) {
+  if (typeof base !== 'string' || (!base && !late && !board)) return
+  const { verdict, waits } = await judgeInkNote(notePath, base, late)
+  if (verdict === 'other') throw anotherNoteError(path.basename(notePath))
+  if (verdict === 'unsure') throw unsureNoteError(path.basename(notePath), waits ? 'NOTE_WAITS' : undefined)
+}
+
+/** Whether the PDF at this path is another file than the one the page `base` was drawn on: its size and time tell, nothing is read. */
+async function pdfFileChanged(notePath, base) {
+  const was = typeof base === 'string' ? inkVersions.noteOf(base) : null
+  if (!was?.stamp || !isPdfNoteExtension(path.extname(notePath).toLocaleLowerCase('en-US'))) return false
+  const info = await resolveVaultPath(notePath, { expected: 'file' }).then(({ target }) => fsp.lstat(target)).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
+  return Boolean(info) && !sameFileIdentity(was.file, info)
+}
+
+/**
+ * A PDF can be replaced while its handwriting file stays the old one, also when that was touched or written anew: it says nothing
+ * about the PDF then, not even by the moment its page was begun. So this is asked whatever `assertInkNote` says. Only when the file of the PDF is another one its two ends are read (`pdfFacts`), never
+ * the whole of it. A new version of the same PDF (`editOf`) takes the strokes.
+ */
+async function assertSamePdf(notePath, base) {
+  if (!await pdfFileChanged(notePath, base)) return
+  const [was, now] = [inkVersions.noteOf(base), await noteFacts(notePath)]
+  if (!now) return
+  if (!sameNote(was, now) && !editOf(was, now)) throw anotherNoteError(path.basename(notePath))
+  inkVersions.describe(base, now)
+}
+
+/** The same before a save has touched any file. Handwriting the file holds as this window wrote or read it needs no look. */
+async function assertInkPage(notePath, { inkBase, late, pageKey }) {
+  const { target } = await noteInkFile(notePath)
+  const known = target && inkVersions.get(inkBase, target)
+  if (known && !(known.identity && sameFileIdentity(known.identity, await famdFileState(target)))) await assertInkNote(notePath, inkBase, late, typeof pageKey === 'string')
+  await assertSamePdf(notePath, inkBase)
 }
 
 /** File and content of a version that was kept -> its copy. */
@@ -4410,7 +4527,7 @@ async function mutateFamdCompanionNow(notePath, mutate) {
  * at every attempt. Returns, for an ink save, `inkVersion` (the version the window's page is now) and whether `arrivedInk` of
  * another device was put into the file beside it.
  */
-async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined, grownMarks = undefined, alike = null } = {}) {
+async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined, late = false, board = false, grownMarks = undefined, alike = null } = {}) {
   invalidateFamdCompanion(famdRelativePath)
   const paper = unedited ? null : currentSettings.paperStyle
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
@@ -4454,6 +4571,8 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     let kept = null
     return rewriteAsRead((withBytes) => famdFileState(target, withBytes), async (since) => {
       const compare = known && !(known.identity && sameFileIdentity(known.identity, since))
+      if (compare) await assertInkNote(markdownRelativePath, inkBase, late, board)
+      await assertSamePdf(markdownRelativePath, inkBase)
       if (!known) known = { source: (await readNoteInkFile(markdownRelativePath)) ?? '', identity: null }
       const text = typeof markdown === 'function' ? await markdown() : markdown
       const base = compare ? known.source : undefined
@@ -4474,7 +4593,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
       // With strokes the window has not seen, the file is not the window's page: the next save compares again.
       const arrivedInk = next.seen !== undefined
       if (arrivedInk) console.warn('FaNotes: handwriting of another device was put together with the page being saved:', JSON.stringify({ added: next.added, removed: next.removed }))
-      return { body: stripFamdPayload(next.text), saved: { inkVersion: inkVersions.saved(inkBase, target, arrivedInk ? null : written, next.seen ?? next.text), ...(arrivedInk ? { arrivedInk } : {}) } }
+      return { body: stripFamdPayload(next.text), saved: { inkVersion: inkVersions.saved(inkBase, target, arrivedInk ? null : written, next.seen ?? next.text, ink.createdAt), ...(arrivedInk ? { arrivedInk } : {}) } }
     })
   }
   await foreignInk.wrote(markdownRelativePath)
@@ -5851,7 +5970,7 @@ function handle(channel, listener) {
     const outdates = OUTDATES_TREE_CACHE_IPC.test(channel)
     if (outdates && currentVaultPath) discardTreeCache(currentVaultPath)
     diagnosticsServiceInstance?.enter(channel)
-    const write = writeCapture.started(channel, args)
+    const write = writeCapture.started(channel, args, windowOf(event.sender))
     const startedAt = performance.now()
     try {
       const savedIn = currentVaultPath
@@ -5901,6 +6020,7 @@ const versionKey = (kind, notePath) => `${currentVaultGeneration}\0${kind}\0${no
 function noteLoadedVersion(channel, args, result) {
   if (channel === IPC.readFamdInk) rememberLoadedVersion(versionKey('ink', args[0]), result?.updatedAt ?? null)
   else if (channel === IPC.saveDrawing && typeof args[0]?.noteRelativePath === 'string') rememberLoadedVersion(versionKey('ink', args[0].noteRelativePath), result?.updatedAt ?? null)
+  else if (channel === SYNC_CHANNELS.write) void syncedTextWritten(result?.path)
   else if (channel === IPC.readPdfSidePages) rememberLoadedVersion(versionKey('sidePages', args[0]), typeof result === 'string' ? unsavedWork.digest(result) : null)
   else if (channel === IPC.writePdfSidePages) rememberLoadedVersion(versionKey('sidePages', args[0]), unsavedWork.digest(typeof result === 'string' ? result : args[1]))
 }
@@ -5911,8 +6031,11 @@ function describeUnsavedWrite(channel, args) {
   const loaded = (kind, notePath) => loadedVersions.get(versionKey(kind, notePath))
   if (channel === IPC.writeFile && typeof args[0] === 'string' && typeof args[1] === 'string') return { ...item('text', args[0], { content: args[1] }), ...(args[2]?.statisticsOnly === true ? { statisticsOnly: true } : {}) }
   if (channel === IPC.saveDrawing && typeof args[0]?.noteRelativePath === 'string' && typeof args[0].drawingJson === 'string') {
-    const { imageData: _image, ...payload } = args[0]
-    return item('ink', payload.noteRelativePath, payload, loaded('ink', payload.noteRelativePath))
+    // Every page that waits is one of its own (`pageKey`), whatever the note is called: a later one of the same board takes its
+    // place, and what that board had taken from others (`pageHolds`).
+    const { imageData: _image, pageKey, pageHolds, apart: _apart, why: _why, late: _late, ...payload } = args[0]
+    const keyOf = (page) => `ink\0${payload.noteRelativePath}${typeof page === 'string' ? `\0${page}` : ''}`
+    return { ...item('ink', payload.noteRelativePath, payload, loaded('ink', payload.noteRelativePath)), key: keyOf(pageKey), ...(Array.isArray(pageHolds) ? { covers: pageHolds.map(keyOf) } : {}) }
   }
   if (channel === IPC.writePdfSidePages && typeof args[1] === 'string') return item('sidePages', args[0], { source: args[1], ...(args[2] === null || typeof args[2] === 'string' ? { known: args[2] } : {}) }, loaded('sidePages', args[0]))
   if (channel === IPC.mergeNoteTextFields && (args[1]?.upserts?.length || args[1]?.deletes?.length)) return item('textFields', args[0], { ops: args[1] })
@@ -5923,12 +6046,19 @@ function describeUnsavedWrite(channel, args) {
 }
 
 const writeCapture = unsavedWork.createWriteCapture(describeUnsavedWrite)
+/** Each window closes by itself, with what it could not save: the book in a window of its own, or the main window. */
+const BOOK_WINDOW = 'book'
+const windowOf = (sender) => (subjectBookWindow && !subjectBookWindow.isDestroyed() && sender === subjectBookWindow.webContents ? BOOK_WINDOW : 'main')
+/** What the book's window could not save when the main window closed: that one asks about it. */
+let bookReport = null
 
 /** An ink item with the date of the page its strokes were drawn on: a recovery puts them there only while the file still is that page. */
 function withInkBase(item) {
   const name = item.data.inkBase
   if (typeof name !== 'string') return item
-  const { base: _base, ...rest } = item
+  const { base: _base, ...plain } = item
+  // Strokes for a note without handwriting: only what the note itself is says later whether it is still that one.
+  const rest = inkVersions.isBare(name) && inkVersions.noteOf(name) ? { ...plain, data: { ...plain.data, madeOn: inkVersions.noteOf(name) } } : plain
   const source = inkVersions.fileOf(name)
   if (source === null) return rest
   try {
@@ -5937,6 +6067,23 @@ function withInkBase(item) {
   } catch {
     return rest
   }
+}
+
+/** Why a page is set apart, for the question at closing. */
+const apartReason = (why) => (unsavedWork.APART_REASONS.has(why) ? why : 'unclear')
+/** A page of handwriting for the store. One that is set apart never goes back into its note: it gets that note's words for its copy. */
+function unsavedInkItems(payload) {
+  const described = describeUnsavedWrite(IPC.saveDrawing, [payload])
+  if (!described) return []
+  if (payload.apart !== true) return [withInkBase(described)]
+  const { text } = inkVersions.noteOf(payload.inkBase) ?? {}
+  return [{ ...described, base: unsavedWork.APART, why: apartReason(payload.why) }, ...(text === undefined ? [] : [{ kind: 'text', key: `text\0${described.path}\0${payload.pageKey}`, path: described.path, data: { content: text }, context: true }])]
+}
+/** The same for pages beside a PDF: with the pages they were drawn on, unless another PDF has the name. */
+function unsavedSideItem(pages) {
+  const item = describeUnsavedWrite(IPC.writePdfSidePages, [pages?.path, pages?.source, pages?.known])
+  if (!item || typeof item.path !== 'string' || item.data.known === undefined) return null
+  return pages.apart === true ? { ...item, key: `${item.key}\0${pages.pageKey}`, data: { source: item.data.source }, base: unsavedWork.APART, why: apartReason(pages.why) } : item
 }
 
 /**
@@ -5956,14 +6103,15 @@ const vaultAnswers = () => Promise.race([vaultIsReachable(), new Promise((resolv
 /**
  * Everything that is not on disk: what the window reported (its unsaved text, stories, ink it could not even send) plus the
  * writes that failed or still run. `hung`: the window no longer answers. Then every failed write counts, and `report` is
- * the last text it handed over, if any.
+ * the last text it handed over, if any. `only`: the window that closes by itself; the main window speaks for both.
  */
-function collectUnsaved(report, { hung = false } = {}) {
+function collectUnsaved(report, { hung = false, only } = {}) {
   const items = new Map()
-  for (const item of writeCapture.items({ hung })) {
+  for (const item of writeCapture.items({ hung, only })) {
     // The window knows which text is really unsaved; a save of the statistics alone is not worth a question.
     if (item.kind === 'text' && (!hung || item.statisticsOnly)) continue
-    items.set(item.key, item.kind === 'worksheet' && !item.path ? { ...item, path: report?.activePath ?? '' } : item.kind === 'ink' ? withInkBase(item) : item)
+    items.set(item.key, item.kind === 'worksheet' && !item.path ? { ...item, path: report?.activePath ?? '' }
+      : item.kind === 'ink' ? item.error?.message.includes(ANOTHER_NOTE) ? { ...item, base: unsavedWork.APART, why: 'replaced' } : withInkBase(item) : item)
   }
   for (const note of Array.isArray(report?.notes) ? report.notes : []) {
     if (typeof note?.path !== 'string' || typeof note.content !== 'string') continue
@@ -5972,20 +6120,23 @@ function collectUnsaved(report, { hung = false } = {}) {
     const failed = writeCapture.items().find((item) => item.kind === 'text' && item.path === note.path)
     items.set(`text\0${note.path}`, { kind: 'text', key: `text\0${note.path}`, path: note.path, data: { content: stripFamdPayload(note.content) }, base: typeof note.base === 'string' ? stripFamdPayload(note.base) : undefined, error: failed?.error ?? null, ...(context ? { context: true } : {}) })
   }
-  for (const payload of Array.isArray(report?.ink) ? report.ink : []) {
-    const described = describeUnsavedWrite(IPC.saveDrawing, [payload])
-    const item = described && withInkBase(described)
-    if (!item || (inkVersions.isOwn(payload.inkBase) && unsavedWork.isSavedInk(item))) continue
+  for (const payload of [report, only ? null : bookReport].flatMap((from) => (Array.isArray(from?.ink) ? from.ink : []))) {
+    const [item, ...along] = unsavedInkItems(payload)
+    if (!item) continue
+    for (const covered of item.covers ?? []) items.delete(covered)
+    const apart = payload.apart === true
+    if (!apart && inkVersions.isOwn(payload.inkBase) && unsavedWork.isSavedInk(item)) continue
     // Strokes drawn while a save hangs are only in the window's page.
     const known = items.get(item.key)
-    if (!known || unsavedWork.isLaterInk(item, known)) items.set(item.key, { ...item, error: known?.error ?? null })
+    if (apart || !known || unsavedWork.isLaterInk(item, known)) items.set(item.key, { ...item, error: known?.error ?? null })
+    for (const one of along) items.set(one.key, one)
   }
   // The window knows all pages beside a PDF that wait, a failed write only its own.
   const beside = new Map()
   for (const pages of Array.isArray(report?.sidePages) ? report.sidePages : []) {
-    const item = describeUnsavedWrite(IPC.writePdfSidePages, [pages?.path, pages?.source, pages?.known])
-    if (!item || typeof item.path !== 'string' || item.data.known === undefined) continue
-    const earlier = beside.get(item.key)
+    const item = unsavedSideItem(pages)
+    if (!item) continue
+    const earlier = pages.apart === true ? undefined : beside.get(item.key)
     beside.set(item.key, { ...item, data: earlier ? unsavedWork.joinSidePages(earlier.data, item.data) : item.data, error: items.get(item.key)?.error ?? null })
   }
   for (const [key, item] of beside) items.set(key, item)
@@ -6002,9 +6153,9 @@ const unsavedTitle = (itemPath) => {
 }
 
 /** Stores the unsaved work and describes it for the dialog. Null when there is nothing to ask about. */
-async function describeUnsavedClose(report, packFailures = []) {
-  const items = collectUnsaved(report)
-  const stored = unsavedStore.save({ vaultPath: currentVaultPath, items })
+async function describeUnsavedClose(report, packFailures = [], only = undefined) {
+  const items = collectUnsaved(report, { only })
+  const stored = unsavedStore.save({ vaultPath: currentVaultPath, items, owner: only })
   const vaultReachable = await vaultAnswers()
   const notes = new Map()
   const add = (itemPath, reason, message = '') => {
@@ -6014,7 +6165,7 @@ async function describeUnsavedClose(report, packFailures = []) {
     if (known && (known.reason !== 'slow' || reason === 'slow')) return
     notes.set(key, { path: key, title: unsavedTitle(key), reason, ...(message ? { message } : {}) })
   }
-  for (const item of items) if (!item.context) add(item.path, unsavedWork.failureReason(item.error, { vaultReachable }))
+  for (const item of items) if (!item.context) add(item.path, item.why ?? unsavedWork.failureReason(item.error, { vaultReachable }))
   for (const failure of Array.isArray(report?.failed) ? report.failed : []) {
     if (typeof failure?.path === 'string') add(failure.path, unsavedWork.failureReason(new Error(String(failure.message ?? '')), { vaultReachable }), String(failure.message ?? '').slice(0, 400))
   }
@@ -6041,9 +6192,9 @@ function closeDialogOpened(win) {
   win.focus()
 }
 
-/** The work stays in the store for the next start; this session's later saves no longer touch it. */
-function keepUnsavedForNextStart() {
-  unsavedStore.sealSession()
+/** The work stays in the store for the next start; this session's later saves no longer touch it. `only`: that of this window. */
+function keepUnsavedForNextStart(only) {
+  unsavedStore.sealSession(only)
   writeCapture.disarm()
 }
 
@@ -6060,6 +6211,7 @@ function unsavedRestoreIo() {
     writeText: (notePath, text) => call(IPC.writeFile, textPath(notePath), text),
     readInk: (notePath) => call(IPC.readFamdInk, notePath),
     saveInk: (payload) => call(IPC.saveDrawing, payload),
+    noteFacts,
     readInkRecord: async (id) => {
       const { title, drawingJson } = await call(IPC.readDrawing, id)
       return { title, drawingJson }
@@ -6126,9 +6278,10 @@ function registerUnsavedHandlers() {
       return null
     }
     // The main window is closing and asked its pop-out to save: what failed is captured and asked about once, there.
-    if (report.quiet === true) { popoutFlushed?.(); return null }
+    if (report.quiet === true) { bookReport = report; popoutFlushed?.(); return null }
+    const only = windowOf(event.sender) === BOOK_WINDOW ? BOOK_WINDOW : undefined
     lastUnsavedReport = report
-    const summary = await describeUnsavedClose(report)
+    const summary = await describeUnsavedClose(report, [], only)
     if (sessionEnding) { finishSessionEnd({ stored: true }); return null }
     if (summary) closeDialogOpened(win)
     return summary
@@ -6138,17 +6291,28 @@ function registerUnsavedHandlers() {
   handle(IPC.closeCheck, async (event) => {
     const win = senderWindow(event)
     const results = await packFanoteSessions('quit', sessionEnding ? SESSION_END_PACK_MS : undefined)
-    if (sessionEnding) return null
+    if (sessionEnding) {
+      if (bookReport?.ink?.length) { await describeUnsavedClose({ notes: [] }); finishSessionEnd({ stored: true }) }
+      return null
+    }
     // A write that is still on its way (an autosave of the pop-out) is not a failure yet.
     await writeCapture.idle()
     const packFailures = results.filter((item) => item.error).map((item) => ({ path: fanoteArchiveIdentity(currentVaultPath, item.archivePath) ?? path.basename(item.archivePath), error: item.error }))
-    const summary = packFailures.length || writeCapture.items().some((item) => item.kind !== 'text') ? await describeUnsavedClose({ notes: [] }, packFailures) : null
+    const summary = packFailures.length || bookReport?.ink?.length || writeCapture.items().some((item) => item.kind !== 'text') ? await describeUnsavedClose({ notes: [] }, packFailures) : null
     if (summary && win) closeDialogOpened(win)
     return summary
   })
 
+  // One page that waits, at once and not only when the app closes: nothing else has it, and the power can fail. `page` null: it is
+  // saved. Answers whether it is stored; the window says so only then.
+  handle(IPC.unsavedKeep, async (event, key, page) => {
+    if (typeof key !== 'string' || !key) return false
+    const side = page && isPlainObject(page.side) ? unsavedSideItem(page.side) : null
+    return unsavedStore.keep(key, { vaultPath: currentVaultPath, owner: windowOf(event.sender), items: side ? [side] : isPlainObject(page) ? unsavedInkItems(page) : [] })
+  })
+
   handle(IPC.unsavedExport, async (event, ids) => {
-    const wanted = Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [unsavedStore.sessionId()].filter(Boolean)
+    const wanted = Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : unsavedStore.sessionIds(windowOf(event.sender) === BOOK_WINDOW ? BOOK_WINDOW : undefined)
     const stored = wanted.flatMap((id) => unsavedStore.read(id).items)
     // Nothing could be stored (the profile disk is full too): the copy is made from memory.
     const items = stored.length ? stored : Array.isArray(ids) ? [] : collectUnsaved(lastUnsavedReport)
@@ -6211,6 +6375,7 @@ function registerUnsavedHandlers() {
 /** Lets a pop-out window save before the main window closes; bounded, and what it cannot save is captured here. */
 async function flushPopoutBeforeClose() {
   const win = subjectBookWindow
+  bookReport = null
   if (!win || win.isDestroyed() || win.webContents.isDestroyed() || closeAllowedWindows.has(win)) return
   await new Promise((resolve) => {
     const finish = () => { clearTimeout(timer); popoutFlushed = null; resolve() }
@@ -7104,6 +7269,7 @@ function registerIpcHandlers() {
             if (!unchanged) {
               const info = await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true, ...(since || isFamdFile ? { unchangedSince: since } : {}) })
               if (isFamdFile) inkVersions.sameInk(target, since, info)
+              else inkVersions.noteWritten(target, since ?? existing, { file: fileFacts(target, info), ...proseFacts(written) })
               rememberNoteWrite(normalizedRelativePath)
               lastTextSaveAt = Date.now()
             }
@@ -8090,7 +8256,7 @@ function registerIpcHandlers() {
     // Before the record of the drawing: where the file is not certainly this note's or PDF's, nothing of it is written.
     if (typeof payload.noteRelativePath === 'string' && payload.noteRelativePath.trim()) {
       const notePath = normalizeRelativePath(payload.noteRelativePath).split(path.sep).join('/')
-      await beforeInkChange(notePath)
+      await beforeInkChange(notePath, undefined, () => assertInkPage(notePath, payload))
       await keepPdfFrame(notePath)
     }
     if (png) await queueFileWrite(imagePath, async () => atomicWrite(imagePath, png, { mode: 0o600 }))
@@ -8121,7 +8287,7 @@ function registerIpcHandlers() {
             held: true,
             heldQueueTarget: famdTarget,
             ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
-            ...(typeof payload.inkBase === 'string' ? { inkBase: payload.inkBase } : {}),
+            ...(typeof payload.inkBase === 'string' ? { inkBase: payload.inkBase, late: payload.late === true, board: typeof payload.pageKey === 'string' } : {}),
             ...(isPlainObject(payload.grownMarks) ? { grownMarks: payload.grownMarks } : {}),
           }))
         })
@@ -8257,7 +8423,7 @@ function registerIpcHandlers() {
 
   // `known`: the text of the file these pages come from (null: there was none). What the file has gained since stays (side-pages-save.cjs).
   // Answers with the text of the file when that is not `source`.
-  handle(IPC.writePdfSidePages, async (_event, relativePath, source, known) => {
+  handle(IPC.writePdfSidePages, async (_event, relativePath, source, known, of) => {
     await ensureBootstrap()
     const notePath = assertPdfSideNotePath(relativePath)
     if (typeof source !== 'string' || Buffer.byteLength(source, 'utf8') > MAX_FAMD_BYTES) {
@@ -8268,6 +8434,7 @@ function registerIpcHandlers() {
       throw new Error('Die leeren PDF-Seiten sind ungültig.')
     }
     // Side pages without a frame of the PDF would stand for the old one. They are the PDF's also where `X.famd` is not.
+    if (framesNotKept.has(notePath)) await assertInkNote(notePath, of?.inkBase, of?.late === true, true)
     await keepPdfFrame(notePath).catch((error) => { if (error?.code !== 'famd-owner') throw error })
     // The conversion holds the PDF while it takes its side pages along.
     return holdingNote(notePath, async () => {
@@ -8280,6 +8447,8 @@ function registerIpcHandlers() {
       }
       const target = side.target
       return queueFileWrite(target, async () => {
+        // `of`: the PDF these pages were drawn beside, as an ink save says it (`inkBase`, `late`).
+        await assertInkNote(notePath, of?.inkBase, of?.late === true, true)
         let text = source
         const existing = await readRegularFileNoFollow(target, MAX_FAMD_BYTES).then((bytes) => bytes.toString('utf8'), (error) => { if (error?.code === 'ENOENT') return null; throw error })
         if (known !== null && typeof known !== 'string') assertReplaceable(existing)
@@ -8311,6 +8480,33 @@ function registerIpcHandlers() {
     const skip = new Set(Array.isArray(failed) ? failed : [])
     const index = getVaultSearchIndex(await assertCurrentVaultRoot())
     return inkReadingsModule.nextUnreadPage(index, inkReadings(), (key) => skip.has(key))
+  })
+
+  // The name of a note without handwriting, or (`unread`) of one whose handwriting is still on its way.
+  handle(IPC.readBareInk, async (_event, relativePath, unread) => {
+    await ensureBootstrap()
+    const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
+    assertNotePath(notePath)
+    const note = await openedNoteFacts(notePath)
+    if (note && unread === true) return inkVersions.addUnread(note)
+    return note && !(await loadFamdCompanion(notePath))?.ink ? inkVersions.addBare(note) : null
+  })
+  handle(IPC.readInkJudgement, async (_event, relativePath, base) => {
+    await ensureBootstrap()
+    const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
+    assertNotePath(notePath)
+    return typeof base === 'string' ? (await judgeInkNote(notePath, base, true)).verdict : 'unsure'
+  })
+  // The open tab shows the text of this file now (`shown`: its fingerprint; null for a PDF). `seen`: the versions of its pages without unsaved strokes.
+  handle(IPC.inkNoteTaken, async (_event, relativePath, shown, seen) => {
+    await ensureBootstrap()
+    const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
+    assertNotePath(notePath)
+    let text = null
+    const note = await noteFacts(notePath, (source) => { text = noteTextFingerprint(stripFamdPayload(stripBom(source))) })
+    // As a rule every page is on this version already: then its handwriting is not read.
+    if (!note || text !== shown || !inkVersions.knowsOlder(note)) return
+    inkVersions.noteTaken(await inkNoteNow(notePath, note), Array.isArray(seen) ? seen.filter((name) => typeof name === 'string') : [])
   })
 
   handle(IPC.readFamdInk, async (_event, relativePath) => {
@@ -8789,7 +8985,9 @@ function registerIpcHandlers() {
       popoutCloseTimer = setTimeout(() => {
         popoutCloseTimer = null
         if (popoutWindow.isDestroyed()) return
-        if (unsavedStore.save({ vaultPath: currentVaultPath, items: collectUnsaved(null, { hung: true }) })) keepUnsavedForNextStart()
+        unsavedStore.save({ vaultPath: currentVaultPath, items: collectUnsaved(null, { hung: true, only: BOOK_WINDOW }), owner: BOOK_WINDOW })
+        // Also the pages it had stored before.
+        keepUnsavedForNextStart(BOOK_WINDOW)
         closeAllowedWindows.add(popoutWindow)
         popoutWindow.destroy()
       }, POPOUT_CLOSE_TIMEOUT_MS)
@@ -10397,6 +10595,7 @@ function registerIpcHandlers() {
         if (fanoteVaultInstance) await fanoteVaultInstance.snapshotBeforeReplace(root, await fanoteArchiveAbsolute(root, relativePath, { allowMissing: true })).catch(() => undefined)
         return
       }
+      if (next && /\.(?:md|markdown)$/iu.test(relativePath)) await noteFacts(relativePath).then((note) => { if (note) syncedTexts.set(relativePath, note) }, () => undefined)
       await keepBeforeSync(relativePath, next)
     },
   }), { arriving: (vaultId, paths) => arrivingFiles.set(vaultId, paths) })
@@ -10626,8 +10825,8 @@ function registerIpcHandlers() {
     const kept = options?.kept === true
     if (subjectBookWindow && !subjectBookWindow.isDestroyed() && event.sender === subjectBookWindow.webContents) {
       if (popoutFlushed) { popoutFlushed(); return }
-      if (kept) keepUnsavedForNextStart()
-      else writeCapture.disarm()
+      if (kept) keepUnsavedForNextStart(BOOK_WINDOW)
+      else { unsavedStore.discardSession(BOOK_WINDOW); writeCapture.disarm() }
       closeWindowAllowed(subjectBookWindow)
       return
     }
@@ -10676,6 +10875,7 @@ function registerIpcHandlers() {
     closeDialogRestart = false
     closeDialogOpen = false
     quitRequested = false
+    bookReport = null
     writeCapture.disarm()
     invalidateCloseWarningState()
   })

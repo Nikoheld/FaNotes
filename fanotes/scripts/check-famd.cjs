@@ -159,7 +159,8 @@ const subjectBooks = main.slice(main.indexOf('async function readSubjectBooksFro
 assert.match(subjectBooks, /if \(error\?\.code === 'ENOENT'\) return \[\]/u)
 assert.match(subjectBooks, /throw error/u)
 assert.match(main, /const companionInk = incomingInk && typeof incomingInk === 'object' \? incomingInk : undefined/u)
-assert.match(app, /readNoteInk\(path, markdown\)/u)
+// Only what is in the file: a page that waits to be saved is not brought in by an upgrade.
+assert.match(app, /readNoteInk\(path, markdown, \{ unsaved: false \}\)/u)
 assert.match(app, /subjectBooksLoadedRef/u)
 assert.match(app, /Die Fachbücher konnten nicht gelesen werden\. Es wurde nichts überschrieben\./u)
 assert.doesNotMatch(app, /subjectBooksDiskRef\.current = \[\]/u)

@@ -606,8 +606,6 @@ class InkSurfaceView @JvmOverloads constructor(
     private var inkIsFinger = false
     /** A finger that only moves the page otherwise ("Nur Stift") holds the selected ink. */
     private var fingerHoldsSelection = false
-    /** The page as the ink was taken in hand. */
-    private var heldFrom: List<InkStroke>? = null
     /** Where the pen came down on a text box or link below the selected ink: a drag moves the ink, a tap opens it. */
     private var tapBelowSelection: Pair<Float, Float>? = null
     private var erasing = false
@@ -2106,10 +2104,9 @@ class InkSurfaceView @JvmOverloads constructor(
                 if (removed > 0) onErased(removed)
             }
             rotatingSelection -> {
-                if (cancel && inkIsFinger && rotateShown != 0.0) takeBackHeldInk(current)
                 rotatingSelection = false
                 rotatePivot = null
-                current.endMove()
+                finishSelection(current, cancel)
                 onSelection(current.selection.size)
                 invalidateTiles()
             }
@@ -2137,8 +2134,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     }
                 }
                 val moved = movingSelection && selectionDragged
-                if (moved && cancel && inkIsFinger && inkTool == InkTool.LASSO) takeBackHeldInk(current)
-                if (movingSelection) current.endMove()
+                if (movingSelection) finishSelection(current, cancel)
                 movingSelection = false
                 selectRect = null
                 onSelection(current.selection.size)
@@ -3720,14 +3716,10 @@ class InkSurfaceView @JvmOverloads constructor(
         return points.sumOf { it.first.toDouble() }.toFloat() / points.size to points.sumOf { it.second.toDouble() }.toFloat() / points.size
     }
 
-    /** A palm took the ink along until the pen came: it goes back to its place and stays selected. */
-    private fun takeBackHeldInk(current: InkSession) {
-        val held = current.selection
-        // Nothing moved (the ink was at the edge), or another version of the page came meanwhile: no step of the drag to undo.
-        if (held.isEmpty() || current.document.strokes === heldFrom || !current.canUndo) return
-        current.undo()
-        current.selectIndices(held)
-        onChanged()
+    private fun finishSelection(current: InkSession, cancel: Boolean) {
+        if (cancel && inkIsFinger) {
+            if (current.cancelMove(nowIso())) onChanged()
+        } else current.endMove()
     }
 
     private fun opensOnTap(x: Double, y: Double) =
@@ -3756,7 +3748,6 @@ class InkSurfaceView @JvmOverloads constructor(
         rotatePivot = pivot
         rotateStartAngle = current.selectionAngleAt(x, y, pivot)
         rotateShown = 0.0
-        heldFrom = current.document.strokes
         current.beginRotate()
     }
 
@@ -3764,7 +3755,6 @@ class InkSurfaceView @JvmOverloads constructor(
         selecting = true
         movingSelection = true
         selectionDragged = false
-        heldFrom = current.document.strokes
         current.beginMove()
         anchorX = x
         anchorY = y
@@ -4338,9 +4328,10 @@ class InkSurfaceView @JvmOverloads constructor(
         if (due.trySnap || due.showHint) invalidate()
     }
 
-    /** The page is about to change under a finger that rubs: nobody knows yet whether it is a palm, so what it took comes back. */
+    /** Before a page change, return ink a possible palm erased or moved, while it still belongs to this page. */
     fun takeBackRubbing() {
-        if (inkPointer == MotionEvent.INVALID_POINTER_ID || !erasing || !inkIsFinger) return
+        if (inkPointer == MotionEvent.INVALID_POINTER_ID || !inkIsFinger) return
+        if (!erasing && !movingSelection && !rotatingSelection) return
         finishInk(true)
         inkPointer = MotionEvent.INVALID_POINTER_ID
     }

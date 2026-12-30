@@ -192,6 +192,8 @@ private fun factsOf(bytes: ByteArray): FamdFacts {
         pdfFrame = ch.fasrv.fanotes.ink.pdfFrameMarker(payload) != null,
         pdfLayout = ink?.get("pdfLayout") is JsonValue.Obj,
         marks = parsed != null && documentHasMarks(parsed.document) || filled("textFields") || filled("noteLinks") || annotations || PDF_MARKS_COMMENT in text ||
+            // The web app writes no more than this line into the file of a PDF: the strokes are in the record it names.
+            inkLines(text).isNotEmpty() ||
             ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(text).isNotEmpty(),
     )
 }
@@ -405,8 +407,7 @@ internal fun inkLeftToConvertedPdf(io: VaultIo, note: String, famd: String): Boo
     // A `.famd` that cannot be read, is damaged or of a newer version is as ever: the reader of the note says so.
     val facts = try { famdFacts(io, famd) } catch (_: Unreadable) { return null }
     if (facts.damaged || facts.newer) return null
-    // A line that names a drawing is a mark too: the web app keeps the strokes beside the file.
-    if (!facts.marks && inkLines(facts.text).isEmpty() || typedText(facts.text).isNotEmpty()) return null
+    if (!facts.marks || typedText(facts.text).isNotEmpty()) return null
     fun claims(text: String) = plain(text).isNotEmpty() && plain(text) == plain(facts.text) || inkLines(text).any { it in facts.ids }
     val key = stemKey(path)
     val loose = files.filter { extensionOf(it) != FANOTE_EXTENSION && extensionOf(it) in TEXT_ENDINGS && stemKey(it) == key }

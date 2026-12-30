@@ -690,6 +690,99 @@ class ViewModelStartupTest {
         assertEquals(synced.copy(title = "Probe", calendarId = storedEvents().single().calendarId), storedEvents().single())
     }
 
+    @Test
+    fun unchangedCalendarDragsStaySilentAndDoNotWrite() {
+        val model = calendarOpen()
+        val writes = java.util.concurrent.atomic.AtomicInteger()
+        gate().failWrites = { if (it == "Kalender.md") writes.incrementAndGet(); false }
+        val key = "e@2026-12-10"
+        model.moveCalendarOccurrence(key, java.time.LocalDateTime.parse(choir.start))
+        assertEquals(null, model.message.value)
+        model.resizeCalendarOccurrence(key, java.time.LocalDateTime.parse(choir.end))
+        assertEquals(null, model.message.value)
+        // A real move queues behind both gestures and is the only write.
+        model.moveCalendarOccurrence(key, java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("move saved") { storedEvents().single().start == "2026-12-10T14:00" }
+        assertEquals(1, writes.get())
+    }
+
+    @Test
+    fun aReloadDuringATaskShiftKeepsBothDaysOfTwoShifts() {
+        val task = ch.fasrv.fanotes.desk.HomeworkTask("t", "Lesen", dueDate = "2026-12-10",
+            createdAt = "2026-12-01T10:00:00.000Z", updatedAt = "2026-12-01T10:00:00.000Z")
+        val tasks = ch.fasrv.fanotes.desk.HomeworkDocument(listOf(task))
+        val calendar = ch.fasrv.fanotes.desk.applyHomeworkToCalendar(ch.fasrv.fanotes.desk.emptyCalendar(), tasks)
+        write("A.md", "# A\n")
+        write("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(tasks))
+        write("Kalender.md", ch.fasrv.fanotes.desk.serializeCalendarMarkdown(calendar))
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadCalendar()
+        settle("task in calendar") { model.calendar.value.events.singleOrNull()?.id == "hw:t" }
+        val read = gate().apply { holdRead = "Kalender.md" }
+        model.loadCalendar()
+        awaitHeld(read)
+        val write = gate().apply { holdWrite = "Hausaufgaben.md" }
+        try {
+            model.shiftCalendarEvent("hw:t", 1)
+            read.release.countDown()
+            awaitHeld(write)
+            model.shiftCalendarEvent("hw:t", 1)
+        } finally {
+            read.release.countDown()
+            write.release.countDown()
+        }
+        settle("both shifts saved") { storedEvents().single { it.id == "hw:t" }.start == "2026-12-12" }
+        assertEquals("2026-12-12", ch.fasrv.fanotes.desk.parseHomeworkMarkdown(file("Hausaufgaben.md").readText()).tasks.single().dueDate)
+    }
+
+    @Test
+    fun aReloadDuringAMoveKeepsTheMoveForTheNextResize() {
+        val model = calendarOpen()
+        val read = gate().apply { holdRead = "Kalender.md" }
+        model.loadCalendar()
+        settle("reload reading") { read.entered.count == 0L }
+        val write = gate().apply { holdWrite = "Kalender.md" }
+        try {
+            model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+            read.release.countDown()
+            settle("move writing") { write.entered.count == 0L }
+            model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T18:30"))
+        } finally {
+            read.release.countDown()
+            write.release.countDown()
+        }
+        settle("resize saved") { storedEvents().any { it.end == "2026-12-10T18:30" } }
+        assertEquals("2026-12-10T14:00", storedEvents().single().start)
+    }
+
+    @Test
+    fun aResizeThatNoLongerFitsAfterAReloadIsReported() {
+        val model = calendarOpen()
+        write("Kalender.md", calendarText(choir.copy(start = "2026-12-10T14:00", end = "2026-12-10T15:00")))
+        model.loadCalendar()
+        val latest = storedEvents()
+        settle("move loaded") { model.calendar.value.events == latest }
+        model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T10:30"))
+        assertTrue(model.message.value.orEmpty().contains("Termin konnte nicht geändert werden"))
+        assertEquals(latest, model.calendar.value.events)
+    }
+
+    @Test
+    fun aMoveOrSkipOfAnEventRemovedByAReloadIsReported() {
+        val model = calendarOpen()
+        write("Kalender.md", calendarText(choir.copy(id = "other")))
+        model.loadCalendar()
+        val latest = storedEvents()
+        settle("replacement loaded") { model.calendar.value.events == latest }
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        assertTrue(model.message.value.orEmpty().contains("Termin konnte nicht geändert werden"))
+        model.message.value = null
+        model.skipCalendarOccurrence("e", "2026-12-10")
+        assertTrue(model.message.value.orEmpty().contains("Termin konnte nicht geändert werden"))
+        assertEquals(latest, model.calendar.value.events)
+    }
+
     /** Moving, resizing, skipping and duplicating from a view that has not seen the newer file yet: its changes stay. */
     @Test
     fun aViewOlderThanTheFileOverwritesNothingInIt() {
@@ -703,11 +796,12 @@ class ViewModelStartupTest {
         )
         val model = calendarOpen()
         for ((name, action) in actions) {
-            val shown = if (name == "skip") choir.copy(recurrence = "weekly") else choir
+            // A previous load can still show the same times while the preceding save finishes.
+            val shown = choir.copy(title = "Chor $name", recurrence = if (name == "skip") "weekly" else choir.recurrence)
             write("Kalender.md", calendarText(shown))
+            val expected = storedEvents()
             model.loadCalendar()
-            settle("$name: loaded") { model.calendar.value.events.singleOrNull()?.let { it.notes == "" && it.start == choir.start && it.end == choir.end && it.recurrence == shown.recurrence } == true }
-            idle()
+            settle("$name: loaded") { model.calendar.value.events == expected }
             write("Kalender.md", calendarText(shown.copy(notes = "newer", extra = mapOf("color" to "\"blue\""))))
             val before = storedEvents()
             action(model)
@@ -1487,6 +1581,14 @@ class ViewModelStartupTest {
      */
     @Test
     fun aBoxOrPictureChangedWhileAPalmRubsStaysChangedThroughTheRedoThatComesBack() {
+        comparePalmEdits("erase")
+    }
+
+    @Test fun aBoxOrPictureChangedDuringAPalmDragKeepsItsChangeAndRedo() = comparePalmEdits("move")
+
+    @Test fun aBoxOrPictureChangedDuringAPalmTurnKeepsItsChangeAndRedo() = comparePalmEdits("turn")
+
+    private fun comparePalmEdits(gesture: String) {
         sectionNote("A", "sheet1")
         graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
         val model = started(expectOpen = "A.md")
@@ -1530,13 +1632,33 @@ class ViewModelStartupTest {
             ink.replace(page); model.open.value = note; model.noteTextFields.value = boxes; model.backdrop.value = sheet
             step(); model.undo()
             val before = state()
+            val strokes = ink.document.strokes
             if (palm) {
-                ink.beginErase()
-                assertTrue(ink.eraseSamples(listOf(ink.document.strokes.last().points[0]), 12.0, "2026-12-01T10:00:01.000Z"))
+                val now = "2026-12-01T10:00:01.000Z"
+                when (gesture) {
+                    "erase" -> {
+                        ink.beginErase()
+                        assertTrue(ink.eraseSamples(listOf(strokes.last().points[0]), 12.0, now))
+                    }
+                    "move" -> {
+                        ink.selectIndices(setOf(strokes.lastIndex))
+                        ink.beginMove()
+                        ink.moveSelection(0.05, 0.02, now)
+                    }
+                    "turn" -> {
+                        ink.selectIndices(setOf(strokes.lastIndex))
+                        ink.beginRotate()
+                        assertTrue(ink.rotateSelectionTo(30.0, ink.selectionCenter()!!, now))
+                    }
+                }
                 assertTrue(ink.redoSetAside)
             }
             act()
-            if (palm) assertTrue(ink.cancelErase("2026-12-01T10:00:02.000Z"))
+            if (palm) {
+                val now = "2026-12-01T10:00:02.000Z"
+                assertTrue(if (gesture == "erase") ink.cancelErase(now) else ink.cancelMove(now))
+                assertEquals(strokes, ink.document.strokes)
+            }
             val meant = state()
             assertFalse("the act does something", before == meant)
             assertTrue(model.canRedo)
@@ -1553,6 +1675,28 @@ class ViewModelStartupTest {
             assertEquals("$kind, $name", around(step, act, palm = false), around(step, act, palm = true))
         }
         assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test fun aPictureMovedDuringAPalmDragCanStillBeUndone() {
+        sectionNote("A", "sheet1")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        val ink = model.session
+        val original = ink.document.strokes
+        val place = ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, 0.8, 0.3)
+        model.backdrop.value = listOf(BackdropSlice(0f, 100f, 200f, null, worksheetId = "sheet1", placement = place, storedAspect = 0.5))
+        model.beforePageChange = { ink.cancelMove("2026-12-01T10:00:02.000Z") }
+        ink.selectIndices(setOf(0))
+        ink.beginMove()
+        ink.moveSelection(0.05, 0.02, "2026-12-01T10:00:01.000Z")
+        model.placeWorksheetImage("sheet1", place.copy(x = 0.1))
+        settle("picture moved") { model.backdrop.value.single().placement?.x == 0.1 }
+        model.beforePageChange()
+        assertEquals(original, ink.document.strokes)
+        assertTrue(model.canUndo)
+        model.undo()
+        settle("picture restored") { model.backdrop.value.single().placement == place }
+        assertEquals(original, ink.document.strokes)
     }
 
     /** The first of two writes of a picture's record takes longer than the second: the record ends with the place on show all the same. */
@@ -1587,8 +1731,9 @@ class ViewModelStartupTest {
     private val sheetRecord = ".fanotes/worksheets/sheet1.json"
 
     /** Note A with a placed picture, and the first write of the picture's record held on the disk. */
-    private fun pictureRecordHeld(): Pair<FaNotesViewModel, GatedVault> {
+    private fun pictureRecordHeld(annotations: Boolean = false): Pair<FaNotesViewModel, GatedVault> {
         sectionNote("A", "sheet1")
+        if (annotations) seedAnnotations()
         write("B.md", "# B\n")
         graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
         val model = started(expectOpen = "A.md")
@@ -1599,6 +1744,217 @@ class ViewModelStartupTest {
         awaitHeld(gated)
         gated.holdWrite = null
         return model to gated
+    }
+
+    private fun seedAnnotations() {
+        write(sheetRecord, file(sheetRecord).readText().dropLast(1) +
+            ""","textBoxes":[{"id":"box","text":"old","page":3,"x":0.31,"y":0.52,"width":0.41,"fontSize":21}],"highlights":[{"id":"mark"}]}""")
+    }
+
+    private fun storedBoxes() = ch.fasrv.fanotes.desk.parseWorksheetBoxes(file(sheetRecord).readText())
+    private fun storedMarks() = ch.fasrv.fanotes.desk.parseWorksheetHighlights(file(sheetRecord).readText())
+
+    private fun editBehindPicture(edit: (FaNotesViewModel) -> Unit) {
+        val (model, gated) = pictureRecordHeld(annotations = true)
+        settle("annotations") { model.worksheetBoxes.value.isNotEmpty() }
+        edit(model)
+        // An unguarded edit can finish here, only to be erased by the held picture write.
+        repeat(30) { idle(); Thread.sleep(10) }
+        gated.release.countDown()
+        model.openPath("B.md")
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertEquals(1.0, storedY("sheet1"), 1e-6)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test fun worksheetRecordAddBox() {
+        editBehindPicture { it.placeWorksheetBox("sheet1", 1, 0.2, 0.3) {} }
+        assertEquals(2, storedBoxes().size)
+    }
+
+    @Test fun worksheetRecordDeleteBox() {
+        editBehindPicture { it.removeWorksheetBox("box") }
+        assertTrue(storedBoxes().isEmpty())
+    }
+
+    @Test fun worksheetRecordAddHighlight() {
+        editBehindPicture { it.addWorksheetHighlight("sheet1", ch.fasrv.fanotes.desk.WorksheetHighlight("new", 1, 0.2, 0.3, 0.1, 0.1)) }
+        assertEquals(listOf("mark", "new"), storedMarks().map { it.id })
+    }
+
+    @Test fun worksheetRecordRemoveHighlight() {
+        editBehindPicture { it.removeWorksheetHighlight("mark") }
+        assertTrue(storedMarks().isEmpty())
+    }
+
+    private fun annotatedSheet(): Pair<FaNotesViewModel, GatedVault> {
+        sectionNote("A", "sheet1")
+        seedAnnotations()
+        write("B.md", "# B\n")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        settle("annotations") { model.worksheetBoxes.value.isNotEmpty() && model.worksheetHighlights.value.isNotEmpty() }
+        return model to gate()
+    }
+
+    @Test fun worksheetRecoveryRestoresTheBoxAsShownAfterAnExternalDelete() {
+        val (model, _) = annotatedSheet()
+        val shown = storedBoxes().single()
+        write(sheetRecord, """{"title":"changed elsewhere","highlights":[{"id":"other"}]}""")
+        model.updateWorksheetBox("box", "latest")
+        model.openPath("B.md")
+        settle("open finished") { model.openJob?.isCompleted == true }
+        assertEquals("B.md", model.open.value?.path)
+        assertEquals(shown.copy(text = "latest"), storedBoxes().single())
+        assertEquals("other", storedMarks().single().id)
+    }
+
+    @Test fun worksheetRecoveryLocalBoxDeletionWinsOverQueuedTyping() {
+        val (model, gated) = annotatedSheet()
+        gated.holdWrite = sheetRecord
+        model.updateWorksheetBox("box", "first")
+        awaitHeld(gated)
+        gated.holdWrite = null
+        model.updateWorksheetBox("box", "queued")
+        model.removeWorksheetBox("box")
+        model.openPath("B.md")
+        gated.release.countDown()
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertTrue(storedBoxes().isEmpty())
+        assertTrue(graph.noteRecovery.list().isEmpty())
+    }
+
+    @Test fun worksheetRecoveryLocalSheetDeletionFollowsAHeldWrite() {
+        val (model, gated) = annotatedSheet()
+        gated.holdWrite = sheetRecord
+        model.updateWorksheetBox("box", "first")
+        awaitHeld(gated)
+        gated.holdWrite = null
+        gated.failWrites = { it == sheetRecord }
+        model.updateWorksheetBox("box", "queued")
+        model.removeWorksheet("sheet1")
+        model.acceptConfirm()
+        try {
+            settle("detached") { !file("A.md").readText().contains("sheet1") }
+            repeat(15) { idle(); Thread.sleep(10) }
+            assertTrue("deletion waits", file(sheetRecord).exists())
+        } finally { gated.release.countDown() }
+        model.openPath("B.md")
+        settle("open finished") { model.openJob?.isCompleted == true }
+        assertEquals("B.md", model.open.value?.path)
+        assertFalse(file(sheetRecord).exists())
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test fun worksheetRecoveryMissingSheetLeavesACopyAndAllowsNavigation() {
+        val (model, _) = annotatedSheet()
+        assertTrue(file(sheetRecord).delete())
+        model.updateWorksheetBox("box", "lost sheet")
+        model.openPath("B.md")
+        settle("open finished") { model.openJob?.isCompleted == true }
+        assertEquals("B.md", model.open.value?.path)
+        assertFalse(file(sheetRecord).exists())
+        assertTrue(graph.noteRecovery.list().any { graph.noteRecovery.read(it).markdown.orEmpty().contains("lost sheet") })
+        assertEquals(WORK_KEPT_NOTICE.replace("{1}", "A"), model.message.value)
+    }
+
+    @Test fun worksheetRecoveryDamagedRecordAllowsFolderSwitchWithoutOverwrite() {
+        val (model, _) = annotatedSheet()
+        val other = folderB()
+        val damaged = """{"textBoxes":["""
+        write(sheetRecord, damaged)
+        model.updateWorksheetBox("box", "damaged sheet")
+        model.changeFolder(other)
+        model.changedTo(other)
+        assertEquals(damaged, file(sheetRecord).readText())
+        assertTrue(graph.noteRecovery.list().any { graph.noteRecovery.read(it).markdown.orEmpty().contains("damaged sheet") })
+    }
+
+    @Test fun worksheetRecoveryOneFailureDoesNotStopOtherRetries() {
+        val (model, gated) = annotatedSheet()
+        var second: String? = null
+        model.placeWorksheetBox("sheet1", 1, 0.2, 0.3) { second = it }
+        settle("second box") { second != null }
+        val writes = java.util.concurrent.atomic.AtomicInteger()
+        gated.failWrites = { it == sheetRecord && writes.incrementAndGet() <= 3 }
+        model.updateWorksheetBox("box", "one")
+        model.updateWorksheetBox(second!!, "two")
+        model.openPath("B.md")
+        settle("both retried") { model.openJob?.isCompleted == true }
+        assertEquals("A.md", model.open.value?.path)
+        assertEquals(1, storedBoxes().count { it.text in listOf("one", "two") })
+        model.openPath("B.md")
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertEquals(setOf("one", "two"), storedBoxes().map { it.text }.toSet())
+    }
+
+    @Test fun worksheetRecordFailureKeepsTextAndReleasesTheLock() {
+        val (model, gated) = annotatedSheet()
+        gated.failWrites = { it == sheetRecord }
+        model.message.value = null
+        model.updateWorksheetBox("box", "keep me")
+        settle("failed typing is reported") { model.message.value != null || crashes.isNotEmpty() }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+        model.openPath("B.md")
+        settle("failed retry") { model.openJob?.isCompleted == true }
+        assertEquals("A.md", model.open.value?.path)
+        assertEquals("old", storedBoxes().single().text)
+        gated.failWrites = { false }
+        model.removeWorksheetHighlight("mark")
+        settle("another write and overlay refresh") { model.worksheetHighlights.value.isEmpty() }
+        assertEquals("keep me", model.worksheetBoxes.value.single().box.text)
+        model.openPath("B.md")
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertEquals("keep me", storedBoxes().single().text)
+        assertTrue(storedMarks().isEmpty())
+    }
+
+    @Test fun worksheetRecordQueuedTextStaysInItsFolder() {
+        val (model, gated) = annotatedSheet()
+        val other = folderB()
+        val theirs = java.io.File(other, sheetRecord).apply { parentFile!!.mkdirs(); writeText(file(sheetRecord).readText()) }
+        val before = theirs.readText()
+        gated.holdWrite = sheetRecord
+        model.updateWorksheetBox("box", "first")
+        awaitHeld(gated)
+        model.changeFolder(other)
+        model.updateWorksheetBox("box", "last")
+        gated.release.countDown()
+        model.changedTo(other)
+        assertEquals("last", storedBoxes().single().text)
+        assertEquals(before, theirs.readText())
+    }
+
+    @Test fun worksheetRecordCloseWaitsForHighlightAndQueuedText() {
+        val (model, gated) = annotatedSheet()
+        gated.holdWrite = sheetRecord
+        model.removeWorksheetHighlight("mark")
+        awaitHeld(gated)
+        gated.holdWrite = null
+        model.updateWorksheetBox("box", "before closing")
+        model.closeCurrentTab()
+        try {
+            repeat(30) { idle(); Thread.sleep(10) }
+            assertEquals("A.md", model.open.value?.path)
+        } finally { gated.release.countDown() }
+        settle("last tab closed") { model.open.value == null }
+        assertEquals("before closing", storedBoxes().single().text)
+        assertTrue(storedMarks().isEmpty())
+    }
+
+    @Test fun worksheetRecordTypingDelaysLeaving() {
+        val (model, gated) = annotatedSheet()
+        gated.holdWrite = sheetRecord
+        model.updateWorksheetBox("box", "first")
+        awaitHeld(gated)
+        model.updateWorksheetBox("box", "last")
+        model.openPath("B.md")
+        try {
+            repeat(30) { idle(); Thread.sleep(10) }
+            assertEquals("A.md", model.open.value?.path)
+        } finally { gated.release.countDown() }
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertEquals("last", storedBoxes().single().text)
     }
 
     @Test

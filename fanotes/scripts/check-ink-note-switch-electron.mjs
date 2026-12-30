@@ -232,13 +232,18 @@ try {
         const observer = window.__pictureObserver = new MutationObserver(() => {
           if (!document.querySelector('.tab-snapshot')) return
           observer.disconnect()
-          const sheet = document.elementFromPoint(x, y)
-          const send = (type, step) => sheet.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 77, pointerType: 'pen', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.4, clientX: x + step * 15, clientY: y + (step % 2 ? 9 : 0) }))
-          send('pointerdown', 0)
-          for (let step = 1; step <= 6; step += 1) send('pointermove', step)
-          send('pointerup', 6)
-          ;[...document.querySelectorAll('.file-tree__name')].find((node) => node.textContent === title).click()
-          window.__onPicture = true
+          // Before its first frame nobody sees it: until then the pen is still on the note that leaves.
+          const painted = new MessageChannel()
+          painted.port1.onmessage = () => {
+            const sheet = document.elementFromPoint(x, y)
+            const send = (type, step) => sheet.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 77, pointerType: 'pen', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.4, clientX: x + step * 15, clientY: y + (step % 2 ? 9 : 0) }))
+            send('pointerdown', 0)
+            for (let step = 1; step <= 6; step += 1) send('pointermove', step)
+            send('pointerup', 6)
+            ;[...document.querySelectorAll('.file-tree__name')].find((node) => node.textContent === title).click()
+            window.__onPicture = true
+          }
+          requestAnimationFrame(() => painted.port2.postMessage(0))
         })
         observer.observe(document.body, { subtree: true, childList: true })
       }, [from, ...spot()])

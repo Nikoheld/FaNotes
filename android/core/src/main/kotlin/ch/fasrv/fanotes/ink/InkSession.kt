@@ -83,9 +83,12 @@ class InkSession(document: InkDocument) {
     /** Ids of [undo] / [redo] entries are the changes' own ids, so other histories (PDF marks) can interleave. */
     private var nextUndoId = 1L
     private var eraseCheckpoint = false
-    /** A drag of the selection is running ([beginMove]); its first frame opened the undo step ([moveCheckpoint]). */
-    private var moving = false
-    private var moveCheckpoint = false
+    private class Move(val start: GestureStart, val held: Set<Int>) {
+        var step = 0L
+        var left = start.page
+        var interrupted = false
+    }
+    private var move: Move? = null
     /** Where the previous [eraseSamples] call of this gesture ended; see [eraserSweep]. */
     private var eraseCarry: EraserCarry? = null
     /** An eraser gesture is running ([beginErase]); a page read from the file waits for its end like for the end of a stroke. */
@@ -100,16 +103,13 @@ class InkSession(document: InkDocument) {
     private var eraseLeft: List<InkStroke>? = null
     private var eraseStep = 0L
     /** The page and the counters at the start of the running erase ([beginErase]). */
-    private var eraseStart: EraseStart? = null
-    /**
-     * Set while [redo] is set aside: the running erase rubbed something out, and it may turn out to be a palm. Then [cancelErase]
-     * gives the redo back, but only on the very page the erase began on; anything else that happens ends it for good.
-     */
-    private var setAside: EraseStart? = null
+    private var eraseStart: GestureStart? = null
+    /** Redo waits while a drag or erase may be a palm. Only cancellation on the original page can release it. */
+    private var setAside: GestureStart? = null
     /** Palms whose step is gone without a trace: [changeCount] does not count them, their ids are never used again. */
     private var forgotten = 0L
 
-    private class EraseStart(val page: InkDocument, val stamp: Long, val changes: Long)
+    private class GestureStart(val page: InkDocument, val stamp: Long, val changes: Long)
 
     private class RubbedOut(val stroke: InkStroke, val page: InkDocument)
 
@@ -127,8 +127,8 @@ class InkSession(document: InkDocument) {
         private set
     val canUndo get() = pendingBefore != null || undo.isNotEmpty()
     val canRedo get() = redo.isNotEmpty() && setAside == null
-    /** The running erase has rubbed something out, and [cancelErase] would give the redo back. Until then [canRedo] is false. */
-    val redoSetAside: Boolean get() = setAside != null
+    /** A gesture is holding the redo until it ends. Until then [canRedo] is false. */
+    val redoSetAside: Boolean get() = setAside != null && redo.isNotEmpty()
     /** Id of the newest undo entry (0: none). It changes with every new change, undo and redo. */
     val undoStamp: Long get() = if (pendingBefore != null) pendingId else undo.lastOrNull()?.id ?: 0L
 
@@ -148,8 +148,8 @@ class InkSession(document: InkDocument) {
         undo.binarySearchBy(id) { it.id } >= 0 || redo.binarySearchBy(-id) { -it.id } >= 0
 
     /**
-     * Count of changes pushed so far; a new change also empties the redo list. When [cancelErase] gives the redo back, the count
-     * is the one before the erase again: other histories compare it to know whether their own redo still belongs to this page.
+     * Count of changes pushed so far; a new change also empties the redo list. When a palm gives the redo back, the count
+     * is the one before the gesture again: other histories compare it to know whether their own redo still belongs to this page.
      */
     val changeCount: Long get() = nextUndoId - 1 - forgotten
     /** Counts [replace] calls: each one starts a new history. */
@@ -182,8 +182,7 @@ class InkSession(document: InkDocument) {
         generation += 1
         lastDelta = null
         endErase()
-        moving = false
-        moveCheckpoint = false
+        endMove()
     }
 
     /**
@@ -344,24 +343,62 @@ class InkSession(document: InkDocument) {
 
     /** A selection drag starts: all its frames ([moveSelection]) become one undo step. */
     fun beginMove() {
-        moving = true
-        moveCheckpoint = false
+        dropSetAsideRedo()
+        move = Move(GestureStart(document, undoStamp, changeCount), selection)
     }
 
     fun endMove() {
-        moving = false
-        moveCheckpoint = false
-        rotateBase = null
+        if (move?.start === setAside) dropSetAsideRedo()
+        move = null
     }
 
-    /** The strokes as a rotate drag found them ([beginRotate]); every frame turns these, so turning back restores them. */
-    private var rotateBase: List<InkStroke>? = null
-
-    /** A drag of the rotate handle starts: all its frames ([rotateSelectionTo]) become one undo step. */
-    fun beginRotate() {
-        beginMove()
-        rotateBase = document.strokes
+    /** A stale frame, especially a turn computed from the original page, must never overwrite a newer edit. */
+    private fun applyMove(next: List<InkStroke>, now: String): Boolean {
+        val drag = move
+        if (drag == null) pushUndo() else {
+            if (document !== drag.left || selection != drag.held) return false
+            if (drag.step == 0L) {
+                // Even with no ink redo, a picture redo may be waiting on changeCount.
+                pushGesture(drag.start.takeUnless { drag.interrupted })
+                drag.step = undoStamp
+            }
+        }
+        document = document.copy(strokes = next, updatedAt = now)
+        drag?.left = document
+        return true
     }
+
+    /** A palm lets go. Restore only strokes still carrying the keys produced by this drag. */
+    fun cancelMove(now: String): Boolean {
+        val drag = move ?: return false
+        move = null
+        if (drag.step == 0L) return false
+        // Discard an open drag directly. Charging it against the history budget could evict real undo steps.
+        if (pendingBefore != null && pendingId == drag.step && document.strokes === drag.left.strokes) {
+            if (document !== drag.left) dropSetAsideRedo()
+            document = document.copy(strokes = drag.start.page.strokes)
+            pendingBefore = null
+            restoreRedo(drag.start)
+            return true
+        }
+        val held = selection
+        if (takeBackPalm(drag.step, drag.start)) {
+            selection = held
+            return true
+        }
+        // Another step came in between. Keep it, including strokes changed or deleted since the drag.
+        val page = drag.start.page
+        val grow = FrameOp(page.sourceWidth, document.sourceWidth, document.originX - page.originX,
+            page.sourceHeight, document.sourceHeight, document.originY - page.originY)
+        val originals = drag.held.filter { it in page.strokes.indices }.associate { drag.left.strokes[it].key to page.strokes[it] }
+        if (document.strokes.none { it.key in originals }) return false
+        val restored = document.strokes.map { originals[it.key]?.reframed(listOf(grow)) ?: it }
+        updateDocument(document.copy(strokes = restored, updatedAt = now))
+        return true
+    }
+
+    /** A drag of the rotate handle starts: all its frames turn the original strokes. */
+    fun beginRotate() = beginMove()
 
     /** Sheet height in sheet-width units: a turn converts y with it, so the ink turns as it looks on paper. */
     private fun sheetAspect() = document.sourceHeight / document.sourceWidth.coerceAtLeast(1.0)
@@ -379,13 +416,10 @@ class InkSession(document: InkDocument) {
      * False when the turned selection would not fit the sheet (the last turn that fitted stays).
      */
     fun rotateSelectionTo(degrees: Double, center: Pair<Double, Double>, now: String): Boolean {
-        val base = rotateBase ?: return false
+        val base = move?.start?.page?.strokes ?: return false
         if (selection.isEmpty()) return false
         val next = SelectionRotate.rotate(base, selection, center.first, center.second, degrees, sheetAspect()) ?: return false
-        if (!moveCheckpoint) pushUndo()
-        moveCheckpoint = true
-        document = document.copy(strokes = next, updatedAt = now)
-        return true
+        return applyMove(next, now)
     }
 
     /** Turns the selection by [degrees] (90: clockwise) about its middle as one undo step. False when it cannot fit. */
@@ -619,7 +653,7 @@ class InkSession(document: InkDocument) {
     fun beginErase() {
         endErase()
         erasing = true
-        eraseStart = EraseStart(document, undoStamp, changeCount)
+        eraseStart = GestureStart(document, undoStamp, changeCount)
     }
 
     /** The erase is over and meant: a redo it set aside is gone, as after every change. */
@@ -652,22 +686,10 @@ class InkSession(document: InkDocument) {
         val pieces = rubbedPieces.keys.toSet()
         val order = eraseOrder
         val step = eraseStep
-        val start = setAside
+        val start = eraseStart
         forgetErase()
         if (lost.isEmpty()) return false
-        if (undoStamp == step && takeBack()) {
-            // A palm's rubbing is no work to do again either.
-            redo.removeLastOrNull()?.let { historyBytes -= it.bytes }
-            if (start != null) {
-                // The budget may have taken the redo meanwhile.
-                if (setAside === start && undoStamp == start.stamp && changeCount == start.changes + 1 && samePage(document, start.page)) {
-                    setAside = null
-                    forgotten++
-                } else dropRedo()
-            }
-            return true
-        }
-        dropSetAsideRedo()
+        if (takeBackPalm(step, start)) return true
         val page = document
         val left = page.strokes.filter { it.key !in pieces }
         val there = left.mapTo(HashSet()) { it.key }
@@ -783,9 +805,7 @@ class InkSession(document: InkDocument) {
         if (next == null) return false
         if (!eraseCheckpoint) {
             // The first it takes: until the erase ends nobody knows whether it was a palm.
-            val start = eraseStart?.takeIf { eraseStep == 0L && redo.isNotEmpty() && it.page === document && it.stamp == undoStamp && it.changes == changeCount }
-            pushUndo(keepRedo = start != null)
-            setAside = start
+            pushGesture(eraseStart?.takeIf { eraseStep == 0L && redo.isNotEmpty() })
             eraseCheckpoint = true
             if (eraseStep == 0L) eraseStep = undoStamp
         }
@@ -862,17 +882,10 @@ class InkSession(document: InkDocument) {
         val dx = wantedDx.coerceIn(-maxOf(minX, 0.0), maxOf(1.0 - maxX, 0.0))
         val dy = wantedDy.coerceIn(-maxOf(minY, 0.0), maxOf(1.0 - maxY, 0.0))
         if (dx == 0.0 && dy == 0.0) return
-        // One drag is one step: every touch sample used to open its own, and a long drag pushed older work out of
-        // the history budget.
-        if (!moving || !moveCheckpoint) pushUndo()
-        if (moving) moveCheckpoint = true
-        document = document.copy(
-            strokes = document.strokes.mapIndexed { index, stroke ->
-                if (index !in selection) stroke
-                else stroke.copy(points = stroke.points.map { it.copy(x = it.x + dx, y = it.y + dy) })
-            },
-            updatedAt = now,
-        )
+        applyMove(document.strokes.mapIndexed { index, stroke ->
+            if (index !in selection) stroke
+            else stroke.copy(points = stroke.points.map { it.copy(x = it.x + dx, y = it.y + dy) })
+        }, now)
     }
 
     fun duplicateSelection(now: String) {
@@ -969,8 +982,33 @@ class InkSession(document: InkDocument) {
         return true
     }
 
+    private fun pushGesture(start: GestureStart?) {
+        val keep = start?.takeIf { it.page === document && it.stamp == undoStamp && it.changes == changeCount }
+        pushUndo(keepRedo = keep != null)
+        setAside = keep
+    }
+
+    private fun takeBackPalm(step: Long, start: GestureStart?): Boolean {
+        if (undoStamp != step || !takeBack()) {
+            if (setAside === start) dropSetAsideRedo()
+            return false
+        }
+        // The palm itself is never a redo. The budget may already have dropped the old redo.
+        redo.removeLastOrNull()?.let { historyBytes -= it.bytes }
+        restoreRedo(start)
+        return true
+    }
+
+    private fun restoreRedo(start: GestureStart?) {
+        if (start != null && setAside === start) {
+            if (undoStamp == start.stamp && changeCount == start.changes + 1 && samePage(document, start.page)) {
+                setAside = null
+                forgotten++
+            } else dropRedo()
+        }
+    }
+
     private fun pushUndo(keepRedo: Boolean = false) {
-        moveCheckpoint = false
         closeStep()
         pendingBefore = document.strokes
         pendingEpoch = frameLog.size
@@ -985,7 +1023,10 @@ class InkSession(document: InkDocument) {
     }
 
     /** The owner changed something beside the ink (a text box): a redo that is set aside does not come back. */
-    fun dropSetAsideRedo() { if (setAside != null) dropRedo() }
+    fun dropSetAsideRedo() {
+        move?.interrupted = true
+        if (setAside != null) dropRedo()
+    }
 
     /** Forgets every undo and redo step; returns false (nothing was undone). */
     private fun dropHistory(): Boolean {
