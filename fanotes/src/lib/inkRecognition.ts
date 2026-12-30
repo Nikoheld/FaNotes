@@ -1378,9 +1378,13 @@ export async function recognizeInk(
     // model and the word heuristics: they turn `x = (5 + 3) / 2` into words (`X=Bt 3/2`).
     // Two joined letters can look like a root. The words are read first, and a formula must not cost any of them.
     if (formulaInk && await readAsFormula(wordLetters(decoded.text, decoded.greedyText))) continue
-    if (tellsSigns && (inkFormulaReading(decoded.greedyText)
-      || (!/\p{L}{4,}/u.test(decoded.greedyText) && inkSigns(inkPaths, inkBoxes, inkMembers, size, true).some((sign) => sign.char === '=')))
-      && await readAsFormula(0)) continue
+    /** The ink shows an equals sign, and the line has no word. Letters run together (`gtzk` for `(g+2)²`) are none when a second sign speaks for a formula. */
+    const signsTellFormula = () => {
+      const signs = inkSigns(inkPaths, inkBoxes, inkMembers, size, true)
+      const long: string[] = decoded.greedyText.match(/\p{L}{4,}/gu) ?? []
+      return signs.some((sign) => sign.char === '=') && (!long.length || (signs.length > 1 && !wordLetters(decoded.text, decoded.greedyText) && !long.some((word) => wordIsKnown(language, word))))
+    }
+    if (tellsSigns && (inkFormulaReading(decoded.greedyText) || signsTellFormula()) && await readAsFormula(0)) continue
     if (inkFormulaReading(decoded.greedyText)) {
       const formulaStarted = performance.now()
       const formula = decodeLine(engine, run.logits, language, { ...decoderForLanguage(engine.manifest.decoder, language), ...FORMULA_DECODER })
