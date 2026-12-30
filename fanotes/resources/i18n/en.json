@@ -1530,6 +1530,7 @@
   "Das Arbeitsblatt konnte nicht gelesen werden.": "The worksheet could not be read.",
   "Das Arbeitsblatt konnte nicht geöffnet werden.": "The worksheet could not be opened.",
   "Das Arbeitsblatt konnte nicht importiert werden.": "The worksheet could not be imported.",
+  "Das Arbeitsblatt wird noch gespeichert, aber der Speicher antwortet nicht. So lange bleibt die Notiz offen.": "The worksheet is still being saved, but storage is not responding. The note will stay open until saving finishes.",
   "Das Arbeitsblatt wurde nicht gefunden.": "The worksheet was not found.",
   "Das Arbeitsblatt-Dokument ist ungültig.": "The worksheet document is invalid.",
   "das auf beliebige Szenentexte ausgelegte PP-OCR-Modell wurde durch ein spezialisiertes PyLaia-IAM-CTC-Modell mit 5,3 Millionen Parametern ersetzt; das ONNX-Modell bleibt mit rund 21 MB praktisch gleich groß, wird weiterhin ausschließlich bei einer Handschriftkonvertierung geladen und benötigt im vollständigen Blindtest median 19,08 statt 15,59 Millisekunden pro Zeile": "the general scene-text PP-OCR model has been replaced by a specialized 5.3-million-parameter PyLaia IAM CTC model; the ONNX model remains practically the same size at about 21 MB, still loads only during handwriting conversion, and takes a median 19.08 instead of 15.59 milliseconds per line in the complete blind test",
