@@ -1,3 +1,4 @@
+import { originalPath } from '../../electron/windowsNames.mjs'
 import { keepMarkOnPage } from './noteCanvas'
 import { clampAspect, noteTextFieldYOnSheet } from './noteTextField'
 
@@ -65,7 +66,7 @@ export const noteLinkAppearanceToken = (style: unknown): NoteLinkStyle['appearan
 )
 
 export const noteStemName = (relativePath: string) => {
-  const base = String(relativePath || '').replace(/\\/gu, '/').split('/').pop() || 'Notiz'
+  const base = originalPath(String(relativePath || '').replace(/\\/gu, '/')).split('/').pop() || 'Notiz'
   return base.replace(/\.(md|markdown|famd|pdf)$/iu, '') || 'Notiz'
 }
 
@@ -177,8 +178,9 @@ export const placeNewNoteLink = (
   },
   created: { targetPath: string },
 ): NoteLinkRecord => {
-  const sourcePath = sanitizePath(input.sourcePath)
-  const targetPath = sanitizePath(created?.targetPath)
+  // Written into the note, which every device reads.
+  const sourcePath = originalPath(sanitizePath(input.sourcePath))
+  const targetPath = originalPath(sanitizePath(created?.targetPath))
   if (!sourcePath) throw new Error('Die Verlinkung braucht eine Quellnotiz.')
   if (!targetPath || targetPath === sourcePath || !/\.md$/iu.test(targetPath)) {
     throw new Error('Die Verlinkung muss auf eine neue Notiz zeigen.')

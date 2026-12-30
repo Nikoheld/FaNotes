@@ -7,7 +7,7 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, quit, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const { ok, failed, count } = createReporter()
-const profile = createProfile('story-burst-')
+const profile = createProfile('story-burst-', { storiesEnabled: true })
 fs.mkdirSync(path.join(profile.vault, 'Deutsch'))
 fs.writeFileSync(path.join(profile.vault, 'Start.md'), '# Start\n')
 const folderPath = path.join(profile.vault, 'Deutsch')

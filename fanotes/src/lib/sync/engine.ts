@@ -23,6 +23,7 @@ import { isAnotherNote, madeAtAnotherTime } from '../fanote/noteDate'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
+import { changedPath, isUnsafeWindowsName, originalPath, WindowsNames } from '../../../electron/windowsNames.mjs'
 import { stateShowsSync, storedStateShowsSync } from '../../../electron/syncHistory.mjs'
 
 /** True when the `.fanote` stores the original `document.pdf` (a PDF note). */
@@ -169,7 +170,7 @@ type LocalBase = { id: string; revision: number; sha256: string; size: number; m
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** The `pendingDeletes` that the user's own rename, move or trash set (see `markGone`). */ gone?: string[]; /** What a rename, move or trash that is running takes away (see `beginLeaving`). Still here at the next start: the app ended in the middle of it. */ leaving?: string[]; /** Names whose note the user took away here, with the revision of the delete on the server: a new note there is another one, however short. */ freed?: Record<string, number>; /** Paths where another note took the name of one that is gone, until it was uploaded (see `noteReplaced`). */ replaced?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Names the records of uploads whose answer is unknown (see `sentSlot`). Missing: nothing was sent. Older versions ignore the field and drop it. */ sentKey?: string; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** The `pendingDeletes` that the user's own rename, move or trash set (see `markGone`). */ gone?: string[]; /** What a rename, move or trash that is running takes away (see `beginLeaving`). Still here at the next start: the app ended in the middle of it. */ leaving?: string[]; /** Names on the server (`freedName`) whose note the user took away here, with the revision of the delete on the server: a new note there is another one, however short. */ freed?: Record<string, number>; /** Files that lay beside the synced file of the same name on the server (see `twinLosers`): what they hold did not come from it, or nobody knows. */ beside?: string[]; /** Paths where another note took the name of one that is gone, until it was uploaded (see `noteReplaced`). */ replaced?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Names the records of uploads whose answer is unknown (see `sentSlot`). Missing: nothing was sent. Older versions ignore the field and drop it. */ sentKey?: string; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; windowsMapped?: true; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -261,6 +262,8 @@ export type SyncEngineOptions = {
   fanoteCapable?: () => boolean
   /** The app version for the capability header and the generator of merged archives. */
   appVersion?: () => string
+  /** An outside move identified by matching the contents of a vanished file and a new one. */
+  onExternalRenames?: (renames: ReadonlyMap<string, string>) => void
   /** Files the engine wrote or removed on behalf of another device – the app refreshes its tree and open tabs. */
   onApplied?: (change: { written: string[]; removed: string[]; /** Names of the other devices that wrote the files (when known). */ from?: string[] }) => void
   onConflict?: (conflict: SyncConflict) => void
@@ -396,24 +399,14 @@ export type SyncPathOptions = {
   includeRecognitionModel?: boolean
   includeHistory?: boolean
   includeAttachments?: boolean
-  /** This device is Windows: names from Linux or Android that NTFS cannot hold are not synced here. */
+  /** Check a physical Windows path, including the reserved spelling of mapped names. */
   windowsNames?: boolean
+  localAliases?: boolean
   /** The disk folds case (Windows, macOS): a folder kept on this device is matched in any case. */
   foldCase?: boolean
 }
 
-const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/iu
-
-/**
- * A name Windows cannot create: illegal characters (a colon would even open an NTFS alternate data stream),
- * a reserved device name with or without extension, or a trailing dot or space. Mirrors electron/entry-names.cjs.
- */
-export const isWindowsUnsafeSyncName = (segment: string) => (
-  !segment
-  || /[<>:"|?*\0-\x1f]/u.test(segment)
-  || /[. ]$/u.test(segment)
-  || WINDOWS_DEVICE_NAME.test(segment.split('.')[0].trim())
-)
+export const isWindowsUnsafeSyncName = isUnsafeWindowsName
 
 /** A note, PDF note or shared metadata file. Everything else is an attachment. */
 export const isNoteSyncPath = (path: string) => (
@@ -421,13 +414,18 @@ export const isNoteSyncPath = (path: string) => (
 )
 
 /** Which vault paths take part in sync: notes, assets and the shared `.fanotes/` metadata, but no local caches or temp files. */
-export const isSyncablePath = (path: string, options: SyncPathOptions = {}) => {
+export const isSyncablePath = (path: string, options: SyncPathOptions = {}): boolean => {
   if (!path || path.length > 1024 || path.includes('\0') || path.startsWith('/') || path.includes('//')) return false
   const segments = path.split('/')
   if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return false
+  if (options.windowsNames && segments.some(isWindowsUnsafeSyncName)) return false
+  if (options.windowsNames || options.localAliases) {
+    const logical = originalPath(path)
+    if (logical !== path) return !pathIsSyncExcluded(path, options.excludedPrefixes ?? [], options.foldCase)
+      && isSyncablePath(logical, { ...options, windowsNames: false, localAliases: false })
+  }
   const name = segments[segments.length - 1]
   if (SKIPPED_NAMES.has(name) || /\.tmp$/iu.test(name) || /^\.~lock\./u.test(name) || /^~\$/u.test(name)) return false
-  if (options.windowsNames && segments.some(isWindowsUnsafeSyncName)) return false
   if (path === RECOGNITION_MODEL_SYNC_PATH && !options.includeRecognitionModel) return false
   if (pathIsSyncExcluded(path, options.excludedPrefixes ?? [], options.foldCase)) return false
   if (options.includeAttachments === false && !isNoteSyncPath(path)) return false
@@ -484,10 +482,15 @@ const defaultDeviceName = (platform: string) => {
 const emptyState = (accountId: string): PersistedState => ({ version: 1, accountId, cursor: 0, lastSyncAt: null, files: {}, conflicts: [], pendingDeletes: [], skipped: [] })
 
 const MAX_UNSUPPORTED = 500
-const WINDOWS_NAME_REASON = 'Der Name ist unter Windows nicht erlaubt; die Datei bleibt auf den anderen Geräten und wird hier nicht synchronisiert.'
+const WINDOWS_NAME_REASON = 'Der Pfad ist für Windows zu lang. Kürze den Datei- oder Ordnernamen auf einem anderen Gerät.'
 
 /** Bases for optional paths stay saved while that setting is off, and when a folder is excluded. Trash and caches still drop. */
-const PERSISTED_SYNC_PATHS: SyncPathOptions = { includeRecognitionModel: true, includeHistory: true, includeAttachments: true }
+const PERSISTED_SYNC_PATHS: SyncPathOptions = { localAliases: true, includeRecognitionModel: true, includeHistory: true, includeAttachments: true }
+
+const SERVER_PATHS = { ...PERSISTED_SYNC_PATHS, localAliases: false }
+
+/** One key for all spellings a name can have on this disk. Older versions kept the one on the disk. */
+const freedName = (path: string) => originalPath(path).normalize('NFC')
 
 export const loadPersistedSyncState = (raw: string | null, accountId: string): PersistedState => {
   if (raw === null || raw === undefined) return emptyState(accountId)
@@ -536,11 +539,13 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       ...(parsed.skipsCounted === true ? { skipsCounted: true as const } : {}),
       ...(Array.isArray(parsed.gone) ? { gone: parsed.gone.filter((item): item is string => typeof item === 'string' && Boolean(parsed.pendingDeletes?.includes(item))) } : {}),
       ...(Array.isArray(parsed.leaving) && parsed.leaving.length ? { leaving: parsed.leaving.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1100) } : {}),
-      ...(parsed.freed && typeof parsed.freed === 'object' && !Array.isArray(parsed.freed) ? { freed: Object.fromEntries(Object.entries(parsed.freed).filter(([, revision]) => typeof revision === 'number').slice(-MAX_FREED_NAMES)) } : {}),
+      ...(parsed.freed && typeof parsed.freed === 'object' && !Array.isArray(parsed.freed) ? { freed: Object.fromEntries(Object.entries(parsed.freed).filter(([, revision]) => typeof revision === 'number').slice(-MAX_FREED_NAMES).map(([path, revision]) => [freedName(path), revision])) } : {}),
+      ...(Array.isArray(parsed.beside) ? { beside: parsed.beside.filter((item): item is string => typeof item === 'string') } : {}),
       ...(Array.isArray(parsed.replaced) ? { replaced: parsed.replaced.filter((item): item is string => typeof item === 'string' && Boolean(files[item])) } : {}),
       ...(Array.isArray(parsed.trimmed) ? { trimmed: parsed.trimmed.filter((item): item is string => typeof item === 'string' && Boolean(files[item])) } : {}),
       ...(typeof parsed.withoutAttachments === 'boolean' ? { withoutAttachments: parsed.withoutAttachments } : {}),
       ...(Array.isArray(parsed.excluded) ? { excluded: parsed.excluded.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(0, 500) } : {}),
+      ...(parsed.windowsMapped === true ? { windowsMapped: true as const } : {}),
       ...(Array.isArray(parsed.unsupported) ? { unsupported: parsed.unsupported.filter((item): item is UnsupportedRemote => Boolean(item) && typeof item.id === 'string' && typeof item.path === 'string' && item.path.length > 0 && item.path.length <= 1024).map(({ id, path }) => ({ id, path })).slice(-MAX_UNSUPPORTED) } : {}),
       ...(typeof parsed.foreignVault === 'string' ? { foreignVault: parsed.foreignVault.slice(0, 200) } : {}),
       ...(typeof parsed.foreignVault === 'string' && typeof parsed.foreignAccountId === 'string' ? { foreignAccountId: parsed.foreignAccountId.slice(0, 64) } : {}),
@@ -942,7 +947,7 @@ export class SyncEngine {
       includeRecognitionModel: this.options?.includeRecognitionModel?.() ?? false,
       includeHistory: this.options?.includeHistory?.() ?? false,
       includeAttachments: this.options?.includeAttachments?.() ?? true,
-      windowsNames: this.options?.platform === 'win32' || this.options?.windowsVolume === true,
+      windowsNames: this.usesWindowsNames(),
       foldCase: this.foldsCase(),
     }
   }
@@ -950,6 +955,34 @@ export class SyncEngine {
   /** Windows and macOS disks hold one file for names that differ only in case (macOS also in Unicode form). */
   private foldsCase() {
     return this.options?.platform === 'win32' || this.options?.platform === 'darwin' || this.options?.windowsVolume === true
+  }
+
+  // Everything inside the engine, including the persisted bases, uses the same names
+  // as the editor and the write queue. Only encrypted paths and ids cross this boundary.
+  private windows: WindowsNames | null = null
+
+  usesWindowsNames() {
+    return this.options?.platform === 'win32' || this.options?.windowsVolume === true
+  }
+
+  private serverPath(path: string) {
+    return this.usesWindowsNames() ? originalPath(path) : path
+  }
+
+  localPath(path: string) {
+    if (!this.usesWindowsNames()) return path
+    this.windows ??= new WindowsNames(Object.keys(this.state?.files ?? {}))
+    return this.windows.local(path)
+  }
+
+  private reserveWindowsNames(scanned: readonly SyncScanEntry[]) {
+    const paths = [...Object.keys(this.state?.files ?? {}), ...scanned.map((file) => file.path)]
+    this.windows = new WindowsNames(paths.filter((path) => !path.split('/').some(isWindowsUnsafeSyncName)))
+  }
+
+  private tooLong(path: string) {
+    return path.length > 1024 || path.split('/').some((part) => part.length > 255
+      || (this.options?.windowsVolume && new TextEncoder().encode(part).length > 255))
   }
 
   private foldedPath(path: string) {
@@ -1007,7 +1040,8 @@ export class SyncEngine {
       if (value === null) {
         blocked.add(entry.path)
         problems.set(entry.path, 'Zurückgehalten: Der Textindex dieser PDF-Datei lässt sich nicht lesen, daher ist unklar, ob sie in einem lokalen Ordner liegt.')
-      } else if (pathIsSyncExcluded(value, prefixes, this.foldsCase())) blocked.add(entry.path)
+      } else if (pathIsSyncExcluded(value, prefixes, this.foldsCase())
+        || (this.usesWindowsNames() && pathIsSyncExcluded(originalPath(value), prefixes.map(originalPath), true))) blocked.add(entry.path)
     }
     this.sidecarPaths = seen
     this.blockedSidecars = blocked
@@ -1047,7 +1081,7 @@ export class SyncEngine {
     const id = () => this.vaultId ?? undefined
     this.host = {
       ...host,
-      scan: () => host.scan(id()),
+      scan: (_vault, complete) => (complete ? host.scan(id(), true) : host.scan(id())),
       read: (path) => host.read(path, id()),
       // The vault id is the engine's own: the fourth argument is ignored here.
       write: (path, bytes, mtimeMs, _vault, expect) => (expect ? host.write(path, bytes, mtimeMs, id(), expect) : host.write(path, bytes, mtimeMs, id())),
@@ -1645,6 +1679,7 @@ export class SyncEngine {
       this.state = null
       this.vaultId = await this.host.vaultId()
       if (this.session) {
+        this.windows = null
         this.state = parseState(await this.host.readState(this.vaultId), this.session.accountId)
         this.unreadableLogged.clear()
         this.publishCounts()
@@ -1684,6 +1719,7 @@ export class SyncEngine {
     this.session = { accountId: secrets.accountId, deviceId: secrets.deviceId, token: secrets.token, expiresAt: secrets.expiresAt, email: secrets.email, username: secrets.username ?? null, credential: secrets.credential ?? 'password' }
     this.forgetFanoteView()
     this.vaultId ??= await this.host.vaultId()
+    this.windows = null
     this.state = parseState(await this.host.readState(this.vaultId), secrets.accountId)
     // A new session starts without the previous one's pause and without its unreadable-file reports.
     this.throttledUntil = 0
@@ -2945,7 +2981,7 @@ export class SyncEngine {
       for (const entry of listed) {
         if (!this.expressOpen || this.stopRequested || this.state !== state) return
         if (entry.deleted || !entry.meta || !entry.sha256 || Number(entry.size) > SMALL_FILE_BYTES || idIndex.has(entry.id) || waiting.has(entry.id)) continue
-        const path = await decryptMeta(keys, entry.id, entry.meta).then((meta) => meta.path, () => null)
+        const path = await decryptMeta(keys, entry.id, entry.meta).then((meta) => this.localPath(meta.path), () => null)
         if (!path || !this.acceptsPath(path) || state.files[path] || path.startsWith(`${INTERNAL_DIRECTORY}/`) || /\.story\//iu.test(path)) continue
         // A note archive that takes over a legacy note arrives together with that note's delete.
         if (isFanoteSyncPath(path) && Object.keys(state.files).some((tracked) => replacedByArchive(tracked, new Set([path])))) continue
@@ -3084,6 +3120,13 @@ export class SyncEngine {
 
   private async pull(): Promise<number> {
     if (!this.session || !this.host || !this.state || !this.keys) return 0
+    const windows = this.usesWindowsNames()
+    // Old clients skipped these entries permanently, even when the bounded report was full.
+    // They drop windowsMapped when writing the state, so upgrading again replays as well.
+    if (windows && !this.state.windowsMapped) {
+      this.state.cursor = 0
+      delete this.state.unsupported
+    }
     this.followExcludedFolders()
     await this.refreshOfflineFolders()
     // Before the first sync there is nothing to list again, and the state must not look like a synced one yet.
@@ -3122,6 +3165,21 @@ export class SyncEngine {
         delete state.syncedBefore
         delete state.skipsCounted
         throw error
+      }
+    }
+    if (windows) this.state.windowsMapped = true
+    // A name can have changed on this disk only (another spelling for Windows, the other Unicode form anywhere): the record
+    // follows before a version from elsewhere is written, or it would be written beside the file. Elsewhere than on Windows
+    // that takes a newer version of a file that is here, and a vault that cannot be read still gets its changes.
+    const revisions = windows ? null : new Map(Object.values(this.state.files).map((base) => [base.id, base.revision]))
+    if (revisions ? pending.some((entry) => entry.revision > (revisions.get(entry.id) ?? Infinity)) : pending.length) {
+      const scanned = windows ? await this.host.scan() : await this.host.scan().catch(() => null)
+      if (scanned) {
+        this.scanCache = new Map(scanned.map((file) => [file.path, file]))
+        const respelled = await this.followSpellings(scanned)
+        if (windows) this.reserveWindowsNames(scanned)
+        this.twinLosers = this.findUnicodeTwins(scanned)
+        if (respelled.size) this.options?.onExternalRenames?.(respelled)
       }
     }
     if (!pending.length) return 0
@@ -3299,6 +3357,8 @@ export class SyncEngine {
   private async applyRemoteChecked(entry: SyncRemoteEntry, idIndex: Map<string, string>): Promise<RemoteOutcome> {
     if (!this.session || !this.host || !this.state || !this.keys) return { result: 'skipped', path: null }
     const knownPath = idIndex.get(entry.id) ?? null
+    // The file may be here under another spelling, and could not be read: neither a delete nor a new version is applied beside it.
+    if (knownPath && this.unsettledSpellings.has(knownPath)) return { result: 'deferred', path: knownPath }
 
     if (entry.deleted) {
       // Deleted, or renamed (the new name is another entry): nothing is waiting under this one any more.
@@ -3358,15 +3418,15 @@ export class SyncEngine {
       this.log('warn', `Metadaten eines Eintrags konnten nicht entschlüsselt werden (${error instanceof Error ? error.message : 'unbekannt'}).`)
       return { result: 'skipped', path: null }
     }
-    const path = meta.path
-    if (!this.acceptsPath(path)) {
-      if (this.pathOptions().windowsNames && path.split('/').some(isWindowsUnsafeSyncName)) {
-        this.rememberUnsupported(entry.id, path)
-        // Final, not "skipped": a skipped entry stays on the retry list and would be pulled and logged every cycle.
-        return { result: 'noop', path: null }
-      }
-      return { result: 'skipped', path: null }
+    const windows = this.usesWindowsNames()
+    if (windows && (!isSyncablePath(meta.path, SERVER_PATHS) || meta.path.includes('\\'))) return { result: 'skipped', path: null }
+    const path = knownPath && this.serverPath(knownPath).normalize('NFC') === meta.path.normalize('NFC')
+      ? knownPath : this.localPath(meta.path)
+    if (windows && this.tooLong(path)) {
+      this.rememberUnsupported(entry.id, meta.path)
+      return { result: 'noop', path: null }
     }
+    if (!this.acceptsPath(path)) return { result: 'skipped', path: null }
     // A local file that shares its server id with another local file (Unicode-form twin) is never written to.
     if (this.twinLosers.has(path)) return { result: 'deferred', path: null }
     // Another note whose path differs only in case (or Unicode form) would share one file on this disk: writing it
@@ -3884,7 +3944,7 @@ export class SyncEngine {
   private findUnicodeTwins(entries: readonly SyncScanEntry[]) {
     const groups = new Map<string, string[]>()
     for (const entry of entries) {
-      const key = entry.path.normalize('NFC')
+      const key = this.serverPath(entry.path).normalize('NFC')
       const group = groups.get(key)
       if (group) group.push(entry.path)
       else groups.set(key, [entry.path])
@@ -3896,7 +3956,165 @@ export class SyncEngine {
       const winner = group.find((path) => this.state?.files[path]) ?? group[0]
       for (const path of group) if (path !== winner && !this.state?.files[path]) losers.set(path, winner)
     }
+    if (this.state) {
+      if (losers.size) this.state.beside = [...losers.keys()]
+      else delete this.state.beside
+    }
     return losers
+  }
+
+  /** The paths of a listing by their name on the server. One server file can have several names on this disk: `Plan~2.md` and `.fnw-Plan～2.md`, or two Unicode forms. */
+  private byServerName(entries: readonly SyncScanEntry[]) {
+    const names = new Map<string, string[]>()
+    for (const { path } of entries) {
+      const name = this.serverPath(path).normalize('NFC')
+      const paths = names.get(name)
+      if (paths) paths.push(path)
+      else names.set(name, [path])
+    }
+    return names
+  }
+
+  /** Tracked paths that are missing while a file of the same name on the server is here and could not be read. Nothing is decided about them. */
+  private unsettledSpellings = new Set<string>()
+
+  /**
+   * A tracked file is gone, and another file here has the same name on the server: only the spelling on this disk changed
+   * (renamed away and back, renamed in the Explorer). The server has one file for both, so the old spelling is no deleted
+   * file: the record goes to the one that is here. Returns the ones the user did not rename in the app.
+   */
+  private async followSpellings(scanned: readonly SyncScanEntry[]): Promise<Map<string, string>> {
+    const moved = new Map<string, string>()
+    this.unsettledSpellings.clear()
+    if (!this.state) return moved
+    const present = new Set(scanned.map((entry) => entry.path))
+    let names: Map<string, string[]> | null = null
+    for (const path of Object.keys(this.state.files)) {
+      if (present.has(path) || path.startsWith(HISTORY_PREFIX) || this.offlineFolderOf(path)) continue
+      names ??= this.byServerName(scanned)
+      const here = names.get(this.serverPath(path).normalize('NFC'))
+      if (!here) continue
+      const marked = this.isPendingDelete(path)
+      const to = await this.moveRecord(path, here)
+      if (!to) this.unsettledSpellings.add(path)
+      else if (!marked && this.state.files[to]) moved.set(path, to)
+    }
+    return moved
+  }
+
+  /** Moves the record of `path` to the file of the same server name among `here`. Null: they cannot be read now, nothing changed. */
+  private async moveRecord(path: string, here: readonly string[]): Promise<string | null> {
+    const { state } = this
+    const base = state?.files[path]
+    if (!state || !base) return null
+    const forget = () => {
+      delete state.files[path]
+      if (state.ctimes) delete state.ctimes[path]
+      if (state.replaced) state.replaced = state.replaced.filter((item) => item !== path)
+      if (state.trimmed) state.trimmed = state.trimmed.filter((item) => item !== path)
+    }
+    const tracked = here.find((other) => other !== path && state.files[other]?.id === base.id)
+    if (tracked) {
+      // Two records of one server file: the one of the file that is here stays.
+      if (state.files[tracked].revision < base.revision) this.needsReconcile = true
+      forget()
+      return tracked
+    }
+    let same: string | null = null
+    let other: string | null = null
+    for (const candidate of [...here].sort()) {
+      if (candidate === path || state.files[candidate]) continue
+      const local = await this.localSnapshot(candidate)
+      if (!local) return null
+      other ??= candidate
+      const equal = (Boolean(base.sha256) && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256)) || Boolean(base.contentSha256 && local.identity === base.contentSha256)
+      if (!equal || isAnotherNote(noteDate(candidate, local.bytes) ?? null, base.dates ?? (base.created ? [base.created] : []))) continue
+      same = candidate
+      break
+    }
+    const to = same ?? other
+    if (!to || this.state !== state || state.files[path] !== base || state.files[to]) return null
+    const wasReplaced = Boolean(state.replaced?.includes(path))
+    const wasTrimmed = Boolean(state.trimmed?.includes(path))
+    const taken = Boolean(state.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)))
+    forget()
+    // It lay beside the synced file before, or nobody knows where it is from: it can be older than what the server has. Without
+    // a record it is compared like a new file, and both versions stay.
+    if (!same && (state.beside?.includes(to) || managedKindOfPath(path) !== null || (this.isPendingDelete(path) && !taken))) {
+      this.dropBase(base.id)
+      this.log('info', `„${to}“ hat auf den anderen Geräten denselben Namen wie „${path}“, aber einen anderen Inhalt. Beide Fassungen bleiben.`)
+      return to
+    }
+    // Other content: an edit made since, or, where the user took the old note away in the app, another note of the name.
+    state.files[to] = same ? base : { ...base, mtimeMs: 0 }
+    if (wasReplaced || (!same && taken)) state.replaced = [...(state.replaced ?? []), to]
+    if (wasTrimmed) state.trimmed = [...(state.trimmed ?? []), to]
+    if (this.cleared.delete(path)) this.cleared.add(to)
+    return to
+  }
+
+  /** The last look at the disk before a delete: the files by server name, and what is listed but could not be examined (`placeKey`). `names` is null when it failed. */
+  private diskLook: { at: number; took: number; names: Map<string, string[]> | null; closed: readonly string[] } | null = null
+
+  private placeKey(path: string) {
+    const name = this.serverPath(path)
+    return this.foldsCase() ? this.foldedPath(name) : name.normalize('NFC')
+  }
+
+  /** The files here with the server name of `path`, looked up now. Null: the look failed, or it could not examine this very place, so nobody knows. */
+  private async filesOfServerName(path: string): Promise<readonly string[] | null> {
+    const last = this.diskLook
+    const place = this.placeKey(path)
+    const covers = (other: string) => place === other || place.startsWith(`${other}/`)
+    if (!last || Date.now() - last.at > Math.max(250, last.took * 10)) {
+      let entries: readonly SyncScanEntry[] | null = null
+      const started = Date.now()
+      // Something that goes while it is looked at is a rename that is running, and Windows refuses a look at a file that is just going.
+      for (let attempt = 0; attempt < 3 && (!entries || entries.some((entry) => entry.unexamined === 'gone' || (entry.unexamined && covers(this.placeKey(entry.path))))); attempt += 1) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 100))
+        entries = await this.host!.scan(undefined, true).catch(() => null)
+      }
+      this.diskLook = {
+        at: Date.now(),
+        took: Date.now() - started,
+        names: entries && this.byServerName(entries.filter((entry) => !entry.unexamined)),
+        closed: (entries ?? []).filter((entry) => entry.unexamined).map((entry) => this.placeKey(entry.path)),
+      }
+    }
+    const { names, closed } = this.diskLook!
+    if (closed.some(covers)) return null
+    return names && (names.get(this.serverPath(path).normalize('NFC')) ?? [])
+  }
+
+  /**
+   * The only way a file is deleted on the server. It is the file of all devices, so it stays while anything here still has
+   * its name, whatever the spelling on this disk: the record then moves to that file (`kept`). `unknown`: the disk could not
+   * be looked at, or not at this place; nothing is deleted, and the mark waits for the next cycle. `discarded`: the file at `path` is
+   * still there and is removed right after this.
+   */
+  private async deleteOnServer(path: string, base: LocalBase, discarded = false): Promise<number | 'kept' | 'unknown'> {
+    const here = await this.filesOfServerName(path)
+    if (!here) {
+      this.log('warn', `„${path}“ wird noch nicht auf dem Server gelöscht: Der Ordner konnte hier nicht vollständig gelesen werden.`)
+      return 'unknown'
+    }
+    if (!discarded && here.includes(path)) {
+      // Written since this push looked at the folder. The mark stays: the next push finds out whether it is another note.
+      for (const mark of this.state!.pendingDeletes) if (path === mark || path.startsWith(`${mark}/`)) this.markedSinceScan.add(mark)
+      return 'kept'
+    }
+    // A disk that lists every name in the other Unicode form (HFS+): the file to discard is that one, not a second file.
+    const itself = discarded && !here.includes(path) && here.length === 1 && here[0].normalize('NFC') === path.normalize('NFC') && await this.exists(path)
+    if (!itself && here.some((other) => other !== path)) return await this.moveRecord(path, here) ? 'kept' : 'unknown'
+    // Two records of one server file, and neither file is here: it goes only if the user took both away.
+    const others = Object.entries(this.state!.files).filter(([other, record]) => other !== path && record.id === base.id)
+    if (others.some(([other]) => !this.isPendingDelete(other))) {
+      delete this.state!.files[path]
+      return 'kept'
+    }
+    const revision = await this.api.remove(this.session!, base.id, base.revision)
+    for (const [other] of others) delete this.state!.files[other]
+    return revision
   }
 
   /**
@@ -3958,8 +4176,11 @@ export class SyncEngine {
     // The server id hashes the NFC form of the path, so two local files whose names differ only in Unicode form
     // (NFC/NFD, e.g. from a macOS zip) share one id: the second would be refused on every cycle. The tracked one (else
     // the first in sort order) is synced; the other stays here, is listed as failed and is never changed.
+    const respelled = await this.followSpellings(scanned)
+    if (this.usesWindowsNames()) this.reserveWindowsNames(scanned)
     this.twinLosers = this.findUnicodeTwins(entries)
-    for (const [loser, winner] of this.twinLosers) this.failures.set(loser, `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
+    if (respelled.size) this.options?.onExternalRenames?.(respelled)
+    for (const [loser, winner] of this.twinLosers) this.failures.set(loser, this.serverPath(loser) !== loser || this.serverPath(winner) !== winner ? `„${winner}“ hat auf den anderen Geräten denselben Namen und wird schon synchronisiert. Benenne eine der Dateien um.` : `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
     if (this.state.gone) for (const entry of entries) await this.noteReplaced(entry.path, entry)
     for (const path of this.state.replaced ?? []) if (this.acceptsPath(path) && !present.has(path) && !this.offlineFolderOf(path)) this.forgetReplaced(path)
     for (const entry of entries) {
@@ -3992,7 +4213,7 @@ export class SyncEngine {
     // A file in a linked folder that is offline is not missing: it is neither restored (that would write a second
     // copy beside the drive) nor deleted.
     // Nor is the version history: the desktop never lists it, and it was downloaded again in every cycle.
-    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !path.startsWith(HISTORY_PREFIX) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path))
+    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !path.startsWith(HISTORY_PREFIX) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path) && !this.unsettledSpellings.has(path))
     for (const folder of this.offlineFolders) this.failures.set(folder, 'Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.')
     let deleted = missing.filter((path) => this.isPendingDelete(path))
     // On a case-folding disk the other spelling of a name that is present is not vanished: restoring it would
@@ -4040,7 +4261,10 @@ export class SyncEngine {
     // Recorded before anything is uploaded, so the two halves of each rename survive a stop between them.
     const sentBefore = new Set((this.state.pendingRenames ?? []).filter((item) => item.sent).map((item) => `${item.from}\n${item.to}`))
     this.state.pendingRenames = [...renames].map(([from, to]) => ({ from, to, ...(sentBefore.has(`${from}\n${to}`) ? { sent: true as const } : {}) }))
-    if (renames.size) await this.persistState()
+    if (renames.size) {
+      await this.persistState()
+      this.options?.onExternalRenames?.(renames)
+    }
     const renameTargets = new Set(renames.values())
     // A rename, move or trash is running: its marks come at its end, and the next cycle looks again.
     if (this.leavingNow.size) vanished = []
@@ -4112,6 +4336,7 @@ export class SyncEngine {
     for (const entry of changed) if (isList(entry)) await send(entry)
     // Renamed outside the app: the old name goes once the new one is on the server. If the upload did not
     // happen the old file is put back (nothing is deleted while its content is not safe under the new name).
+    this.diskLook = null
     for (const [oldPath, newPath] of renames) {
       try {
         this.checkStop()
@@ -4123,8 +4348,11 @@ export class SyncEngine {
         // archives what it deletes. A rename that never matched by bytes (edited before it was renamed) cannot
         // be told from a new note: the old name comes back instead, a duplicate rather than a loss.
         const sent = (this.state.pendingRenames ?? []).some((item) => item.from === oldPath && item.to === newPath && item.sent)
-        if (moved && old && moved.id !== old.id && (moved.sha256 === old.sha256 || sent)) {
-          if (await this.deletePath(oldPath, true) === 'deleted') deletes += 1
+        if (moved && old && (moved.id === old.id || moved.sha256 === old.sha256 || sent)) {
+          const outcome = await this.deletePath(oldPath, true)
+          // Nobody could look whether the old name is still here: the rename waits, or the next push would put the old name back.
+          if (outcome === 'unknown') continue
+          if (outcome === 'deleted') deletes += 1
         } else if (moved || !this.state.files[oldPath] || !this.failures.has(newPath)) {
           // Not (or no longer) the same content under the new name: the old name comes back, nothing is deleted.
           await this.restoreVanished(oldPath)
@@ -4394,7 +4622,7 @@ export class SyncEngine {
         : `„${entry.path}“ ist viel kürzer als die vorhandene Fassung und wird nicht darüber hochgeladen.`)
       return this.restoreInstead(entry, base!, raw, 'blank', false, depth)
     }
-    const id = base?.id ?? await fileIdFor(this.keys, entry.path)
+    const id = base?.id ?? await fileIdFor(this.keys, this.serverPath(entry.path))
     const waiting = this.newerRemoteWaiting(id, base?.revision ?? 0)
     if (waiting) return this.holdUpload(entry.path, waiting)
     // The same bytes from the same base were refused (409) before and nothing settled it: sending them again can only
@@ -4414,7 +4642,7 @@ export class SyncEngine {
       this.failures.set(entry.path, refusals.reason ?? UPLOAD_REFUSED_MESSAGE)
       return 'held'
     }
-    const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: sent.bytes.byteLength, sha256: sent.sha256 })
+    const meta = await encryptMeta(this.keys, id, { path: this.serverPath(entry.path), mtimeMs: entry.mtimeMs, size: sent.bytes.byteLength, sha256: sent.sha256 })
     let baseRevision = base?.revision ?? 0
     let freed = false
     const blob = await this.encryptForUpload(entry.path, id, baseRevision, sent.bytes, sent.sha256)
@@ -4484,7 +4712,7 @@ export class SyncEngine {
         }
         const current = error.entry && error.entry.id === id ? error.entry : null
         // Deleted by this device, because the user renamed, moved or trashed the note: this is a new one, however short.
-        if (current?.deleted && attempt === 0 && !base && this.state.freed?.[entry.path] === current.revision) {
+        if (current?.deleted && attempt === 0 && !base && this.state.freed?.[freedName(entry.path)] === current.revision) {
           freed = true
           baseRevision = current.revision
           continue
@@ -4832,12 +5060,13 @@ export class SyncEngine {
     return more && depth === 0 ? this.uploadPath(stat, depth + 1) : 'resolved' as const
   }
 
-  private async deletePath(path: string, renamed = false): Promise<'deleted' | 'conflict' | 'skipped'> {
+  private async deletePath(path: string, renamed = false): Promise<'deleted' | 'conflict' | 'skipped' | 'unknown'> {
     if (!this.session || !this.state) return 'skipped'
     const base = this.state.files[path]
     if (!base) return 'skipped'
     try {
-      const revision = await this.api.remove(this.session, base.id, base.revision)
+      const revision = await this.deleteOnServer(path, base)
+      if (typeof revision !== 'number') return revision === 'unknown' ? 'unknown' : 'skipped'
       delete this.state.files[path]
       this.dropBase(base.id)
       this.noteFreed(path, revision, renamed)
@@ -4868,7 +5097,7 @@ export class SyncEngine {
   /** Publishes the files that did not upload in this cycle (status line and Settings → Sync). */
   private publishFailures() {
     // Saved names count only where the rule that skipped them still holds.
-    const saved = this.pathOptions().windowsNames ? (this.state?.unsupported ?? []).map(({ path }): [string, string] => [path, WINDOWS_NAME_REASON]) : []
+    const saved = this.usesWindowsNames() && this.state?.windowsMapped ? (this.state?.unsupported ?? []).map(({ path }): [string, string] => [path, WINDOWS_NAME_REASON]) : []
     this.setState({ failed: [...this.failures, ...this.unsupportedNames, ...saved].map(([path, reason]) => ({ path, reason })).sort((a, b) => a.path.localeCompare(b.path, 'de')) })
   }
 
@@ -4891,7 +5120,7 @@ export class SyncEngine {
    */
   private async reconcileUnsupported(server: ReadonlyMap<string, SyncRemoteEntry>) {
     const { state, keys } = this
-    if (!state || !keys || !this.pathOptions().windowsNames) return
+    if (!state || !keys || !this.usesWindowsNames()) return
     for (const { id } of state.unsupported ?? []) if (server.get(id)?.deleted !== false) this.forgetUnsupported(id)
     const settled = new Set([...Object.values(state.files).map((base) => base.id), ...(state.unsupported ?? []).map((item) => item.id)])
     for (const entry of server.values()) {
@@ -4899,7 +5128,7 @@ export class SyncEngine {
       const path = await decryptMeta(keys, entry.id, entry.meta).then((meta) => meta.path, () => null)
       this.checkStop()
       if (this.state !== state) return
-      if (path && !this.acceptsPath(path) && path.split('/').some(isWindowsUnsafeSyncName)) this.rememberUnsupported(entry.id, path)
+      if (path && this.tooLong(this.localPath(path))) this.rememberUnsupported(entry.id, path)
     }
   }
 
@@ -4992,7 +5221,7 @@ export class SyncEngine {
         await breathe()
         if (signal?.aborted) return { ok: false, why: 'stopped' }
         const name = await nameOf(entry)
-        if (name !== null && name.normalize('NFC') === path.normalize('NFC')) same += 1
+        if (name !== null && name.normalize('NFC') === this.serverPath(path).normalize('NFC')) same += 1
         else add({ ...row, state: name === null ? 'name-unreadable' : 'other-name', ...(name ? { name } : {}) })
       }
     }
@@ -5002,7 +5231,7 @@ export class SyncEngine {
       await breathe()
       if (signal?.aborted) return { ok: false, why: 'stopped' }
       const path = await nameOf(entry)
-      found.push({ id: entry.id, row: { path, id: entry.id.slice(0, 12), there: entry.revision, deviceId: entry.deviceId ?? null, bytes: Number(entry.size) || 0, state: path === null ? 'name-unreadable' : !this.acceptsPath(path) ? 'kept-away' : held.get(entry.id) ? 'held' : 'missing-here' } })
+      found.push({ id: entry.id, row: { path, id: entry.id.slice(0, 12), there: entry.revision, deviceId: entry.deviceId ?? null, bytes: Number(entry.size) || 0, state: path === null ? 'name-unreadable' : !this.acceptsPath(this.localPath(path)) ? 'kept-away' : held.get(entry.id) ? 'held' : 'missing-here' } })
     }
     const after = revisions()
     // Also a file that came and went again meanwhile: only the cursor of the sync has seen that one.
@@ -5041,12 +5270,13 @@ export class SyncEngine {
    */
   private async writeConflictCopy(path: string, bytes: Uint8Array, at: Date, mtimeMs: number): Promise<string> {
     if (!this.host) throw new Error('No host.')
-    const first = conflictCopyPath(path, this.deviceInfo().name, at)
+    const first = conflictCopyPath(this.serverPath(path), this.deviceInfo().name, at)
     const names = (function* () {
       for (let number = 1; number < 1000; number += 1) yield number === 1 ? first : numberedVariant(first, number)
       yield numberedVariant(first, Date.now())
     })()
-    for (const candidate of names) {
+    for (const name of names) {
+      const candidate = this.localPath(name)
       if (await this.exists(candidate)) continue
       try {
         await this.host.write(candidate, bytes, mtimeMs, undefined, { sha256: null })
@@ -5213,8 +5443,9 @@ export class SyncEngine {
   private noteFreed(path: string, revision: number, renamed: boolean) {
     if (!this.state || managedKindOfPath(path) !== null) return
     if (!renamed && !this.state.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) return
-    const { [path]: _earlier, ...rest } = this.state.freed ?? {}
-    this.state.freed = Object.fromEntries([...Object.entries(rest).filter(([file]) => !this.state!.files[file]), [path, revision] as const].slice(-MAX_FREED_NAMES))
+    const name = freedName(path)
+    const { [name]: _earlier, ...rest } = this.state.freed ?? {}
+    this.state.freed = Object.fromEntries([...Object.entries(rest).filter(([file]) => !this.state!.files[file]), [name, revision] as const].slice(-MAX_FREED_NAMES))
   }
 
   private forgetReplaced(path: string) {
@@ -5534,7 +5765,7 @@ export class SyncEngine {
         } else {
           if (!await copiesAsShown()) return changed
           for (const pair of group.pairs) {
-            const target = await this.freeName(keptVersionPath(pair.copyPath))
+            const target = await this.freeName(changedPath(pair.copyPath, keptVersionPath))
             const bytes = await host.read(pair.copyPath)
             if (online) await this.uploadChosen(target, bytes, now)
             await host.write(target, bytes, now).then((stat) => {
@@ -5601,8 +5832,8 @@ export class SyncEngine {
     const { bytes, sha256 } = await canonicalNote(path, raw, judged)
     const identity = isUnreadable(judged) ? '' : identityOf(judged)
     const base = this.state.files[path]
-    const id = base?.id ?? await fileIdFor(this.keys, path)
-    const meta = await encryptMeta(this.keys, id, { path, mtimeMs, size: bytes.byteLength, sha256 })
+    const id = base?.id ?? await fileIdFor(this.keys, this.serverPath(path))
+    const meta = await encryptMeta(this.keys, id, { path: this.serverPath(path), mtimeMs, size: bytes.byteLength, sha256 })
     const blob = await this.encryptForUpload(path, id, base?.revision ?? 0, bytes, sha256)
     const blobSha256 = await sha256Hex(blob)
     const synced: Omit<LocalBase, 'revision'> = {
@@ -5655,7 +5886,8 @@ export class SyncEngine {
       this.markDeleted(copyPath)
     } else if (base) {
       try {
-        await this.api.remove(this.session, base.id, base.revision)
+        this.diskLook = null
+        if (await this.deleteOnServer(copyPath, base, true) === 'unknown') return false
       } catch (error) {
         if (!(error instanceof SyncApiError && error.conflict && error.entry?.deleted)) {
           if (error instanceof SyncApiError && error.conflict) {
@@ -5673,10 +5905,10 @@ export class SyncEngine {
 
   private async freeName(path: string) {
     for (let number = 1; number < 1000; number += 1) {
-      const candidate = number === 1 ? path : numberedVariant(path, number)
+      const candidate = number === 1 ? path : changedPath(path, (name) => numberedVariant(name, number))
       if (!this.state?.files[candidate] && !(await this.exists(candidate))) return candidate
     }
-    return numberedVariant(path, Date.now())
+    return changedPath(path, (name) => numberedVariant(name, Date.now()))
   }
 }
 

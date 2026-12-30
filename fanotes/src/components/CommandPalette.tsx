@@ -1,3 +1,4 @@
+import { originalPath } from '../../electron/windowsNames.mjs'
 import { ArrowDown, ArrowUp, Columns2, CornerDownLeft, File, FileText, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { loadUiTextVariants, uiText, uiTextVariants } from '../i18n'
@@ -72,6 +73,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
 
   useEffect(() => { inputRef.current?.focus() }, [])
   useEffect(() => { setSelected(0) }, [query, mode])
+  // The rows select on a mouse that moves, not on one that enters: a mouse at rest where the list opens must not choose what Enter runs.
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>('button.selected')?.scrollIntoView({ block: 'nearest' })
   }, [selected])
@@ -123,7 +125,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
                   <button
                     type="button"
                     className={index === selected ? 'selected' : ''}
-                    onMouseEnter={() => setSelected(index)}
+                    onMouseMove={() => setSelected(index)}
                     onClick={() => execute(row)}
                   >
                     <span className="palette-action-icon">{row.action.icon}</span>
@@ -134,9 +136,9 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
                   <button
                     type="button"
                     className={`palette-note ${index === selected ? 'selected' : ''} ${row.active ? 'is-active-note' : ''}`}
-                    onMouseEnter={() => setSelected(index)}
+                    onMouseMove={() => setSelected(index)}
                     onClick={(event) => execute(row, event.shiftKey)}
-                    title={row.note.path}
+                    title={originalPath(row.note.path)}
                   >
                     <span className="palette-action-icon">{isPdfPath(row.note.path) ? <File size={15} /> : <FileText size={15} />}</span>
                     <span className="palette-action-copy"><strong>{row.note.title}</strong>{row.note.folder && <small>{row.note.folder}</small>}</span>

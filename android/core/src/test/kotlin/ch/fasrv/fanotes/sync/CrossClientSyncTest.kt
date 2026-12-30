@@ -360,7 +360,7 @@ class CrossClientSyncTest {
     }
 
     @Test
-    fun namesWindowsCannotHoldStayOnAndroidAndLinuxAndAreReportedOnWindows() {
+    fun windowsEditsUseTheOriginalNameOnAndroidAndTheServer() {
         val laptop = desktop("Laptop")
         val username = desktopAccount(laptop)
         val pc = desktop("Windows-PC", platform = "win32")
@@ -373,12 +373,22 @@ class CrossClientSyncTest {
         laptop.sync()
         val state = pc.sync()
         assertEquals("# Doppelpunkt\n", laptop.text("Mathe: Kapitel 1?.md"), "Linux takes every name Android takes")
-        assertNull(pc.text("Mathe: Kapitel 1?.md"))
-        val failed = state.array("failed")?.items.orEmpty().mapNotNull { (it as? JsonValue.Obj)?.string("path") }
-        assertTrue(failed.any { it.startsWith("Mathe") } && failed.any { it.startsWith("Bio/") }, "Windows lists the notes it cannot hold: $failed")
-        // The Windows desktop must never delete them on the server.
+        val onDisk = ".fnw-Mathe： Kapitel 1？.md"
+        assertEquals("# Doppelpunkt\n", pc.text(onDisk))
+        assertEquals("# Spitze Klammern\n", pc.text("Bio/.fnw-Zelle ＜Kern＞.md"))
+        assertTrue(state.array("failed")?.items.orEmpty().isEmpty())
+        pc.put(onDisk, "# Auf Windows ergänzt\n")
+        pc.sync()
         tablet.sync()
-        assertEquals("# Doppelpunkt\n", tablet.text("Mathe: Kapitel 1?.md"))
+        // A fresh vault sees only what the server holds. Neither device gets an extra copy under the Windows spelling.
+        val fresh = desktop("Fresh")
+        fresh.login(username, password)
+        fresh.sync()
+        val originals = listOf("Bio/Zelle <Kern>.md", "Mathe: Kapitel 1?.md")
+        assertEquals(originals, tablet.files())
+        assertEquals(originals, fresh.files())
+        assertEquals("# Auf Windows ergänzt\n", tablet.text("Mathe: Kapitel 1?.md"))
+        assertEquals("# Auf Windows ergänzt\n", fresh.text("Mathe: Kapitel 1?.md"))
         assertEquals("# Spitze Klammern\n", tablet.text("Bio/Zelle <Kern>.md"))
     }
 

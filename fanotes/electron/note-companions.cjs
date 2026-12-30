@@ -2,6 +2,7 @@
 
 const path = require('node:path')
 const { companionNotePath } = require('./famd.cjs')
+const { changedName, originalName } = require('./windowsNames.mjs')
 
 const lowerName = (name) => String(name).normalize('NFC').toLocaleLowerCase('de-DE')
 
@@ -26,9 +27,11 @@ const famdSiblingPaths = (relativePath) => {
 
 const numberedName = (name, number) => {
   if (number === 1) return name
-  const extension = path.extname(name)
-  const stem = extension ? name.slice(0, -extension.length) : name
-  return `${stem} ${number}${extension}`
+  return changedName(name, (whole) => {
+    const extension = path.extname(whole)
+    const stem = extension ? whole.slice(0, -extension.length) : whole
+    return `${stem} ${number}${extension}`
+  })
 }
 
 /**
@@ -48,15 +51,26 @@ const companionDestinationNames = (currentName, candidateName) => (
  */
 const companionNameTaken = (currentName, candidateName, occupied, ownNames = null) => (
   companionDestinationNames(currentName, candidateName).some((base) => {
-    const key = lowerName(base)
-    return occupied.has(key) && !(ownNames && ownNames.has(key))
+    return nameTaken(base, occupied) && !(ownNames && ownNames.has(lowerName(base)))
   })
 )
+
+/** Two names of one entry on the other devices (`Plan~2.md` and `.fnw-Plan～2.md`) are the same name. `occupied` holds both spellings (`withOriginalNames`). */
+const nameTaken = (name, occupied) => occupied.has(lowerName(name)) || occupied.has(lowerName(originalName(name)))
+
+/**
+ * Adds the names the other devices know. `own`: this note's companions, which move along with it. Their original name is
+ * not taken, unless another file has it.
+ */
+const withOriginalNames = (names, own = null) => {
+  for (const name of [...names]) if (!own?.has(name)) names.add(lowerName(originalName(name)))
+  return names
+}
 
 const firstFreeName = (desiredName, occupied, taken = () => false) => {
   for (let number = 1; number <= 10000; number += 1) {
     const candidate = numberedName(desiredName, number)
-    if (occupied.has(lowerName(candidate))) continue
+    if (nameTaken(candidate, occupied)) continue
     if (taken(candidate)) continue
     return candidate
   }
@@ -74,7 +88,7 @@ const stemGroupTaken = (candidateName, occupied) => {
   const stem = String(candidateName).slice(0, -extension.length)
   return ['.famd', '.md', '.markdown', '.pdf']
     .filter((other) => other !== extension)
-    .some((other) => occupied.has(lowerName(`${stem}${other}`)))
+    .some((other) => nameTaken(`${stem}${other}`, occupied))
 }
 
 /**
@@ -98,6 +112,8 @@ module.exports = {
   companionPaths,
   famdSiblingPaths,
   firstFreeName,
+  nameTaken,
+  withOriginalNames,
   lowerName,
   numberedName,
 }

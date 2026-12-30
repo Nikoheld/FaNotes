@@ -58,7 +58,7 @@ export type PdfFormDetector = {
 const OPERATOR_SLICE = 2500
 const RASTER_WIDTH = 1300
 /** A background pass over a very long document stays near the page being read. */
-const BACKGROUND_PAGE_LIMIT = 400
+const BACKGROUND_PAGE_LIMIT = 40
 
 type WorkerReply = { id: number; fields?: PdfFormField[]; wantsRaster?: boolean; ms?: number; error?: string }
 
@@ -124,7 +124,7 @@ export const createPdfFormDetector = (options: PdfFormDetectorOptions): PdfFormD
   let saveTimer = 0
   let disk: Promise<Map<string, PdfFormCachedPage>> | null = null
   const stats: PdfFormDetectorStats = { pages: 0, cached: 0, workerMs: 0, mainMaxMs: 0, done: false }
-  const live = acquireWorker()
+  let live: Worker | null | undefined
 
   const diskPages = () => (disk ??= options.cacheKey ? readPdfFormCache(options.cacheKey) : Promise.resolve(new Map<string, PdfFormCachedPage>()))
 
@@ -160,6 +160,7 @@ export const createPdfFormDetector = (options: PdfFormDetectorOptions): PdfFormD
       store(pageNumber, { ...cached, quarter })
       return
     }
+    if (live === undefined) live = acquireWorker()
     if (!live) { store(pageNumber, { fields: [], widthPt: 1, heightPt: 1, quarter }); return }
     if (!opCodes) {
       const pdfjs = await import('pdfjs-dist')
@@ -292,7 +293,7 @@ export const createPdfFormDetector = (options: PdfFormDetectorOptions): PdfFormD
       save()
       urgent.length = 0
       background = []
-      releaseWorker()
+      if (live !== undefined) releaseWorker()
     },
   }
 }

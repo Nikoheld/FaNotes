@@ -179,6 +179,7 @@ import {
   readsAsProse,
 } from '../lib/recognitionModeSelection'
 import type { MathSolverAction, MathSolverResult } from '../lib/mathSolver'
+import { readsAsSteps } from '../lib/inkFormula'
 import { polishRecognizedText } from '../lib/recognitionPolish'
 import type { InkInclude, InkRecognitionResult } from '../lib/inkRecognition'
 import { ConversionTokenStrip } from './ConversionTokenStrip'
@@ -11731,8 +11732,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           console.warn('Die Stifterkennung ist fehlgeschlagen.', error)
         }
         if (runId !== recognitionRunRef.current) return
+        // Worked steps are text, unless the user has the formula model, which reads them as formulas.
+        const steps = Boolean(ink && requestedMode === 'auto' && !(settings.enhancedMathRecognition && settings.enhancedMathLicenseAccepted) && readsAsSteps(ink))
         // Automatic mode and not clearly prose: the glyph recognizer reads too, and both readings are compared below.
-        if (inkFirst && requestedMode === 'auto' && !(ink && readsAsProse(ink.text, ink)) && !await runClassic()) return
+        if (inkFirst && requestedMode === 'auto' && !steps && !(ink && readsAsProse(ink.text, ink)) && !await runClassic()) return
         if (ink) {
           logInkRecognitionDiagnostics(ink)
           const compact = ink.text.replace(/\s/gu, '')
@@ -11744,7 +11747,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           )
           const letters = inkModeAssessment.letters
           const usableExplicitText = requestedMode === 'text' && (compact.length >= 1 || letters >= 1)
-          if (ink.text && (usableExplicitText || automaticDetection?.mode === 'text' || inkModeAssessment.shouldUseText)) {
+          if (ink.text && (steps || usableExplicitText || automaticDetection?.mode === 'text' || inkModeAssessment.shouldUseText)) {
             recognized = inkRecognitionTokens(ink)
             resolvedMode = 'text'
             value = ink.text

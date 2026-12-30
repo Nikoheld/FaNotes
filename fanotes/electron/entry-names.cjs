@@ -1,5 +1,6 @@
 'use strict'
 
+const { isWindowsAlias, windowsName } = require('./windowsNames.mjs')
 const PROTECTED_ENTRY_NAMES = new Set(['.fanotes', '.lernwerk'])
 // Win32 reserves these device names with or without an extension (CON.md, NUL.txt).
 // COM/LPT also exist with the superscript digits, and CONIN$/CONOUT$ are console handles.
@@ -17,7 +18,7 @@ const WINDOWS_PATH_BUDGET = 259 - 16
  * hidden names, so the entry would vanish. Names taken from imported files pass `{ hidden: 'strip' }` and lose the
  * dots instead.
  */
-function safeEntryName(value, fallback, { hidden = 'reject' } = {}) {
+function safeEntryName(value, fallback, { hidden = 'reject', windows = false } = {}) {
   let raw = typeof value === 'string' ? value.trim() : ''
   if (hidden === 'strip') raw = raw.replace(/^[.\s]+/u, '')
   const name = raw || fallback
@@ -34,7 +35,15 @@ function safeEntryName(value, fallback, { hidden = 'reject' } = {}) {
     throw new Error('Dieser Name ist nicht erlaubt.')
   }
   if (Buffer.byteLength(name, 'utf8') > MAX_NAME_BYTES) throw new Error('Dieser Name ist zu lang.')
+  if (windows && isWindowsAlias(name)) return name
   if (name.startsWith('.')) throw new Error('Namen dürfen nicht mit einem Punkt beginnen, sonst wären sie unsichtbar.')
+  if (windows) {
+    // A stem can still receive an extension or a numbered suffix. As on
+    // other platforms, trim a terminal dot in user input before adding it.
+    const mapped = windowsName(name.replace(/[. ]+$/u, ''))
+    if (Buffer.byteLength(mapped, 'utf8') > MAX_NAME_BYTES) throw new Error('Dieser Name ist zu lang.')
+    return mapped
+  }
   const cleaned = name.replace(/[. ]+$/u, '').trim()
   if (
     !cleaned ||

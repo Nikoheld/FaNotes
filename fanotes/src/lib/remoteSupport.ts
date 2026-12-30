@@ -1,3 +1,5 @@
+import { originalName } from '../../electron/windowsNames.mjs'
+
 export const REMOTE_SUPPORT_HOST = 'fanotes.fasrv.ch'
 export const REMOTE_SUPPORT_ORIGIN = `https://${REMOTE_SUPPORT_HOST}`
 export const REMOTE_SUPPORT_API_ROOT = '/api/v1/remote-support'
@@ -110,7 +112,7 @@ export const authorizeRemoteSupport = (
 
 export const noteTitleFromPath = (path: string) => {
   const base = String(path || '').split(/[\\/]/u).pop() || ''
-  return base.replace(/\.(md|pdf|famd)$/iu, '')
+  return originalName(base).replace(/\.(md|pdf|famd)$/iu, '')
 }
 
 const PUBLIC_REMOTE_SUPPORT_SETTINGS = new Set([

@@ -34,6 +34,8 @@ type Host = {
   write: (path: string, content: string) => void
   save: (path: string, content: string) => Promise<boolean>
   /** Where a link of a note leads, without opening it; null for a web address or a target that is not there. */
+  /** The path of a note in this vault for one that a note names. */
+  localPath: (path: string) => string
   resolveLink: (href: string, source: string) => { path: string; anchor: string } | null
   openLink: (href: string, source: string) => Promise<void>
   toast: (message: string, kind?: 'success' | 'error' | 'info') => void
@@ -239,7 +241,7 @@ export const useNotePopouts = (host: Host) => {
     }
     if (request.type === 'edit') { await openNote(path); return }
     if (request.type === 'open' || request.type === 'link') {
-      const target = request.type === 'open' ? { path: request.path, anchor: '' } : hostRef.current.resolveLink(request.href, path)
+      const target = request.type === 'open' ? { path: hostRef.current.localPath(request.path), anchor: '' } : hostRef.current.resolveLink(request.href, path)
       const shown = target && tabsRef.current.find((entry) => entry.path === target.path && entry.popout && entry.hidden)
       if (shown?.popout && target) {
         // The target is this window or another one of its kind: it goes there instead of opening a second time.
@@ -248,7 +250,7 @@ export const useNotePopouts = (host: Host) => {
         return
       }
       await api.focus()
-      if (request.type === 'open') await openNote(request.path)
+      if (request.type === 'open') await openNote(hostRef.current.localPath(request.path))
       else await hostRef.current.openLink(request.href, path)
       return
     }

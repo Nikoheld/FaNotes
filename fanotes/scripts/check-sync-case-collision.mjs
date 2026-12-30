@@ -77,7 +77,8 @@ try {
     await W.start()
     await W.login('case@example.com', 'korrektes pferd batterie')
     await W.syncNow()
-    assert.equal(hostW.files.size, 1, `${platform}: one physical file`)
+    assert.equal(hostW.files.size, platform === 'win32' ? 2 : 1, `${platform}: one physical file per supported name`)
+    if (platform === 'win32') assert.deepEqual([...hostW.files.values()].map((file) => Buffer.from(file.bytes).toString()).sort(), [hostL.text('Mathe/Algebra.md'), hostL.text('Mathe/algebra.md')].sort())
     const first = hostW.text('Mathe/Algebra.md')
     for (let round = 0; round < 3; round += 1) {
       await W.syncNow()
@@ -85,7 +86,7 @@ try {
       await W.syncNow()
     }
     assert.equal(hostW.text('Mathe/Algebra.md'), first, `${platform}: the file is not rewritten with the other note`)
-    assert.equal(hostW.files.size, 1, `${platform}: no conflict copies pile up`)
+    assert.equal(hostW.files.size, platform === 'win32' ? 2 : 1, `${platform}: no conflict copies pile up`)
     assert.equal(hostL.text('Mathe/Algebra.md'), '# Algebra\n\nGross geschrieben.\n', `${platform}: the first note is unchanged elsewhere`)
     assert.equal(hostL.text('Mathe/algebra.md'), '# algebra\n\nKlein geschrieben, andere Notiz.\n', `${platform}: the second note is unchanged elsewhere`)
     // A third Linux device still gets both notes as they were.
@@ -96,7 +97,7 @@ try {
     await L2.syncNow()
     assert.equal(hostL2.text('Mathe/Algebra.md'), '# Algebra\n\nGross geschrieben.\n', `${platform}: server copy of the first note`)
     assert.equal(hostL2.text('Mathe/algebra.md'), '# algebra\n\nKlein geschrieben, andere Notiz.\n', `${platform}: server copy of the second note`)
-    assert.ok(W.getState().failed.length >= 1, `${platform}: the clashing name is reported`)
+    assert.equal(W.getState().failed.length, platform === 'win32' ? 0 : 1, `${platform}: the clashing name is reported`)
   }
   // A folder kept on this device is named in any case the user typed: Windows and macOS hold one folder for both.
   for (const platform of ['win32', 'darwin']) {
@@ -123,7 +124,7 @@ try {
   }
   // Two local files whose names differ only in Unicode form (NFC/NFD, e.g. from a macOS zip) share one server id.
   // The first syncs; the second stays local, is listed with a reason and is never uploaded, changed or deleted.
-  {
+  for (const platform of ['linux', 'win32']) {
     const nfc = 'Übung/Größe.md'.normalize('NFC')
     const forms = [nfc, nfc.normalize('NFD')]
     assert.notEqual(forms[0], forms[1])
@@ -132,9 +133,9 @@ try {
     const hostU = createHost('u')
     hostU.put(first, '# Erste\n')
     hostU.put(second, '# Zweite\n')
-    const U = createEngine(hostU, 'Linux', 'linux')
+    const U = createEngine(hostU, platform, platform)
     await U.start()
-    await U.register('twin@example.com', 'korrektes pferd batterie')
+    await U.register('twin-' + platform + '@example.com', 'korrektes pferd batterie')
     for (let round = 0; round < 3; round += 1) await U.syncNow()
     assert.equal(U.getState().status, 'idle', U.getState().error)
     const listed = U.getState().failed.find((item) => item.path === second)
@@ -147,7 +148,7 @@ try {
     const hostV = createHost('v')
     const V = createEngine(hostV, 'Linux 2', 'linux')
     await V.start()
-    await V.login('twin@example.com', 'korrektes pferd batterie')
+    await V.login('twin-' + platform + '@example.com', 'korrektes pferd batterie')
     await V.syncNow()
     assert.equal(hostV.text(first), '# Erste\n', 'the first file syncs')
     assert.equal(hostV.files.size, 1, 'the twin is not uploaded')

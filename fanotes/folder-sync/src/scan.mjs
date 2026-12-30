@@ -1,3 +1,4 @@
+import { hiddenEntry } from '../../electron/windowsNames.mjs'
 import path from 'node:path'
 import { FolderTrouble, isFileFault, MAX_FAULTY } from './errors.mjs'
 
@@ -68,9 +69,9 @@ export const listFolder = async ({ folder, io, ignore, keep = [] }) => {
       const relative = logical ? `${logical}/${name}` : name
       // A backslash is a separator for the sync; control characters cannot be shown. Such a file stays local.
       if (/[\\\0-\x1f]/u.test(name)) { unsupported.push(relative); continue }
-      if (entry.isSymbolicLink()) { if (!name.startsWith('.') && !ignore.file(name) && !ignore.folder(name)) links.add(relative); continue }
+      if (entry.isSymbolicLink()) { if (!hiddenEntry(name) && !ignore.file(name) && !ignore.folder(name)) links.add(relative); continue }
       if (entry.isDirectory()) {
-        if (name.startsWith('.') && !(depth === 0 && name === INTERNAL)) continue
+        if (hiddenEntry(name) && !(depth === 0 && name === INTERNAL)) continue
         if (logical === INTERNAL && LOCAL_INTERNAL.has(name)) continue
         if (depth === 0 && name === INTERNAL) sawInternal = true
         if (ignore.folder(name)) { skipped.push(relative); continue }
@@ -78,7 +79,7 @@ export const listFolder = async ({ folder, io, ignore, keep = [] }) => {
         continue
       }
       if (OWN_TEMP.test(name)) { temporary.push(path.join(absolute, name)); continue }
-      if (name.startsWith('.')) continue
+      if (hiddenEntry(name)) continue
       if (ignore.file(name)) { skipped.push(relative); continue }
       if (!entry.isFile() && (entry.isFIFO() || entry.isSocket() || entry.isCharacterDevice() || entry.isBlockDevice())) continue
       queue.push({ absolute: path.join(absolute, name), logical: relative, depth: -1 })

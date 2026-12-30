@@ -209,4 +209,4 @@ await uiFlow('ui dialogs electron', {
     if (await editor.count()) await editor.getByRole('button', { name: 'Abbrechen' }).click()
     await page.locator('.cal-side-head button').click({ timeout: 3000 }).catch(() => undefined)
   })
-})
+}, { storiesEnabled: true })
