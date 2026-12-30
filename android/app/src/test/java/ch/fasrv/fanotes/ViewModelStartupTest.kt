@@ -1720,6 +1720,64 @@ class ViewModelStartupTest {
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
+    @Test
+    fun whatIsMovedAfterSeveralFoldsKeepsItsHeightThroughAllUndos() {
+        sectionNote("A", "sheet1")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md"); val ink = model.session
+        val page = ink.document; val note = model.open.value!!; val boxes = model.noteTextFields.value
+        fun slice(top: Double) = listOf(BackdropSlice(0f, 100f, 200f, null, worksheetId = "sheet1", placement = ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, top / 900, 0.3), storedAspect = 0.5))
+        for ((id, from, to, folds) in listOf(listOf("low", 1600.0, 1500.0, "two two"), listOf("low", 1600.0, 1200.0, "two two"), listOf("in", 720.0, 800.0, "one two one two"), listOf("low", 1600.0, 500.0, "one two one two"))) {
+            ink.replace(page); model.open.value = note; model.noteTextFields.value = boxes
+            fun drag(top: Any) = model.moveNoteTextField(id as String, NoteLinkPoint(1, 0.1, top as Double / ink.document.sourceHeight), ink.document.sourceHeight / ink.document.sourceWidth)
+            fun places() = tops(model.noteTextFields.value, ink).getValue(id as String) to Math.round(model.backdrop.value.single().placement!!.y * 900)
+            drag(from); model.backdrop.value = slice(from as Double)
+            val steps = (folds as String).split(" "); steps.forEach { model.toggleInkSection(it) }
+            assertEquals(Math.round(from) to Math.round(from), places())
+            // The picture's place alone: a drag here is a step of its own and would be undone first.
+            drag(to); model.backdrop.value = slice(to as Double)
+            val meant = Math.round(to) to Math.round(to)
+            repeat(2) {
+                repeat(steps.size) { model.undo() }; assertEquals("$id $folds undone", meant, places())
+                repeat(steps.size) { model.redo() }; assertEquals("$id $folds redone", meant, places())
+            }
+        }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    /** The main thread stands still in onStop; the next write in the queue needs it to begin, so it is not waited for. */
+    @Test
+    fun leavingTheAppWaitsOnlyForThePictureRecordThatIsBeingWritten() {
+        val (model, gated) = pictureRecordHeld()
+        model.nudgeWorksheetImage("sheet1", 0.0, 0.1, 0.0)
+        assertFalse("one is being written", model.awaitDiskWrites(50))
+        gated.release.countDown()
+        assertTrue(model.awaitDiskWrites(5_000))
+        settle("both steps") { kotlin.math.abs(storedY("sheet1") - 1.1) < 1e-6 }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun aPictureRecordThatHangsIsSaidWhileTheNoteOrTheFolderWaits() {
+        val (model, gated) = pictureRecordHeld()
+        model.openPath("B.md")
+        advance(1_000); assertEquals(null, model.message.value)
+        advance(3_000); assertEquals(SHEET_WAITS_NOTICE, model.message.value)
+        assertEquals("A.md", model.open.value?.path)
+        // Gone from the screen, and still waiting: said again.
+        model.message.value = null
+        advance(16_000); assertEquals(SHEET_WAITS_NOTICE, model.message.value)
+        val other = folderB()
+        model.changeFolder(other)
+        model.message.value = null
+        advance(4_000); assertEquals(SHEET_WAITS_NOTICE, model.message.value)
+        gated.release.countDown()
+        model.changedTo(other)
+        assertEquals("not lost", 1.0, storedY("sheet1"), 1e-6)
+        assertTrue(model.message.value != SHEET_WAITS_NOTICE)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
     /** The second pane shows no boxes and no pictures; what another place moved in its note meanwhile must stay all the same. */
     @Test
     fun whatMovedInTheSplitNoteAfterASectionStepStaysMoved() {
