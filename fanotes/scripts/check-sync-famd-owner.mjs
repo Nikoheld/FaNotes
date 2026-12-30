@@ -51,6 +51,8 @@ const createHost = (id) => {
   const vaultId = createHash('sha256').update(directory).digest('hex').slice(0, 32)
   const host = {
     files, list, folder: 'S',
+    /** Open for drawing, or with something unsaved. */
+    busy: new Set(),
     /** Another program gives the files of the folder the other spelling of their names. */
     respell: (form) => { for (const [path, file] of [...files]) { files.delete(path); files.set(path.normalize(form), file) } },
     onRefuse: () => undefined,
@@ -111,7 +113,7 @@ const createEngine = (host, name, platform = 'linux') => {
     return new Response(bytes, { status: response.status, headers: response.headers })
   }
   const engine = new SyncEngine(new SyncApi(origin, wire))
-  engine.attach(host, { platform, deviceName: () => name, automatic: () => host.net.automatic, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onRemoteNotice: () => undefined, vaultSync: () => true, setVaultSync: () => undefined })
+  engine.attach(host, { platform, deviceName: () => name, automatic: () => host.net.automatic, isPathBusy: (path) => host.busy.has(path), excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onRemoteNotice: () => undefined, vaultSync: () => true, setVaultSync: () => undefined })
   return engine
 }
 
@@ -450,6 +452,24 @@ try {
     assert.deepEqual([here(host, 'AltBild'), host.text('S/AltBild.famd')], ['famd,pdf', picture], 'the pictures too')
     assert.deepEqual([here(host, 'AltPdf'), here(host, 'AltNach'), here(host, 'AltEigen'), here(host, 'AltAllein')], ['md', '', 'pdf', ''])
   }
+  // The page is open for drawing here all the time. What stays anyway is sent although it is; what would go waits until it is closed.
+  for (const [name, famd] of [['OffenNeu', kept], ['OffenAlt', kept], ['OffenEigen', inkOf('ink-offeneigen', words('OffenEigen'), false)]]) {
+    hostA.put(`S/${name}.md`, words(name)); hostA.put(`S/${name}.famd`, famd); hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`)
+  }
+  await again(A, 2); await again(B, 2)
+  const drawn = inkOf('ink-alt', '<!-- fanotes-ink:ink-alt -->\nweiter gezeichnet\n')
+  for (const name of ['OffenNeu', 'OffenAlt', 'OffenEigen']) { hostB.busy.add(`S/${name}.famd`); trash(hostA, A, `S/${name}.md`, [`S/${name}.famd`]) }
+  await A.syncNow()
+  hostB.put('S/OffenNeu.famd', drawn)
+  await again(B, 2); await again(A, 2)
+  assert.deepEqual([hostA.text('S/OffenNeu.famd'), hostB.text('S/OffenNeu.famd')], [drawn, drawn], 'drawn on while the other device trashed the note: both have the strokes, the page still open')
+  await new Promise((resolve) => setTimeout(resolve, 1600))
+  await again(B, 2); await again(A, 2)
+  assert.equal(hostA.text('S/OffenAlt.famd'), kept, 'only open: the PDF of the other device gets its handwriting back')
+  assert.equal(here(hostB, 'OffenEigen'), 'famd,pdf', 'the note\'s own, open: the delete waits')
+  hostB.busy.clear()
+  await again(B, 2)
+  assert.equal(here(hostB, 'OffenEigen'), 'pdf', 'closed: it goes with the note')
   // The same after the older version had written the text of the note into the PDF's file, and wherever else the file is not surely
   // the note's. Each scene is a list of steps of A; B syncs after each. '|': B's wait for the delete of the PDF runs out there.
   const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')

@@ -1637,13 +1637,17 @@ took the handwriting of the PDF along, also after typing had written the note's 
 4. The delete of `X.pdf` comes later still: a remembered file that has the same content and is the PDF's goes too, here and on the
    server. Changed since, it stays.
 5. A file changed here since the last sync stays in any case, as after any delete.
+6. A page that is open for drawing holds back only a delete that would take its file. What stays is decided and sent at once, so
+   the strokes of the open page are never on one device alone.
 
 **Backups** made by hand of a note whose `X.famd` is not certainly its own are kept on the device, beside the vault, and go into the
 note's own file with the first backup after it has one. Restoring a backup or a version there brings back the text only.
 
 **An open note that is converted beside a PDF** becomes `X (2).fanote`. The tab goes there with what is typed, by the old name in
-the alias list, and only when that archive holds the text the tab saved last. Otherwise the tab stays open, and its text
-is saved at once as a note of its own. It never goes to `X.fanote`, which is the PDF's.
+the alias list, and only when that archive holds the text the tab saved last. Where an old file `X (2).md` is
+there too, the archive cannot be opened until that one is converted: the tab stays open for typing and waits up to 8 seconds.
+After that, and where the archive holds another text, the text is saved as a note of its own and the tab goes on in it. A tab that is
+paused because its file is gone looks again with each change in the folder. It never goes to `X.fanote`, which is the PDF's.
 
 **The first stroke that is not allowed** is not started: it shows one sentence and the button "Give the PDF its own name".
 Only a tap on the button renames: `X.pdf` becomes `X (PDF).pdf`, or `X (PDF 2).pdf` and so on while a note, a PDF or a

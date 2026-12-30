@@ -3635,12 +3635,16 @@ export class SyncEngine {
         idIndex.delete(entry.id)
         return { result: 'noop', path: knownPath }
       }
-      if (this.pathBusy(knownPath)) return { result: 'deferred', path: knownPath }
+      // Handwriting that stays here whatever the delete says need not wait until its page is closed: what is drawn on it meanwhile
+      // could not be sent so long, and would be on this device alone. Nothing below writes a file that stays.
+      const busy = this.pathBusy(knownPath)
+      if (busy && extensionOfName(knownPath) !== '.famd') return { result: 'deferred', path: knownPath }
       // On a drive that is not connected: the delete waits until the note can be looked at again.
       if (this.offlineFolderOf(knownPath)) return { result: 'deferred', path: knownPath }
       const local = await this.localSnapshot(knownPath)
       if (!local && (await this.presentHere(knownPath))) return this.unreadableHere(knownPath)
       if (!local) {
+        if (busy) return { result: 'deferred', path: knownPath }
         delete this.state.files[knownPath]
         this.dropBase(entry.id)
         idIndex.delete(entry.id)
@@ -3662,6 +3666,7 @@ export class SyncEngine {
       // Nor to one the user took away and brought back (out of the trash, renamed back): the delete is then this computer's own,
       // whose answer was lost, and what came after it counts.
       if (local.kind !== 'unreadable' && !this.isPendingDelete(knownPath) && !this.isReplaced(knownPath) && !isAnotherNote(noteDate(knownPath, local.bytes) ?? null, await this.datesOf(knownPath, local)) && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
+        if (busy) return { result: 'deferred', path: knownPath }
         // A save that landed since the snapshot is not removed: the host refuses (SyncStale), the delete waits.
         await this.removeGuarded(knownPath, local.bytes)
         delete this.state.files[knownPath]
