@@ -290,7 +290,9 @@ class ArrivingInkSyncTest {
      */
     @Test
     fun handwritingWithTheNotesWordsIsInTheTrashOfThisDevice() {
-        val w = World("X.pdf" to pdf(), "X.famd" to ink("s1", words = "# Made-up text\n", layout = false), "X.md" to note)
+        // The whole text of the note in the place of the drawing's line.
+        val mirror = ink("s1", words = "# Made-up text\n", layout = false).decodeToString().replace("<!-- fanotes-ink:ink-p -->\n", "").encodeToByteArray()
+        val w = World("X.pdf" to pdf(), "X.famd" to mirror, "X.md" to note)
         w.gone("X.md", "X.famd")
         w.b.sync()
         w.a.sync()
