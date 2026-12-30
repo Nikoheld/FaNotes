@@ -89,4 +89,20 @@ class PdfInkConversionTest {
         }
         assertEquals(emptyList(), bad)
     }
+
+    /** An older version typed the note's text and ink line into the PDF's file already: nothing of the name is converted, on both devices. */
+    @Test fun aFileTypedOverByAnOlderVersionWaitsInTheConversion() {
+        val text = "# Made-up text\n<!-- fanotes-ink:ink-n -->\n"
+        for (k in kinds.filter { it.layout }) {
+            val w = W()
+            try {
+                val file = famd(text, listOf("p1"), k.layout, k.frame)
+                w.start(file, typed = false, text = text); w.convert(); w.settle()
+                for (d in listOf(w.a, w.b)) {
+                    assertEquals(mapOf("X.famd" to listOf("p1"), "X.md" to emptyList(), "X.pdf" to emptyList()), w.ink(d).filterKeys { it.startsWith("X") }, k.name)
+                    assertEquals(file.toList(), d.vault.read("X.famd")!!.toList(), k.name)
+                }
+            } finally { w.close() }
+        }
+    }
 }

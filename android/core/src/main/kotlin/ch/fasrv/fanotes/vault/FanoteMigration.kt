@@ -478,6 +478,9 @@ class FanoteMigration(
     /** Notes the plan left out because the storage did not answer, and why: the run reports them. */
     private val unplanned = LinkedHashMap<String, String>()
 
+    /** The files that stay with the notes of a name that waits, because its handwriting may be the PDF's ([saysBoth]). */
+    private val besideWaiting = LinkedHashSet<String>()
+
     /** Files that are in neither the vault nor the backup any more -> what the run says about them. */
     private val lost = LinkedHashMap<String, String>()
 
@@ -498,6 +501,7 @@ class FanoteMigration(
     /** The plan without the files and names of the notes in [begun]. */
     private fun plan(begun: List<MigrationItem>): List<MigrationItem> {
         unplanned.clear()
+        besideWaiting.clear()
         lists = null
         alreadyHeld.clear()
         besideArchive.clear()
@@ -583,6 +587,11 @@ class FanoteMigration(
             if (name in blocked) { unplanned[group.first()] = "${group.first()} waits: handwriting an earlier ${blocked[name]} had is still at its old place"; continue }
             val before = items.size
             try {
+                if (famd != null && pdf != null && saysBoth(prose, famd)) {
+                    for (main in prose + pdf) unplanned[main] = "$main: a PDF and a note share the name, and it is not certain whose the handwriting is"
+                    besideWaiting.addAll(listOf(famd, pdfSidePagesPath(pdf)))
+                    continue
+                }
                 val mains = ArrayList<Pair<String, Boolean>>()
                 val famdOwner = famd?.let { famdOwner(prose, pdf, it) }
                 if (famd != null && famdOwner == null && staysLoose(prose, famd)) unplanned[famd] = staysLooseBecause(famd)
@@ -1116,6 +1125,17 @@ class FanoteMigration(
         return "\"pdfFrame\"" in text && runCatching { pdfFrameMarker(parseFamd(text, unpackPoints = false).payload) }.getOrNull() != null
     }
 
+    /**
+     * A text of [prose] claims [famd], and the file says as well that it was made on the PDF beside it. Typing in the text used
+     * to write its words and ink line into the PDF's file, so the claim proves nothing: all files of the name wait.
+     */
+    private fun saysBoth(prose: List<String>, famd: String): Boolean {
+        if (claimant(prose, famd) == null) return false
+        val text = textOf(famd) ?: return false
+        return madeOnPdf(famd) || "\"pdfLayout\"" in text &&
+            runCatching { parseFamd(text, unpackPoints = false).payload?.obj("ink")?.get("pdfLayout") }.getOrNull() is JsonValue.Obj
+    }
+
     /** The text beside this .famd was converted before, without it: it is no page of its own now either. */
     private fun besideConvertedText(famd: String): Boolean {
         val stem = famd.substringBeforeLast('.')
@@ -1402,6 +1422,9 @@ class FanoteMigration(
             famd in it.legacy && famd !in it.fromBackup && present(".md", ".markdown").any { text -> claimsFile(text, famd) }
         val companion = if (item.main == famd) present(".md", ".markdown", ".pdf").isNotEmpty() else famd !in item.legacy && exists(famd) || isTextsInk(item)
         if (same && !companion) return item
+        // Asked again right before anything of the name is written: a note begun earlier goes on as it was planned.
+        val untouched = (others + item).none { it.main.substringBeforeLast('.').equals(stem, true) && (isBegun(it) || it.state == MigrationItemState.REMOVED || famd in it.fromBackup) }
+        if (untouched && exists("$stem.pdf") && exists(famd) && saysBoth(present(".md", ".markdown"), famd)) throw NoAnswer(famd, what = "given to one of its notes")
         /** Still the `.famd` of [it]: a converted note has none in the vault, and one made after its text went may be the PDF's. */
         fun holds(it: MigrationItem): Boolean = when {
             famd !in it.legacy || it.main == famd || it.state == MigrationItemState.REMOVED -> false
@@ -1617,7 +1640,7 @@ class FanoteMigration(
 
     /** What stays in the vault is not to be deleted elsewhere, whatever a cut-off run had announced for its path. */
     private fun unmarkKept() {
-        for (file in unplanned.keys) if (runCatching { io.exists(file) }.getOrDefault(false)) hooks.legacyRestored(file)
+        for (file in unplanned.keys + besideWaiting) if (runCatching { io.exists(file) }.getOrDefault(false)) hooks.legacyRestored(file)
     }
 
     /**

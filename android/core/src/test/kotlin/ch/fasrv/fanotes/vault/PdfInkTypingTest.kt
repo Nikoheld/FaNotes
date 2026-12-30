@@ -3,6 +3,7 @@ package ch.fasrv.fanotes.vault
 import ch.fasrv.fanotes.famd.emptyFamdPayload
 import ch.fasrv.fanotes.famd.noteInkId
 import ch.fasrv.fanotes.famd.serializeFamd
+import ch.fasrv.fanotes.fanote.FanoteKind
 import ch.fasrv.fanotes.ink.InkSession
 import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.ink.StrokeStyle
@@ -222,5 +223,50 @@ class PdfInkTypingTest {
         store.draw(store.type("$typed more"))
         assertEquals(listOf("X.famd", "X.md"), plain.names())
         assertEquals(1, store.readNote("X.md").document.strokes.size)
+    }
+
+    // ---- the conversion of files that an older version typed into ------------------------------------------------------
+
+    private fun convert(disk: VaultIo, at: (MigrationItem) -> Unit = {}) =
+        FanoteMigration(disk, Files.createTempDirectory("pdf-ink-work").toFile(), FanoteTestVault.generator, busyWaitMs = 0, checkpoint = at).run()
+
+    private fun bytes(disk: DirectoryVault) = disk.names().associateWith { disk.read(it)!!.toList() }
+
+    @Test
+    fun aClaimAgainstTheSignOfThePdfWaits() {
+        for (text in listOf(named, "# Other words\n$pdfLine")) for (frame in listOf(true, false)) for (layout in listOf(true, false)) if (frame || layout) {
+            val what = "$text frame=$frame layout=$layout"
+            val disk = shared(famd(if (text == named) named else "$typed$pdfLine", layout, frame), text)
+            val before = bytes(disk)
+            disk.write("Z.md", "# Another\n".encodeToByteArray())
+            repeat(2) {
+                val report = convert(disk)
+                assertTrue(report.finished, what)
+                assertEquals(setOf("X.md", "X.pdf"), report.failed.map { it.first }.toSet(), what)
+                assertEquals(before, bytes(disk).filterKeys { it.startsWith("X") }, what)
+                assertTrue(disk.exists("Z.fanote"), "another name does not wait")
+            }
+        }
+        // Without a PDF, or without a sign of one, the note has its file as before.
+        for (disk in listOf(vault("X.md" to named.encodeToByteArray(), "X.famd" to famd(named, layout = true, frame = true)), shared(famd(named), named))) {
+            assertTrue(convert(disk).failed.isEmpty())
+            assertEquals(FanoteKind.MARKDOWN to true, openVaultFanote(disk, "X.fanote")!!.use { it.kind to ("note.famd" in it.names) })
+        }
+    }
+
+    /** The claim arrives from a device with an older version after the plan: the same, and the next run says so again. */
+    @Test
+    fun aClaimThatArrivesDuringTheRunWaitsToo() {
+        val disk = shared(records.getValue("pdfLayout"))
+        disk.write("A.md", "# First\n".encodeToByteArray())
+        val typedOver = famd(named, layout = true)
+        var arrived = false
+        convert(disk) { if (!arrived) { arrived = true; disk.write("X.md", named.encodeToByteArray()); disk.write("X.famd", typedOver) } }
+        assertTrue(arrived)
+        repeat(2) {
+            assertEquals(listOf("A.fanote", "X.famd", "X.md", "X.pdf"), disk.names())
+            assertContentEquals(typedOver, disk.read("X.famd"))
+            assertEquals(setOf("X.md", "X.pdf"), convert(disk).failed.map { it.first }.toSet())
+        }
     }
 }
