@@ -1,5 +1,10 @@
 package ch.fasrv.fanotes.ink
 
+import ch.fasrv.fanotes.desk.NoteTextField
+import ch.fasrv.fanotes.desk.SectionPictureHistory
+import ch.fasrv.fanotes.desk.SectionTextBoxHistory
+import ch.fasrv.fanotes.desk.SheetImageHistory
+import ch.fasrv.fanotes.desk.SheetImagePlacement
 import ch.fasrv.fanotes.famd.isoNow
 import kotlin.random.Random
 import kotlin.test.Test
@@ -262,5 +267,137 @@ class RedoAfterPalmTest {
             }
         }
         assertTrue(redone > 100, "$redone"); assertTrue(ended > 20, "$ended")
+    }
+
+    @Test fun aPalmDraggingOrTurningLeavesTheOriginalRedo() {
+        for (turn in listOf(false, true)) {
+            val (session, pages) = undone()
+            val stamp = session.undoStamp
+            val changes = session.changeCount
+            session.selectIndices(setOf(0))
+            if (turn) {
+                session.beginRotate()
+                val center = session.selectionCenter()!!
+                for (angle in listOf(10.0, 20.0)) assertTrue(session.rotateSelectionTo(angle, center, now()))
+            } else {
+                session.beginMove()
+                repeat(2) { session.moveSelection(0.01, 0.0, now()) }
+            }
+            assertFalse(session.canRedo)
+            assertTrue(session.redoSetAside)
+            assertFalse(session.redo())
+            assertTrue(session.cancelMove(now()))
+            assertEquals(setOf(0), session.selection)
+            session.sameStrokes(pages[0])
+            assertEquals(stamp to changes, session.undoStamp to session.changeCount)
+            for (at in 1..3) { assertTrue(session.redo()); session.sameStrokes(pages[at]) }
+            assertFalse(session.redo())
+        }
+    }
+
+    @Test fun cancellingADragKeepsOtherWorkEvenIfMoreFramesArrive() {
+        for (pen in listOf(false, true)) {
+            val (session, pages) = undone()
+            session.selectIndices(setOf(0, 1))
+            session.beginRotate()
+            val center = session.selectionCenter()!!
+            assertTrue(session.rotateSelectionTo(20.0, center, now()))
+            if (pen) session.write(0.8) else {
+                // Sync replaced one of the held strokes and inserted another before them.
+                val moved = session.document.strokes
+                session.updateDocument(session.document.copy(strokes = listOf(line(0.7), moved[0], line(0.5), moved[2])))
+            }
+            val other = session.document.strokes
+            assertFalse(session.rotateSelectionTo(45.0, center, now()))
+            assertTrue(session.cancelMove(now()))
+            session.sameStrokes(if (pen) pages[0] + other.last() else listOf(other[0], pages[0][0], other[2], other[3]))
+            assertFalse(session.canRedo)
+            assertTrue(session.undo())
+            session.sameStrokes(other)
+        }
+    }
+
+    @Test fun aSectionRedoStillOwnsItsBoxesAndPictures() {
+        val session = InkSession(newInkDocument("Page", "dots", now()).copy(strokes = listOf(line(0.4))))
+        val boxes = SectionTextBoxHistory()
+        val pictures = SectionPictureHistory()
+        val box = NoteTextField(id = "box", page = 1, x = 0.5, y = 0.5, width = 0.3, text = "A", fontSize = 16)
+        val picture = SheetImagePlacement(0.1, 0.5, 0.4)
+        val stamp = session.pageStep(insertSection(session.document, 0.2))
+        boxes.record(stamp, listOf(box), listOf(box.copy(y = 0.6)))
+        pictures.record(stamp, mapOf("p" to picture), mapOf("p" to picture.copy(y = 0.6)))
+        assertTrue(session.undo())
+        boxes.undo(stamp); pictures.undo(stamp)
+        session.selectIndices(setOf(0))
+        session.beginMove()
+        session.moveSelection(0.05, 0.0, now())
+        assertTrue(session.holds(stamp))
+        assertTrue(session.cancelMove(now()))
+        assertTrue(session.redo())
+        assertEquals(0.6, boxes.redo(session.undoStamp)?.get("box")?.y)
+        assertEquals(0.6, pictures.redo(session.undoStamp)?.get("p")?.y)
+    }
+
+    @Test fun aPictureRedoCanBeTheOnlyRedo() {
+        val session = InkSession(newInkDocument("Page", "dots", now()).copy(strokes = listOf(line(0.4))))
+        val pictures = SheetImageHistory()
+        val place = SheetImagePlacement(0.1, 0.2, 0.4)
+        pictures.record(SheetImageHistory.Step("a", place, place.copy(y = 0.3)), session.undoStamp)
+        pictures.undo(session.changeCount)
+        session.selectIndices(setOf(0))
+        session.beginMove()
+        session.moveSelection(0.05, 0.0, now())
+        assertFalse(pictures.canRedo(session.undoStamp, session.changeCount))
+        assertTrue(session.cancelMove(now()))
+        assertTrue(pictures.canRedo(session.undoStamp, session.changeCount))
+        assertFalse(session.canRedo)
+    }
+
+    @Test fun onlyAnUninterruptedCancelledDragReturnsTheRedo() {
+        for (action in listOf("early box", "box", "paper", "title", "commit", "no movement", "replace", "undo")) {
+            val (session, pages) = undone()
+            session.selectIndices(setOf(0))
+            session.beginMove()
+            if (action == "early box") session.dropSetAsideRedo()
+            if (action != "no movement") session.moveSelection(0.05, 0.0, now())
+            when (action) {
+                "box" -> session.dropSetAsideRedo()
+                "paper" -> session.setPaperStyle("lines", now())
+                "title" -> session.title("Changed")
+                "commit" -> session.endMove()
+                "replace" -> session.replace(newInkDocument("Other", "dots", now()))
+                "undo" -> assertTrue(session.undo())
+            }
+            assertEquals(action in listOf("early box", "box", "paper", "title"), session.cancelMove(now()), action)
+            if (action == "replace") { assertTrue(session.document.strokes.isEmpty()); continue }
+            if (action == "commit") { assertFalse(session.canRedo); assertTrue(session.undo()) }
+            session.sameStrokes(pages[0])
+            if (action == "title") assertEquals("Changed", sectionsOf(session.document).single().title)
+            if (action == "paper") assertEquals("lines", session.document.paperStyle)
+            assertEquals(action in listOf("commit", "undo", "no movement"), session.canRedo, action)
+        }
+    }
+
+    @Test fun aCancelledDragRestoresTheInkInTheGrownFrame() {
+        for (write in listOf(false, true)) {
+            val (session, _) = undone()
+            val page = session.document
+            val pen = line(0.4).points.first().copy(x = -0.1, y = -0.1)
+            val grown = growDocument(page, pen.x * page.sourceWidth, pen.y * page.sourceHeight).document
+            assertTrue(grown.originX > page.originX && grown.originY > page.originY)
+            session.selectIndices(setOf(0, 2))
+            session.beginMove()
+            session.moveSelection(0.05, 0.04, now())
+            session.beginStroke()
+            session.addSample(pen)
+            if (write) session.endStroke(StrokeStyle(), now()) else session.cancelStroke()
+            val extra = session.document.strokes.drop(page.strokes.size)
+            assertEquals(if (write) 1 else 0, extra.size)
+            assertTrue(session.cancelMove(now()))
+            assertFalse(session.canRedo)
+            assertEquals(grown.sourceWidth to grown.sourceHeight, session.document.sourceWidth to session.document.sourceHeight)
+            assertEquals(grown.originX to grown.originY, session.document.originX to session.document.originY)
+            session.sameStrokes(grown.strokes + extra)
+        }
     }
 }

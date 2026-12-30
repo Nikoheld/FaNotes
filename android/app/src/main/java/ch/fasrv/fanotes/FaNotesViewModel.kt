@@ -4008,7 +4008,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Set by the page on show and by the split: takes a finger's running rubbing back ([InkSurfaceView.takeBackRubbing]). Called
+     * Set by the page on show and by the split: takes back ink a finger is erasing or dragging ([InkSurfaceView.takeBackRubbing]). Called
      * before the program changes that page, because a palm's lines can only go back to the page they were taken from.
      */
     var beforePageChange: () -> Unit = {}
@@ -4415,6 +4415,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (id !in note.worksheets) return
         val natural = backdrop.value.firstOrNull { it.worksheetId == id }?.bitmap
             ?.takeIf { !it.isRecycled && it.width > 0 }?.let { it.height.toDouble() / it.width }
+        // A picture must never be recorded under the temporary step of a finger still holding ink.
+        if (record) beforePageChange()
         val inkStamp = session.undoStamp
         viewModelScope.launch {
             val step = try { writingSheets { io ->
