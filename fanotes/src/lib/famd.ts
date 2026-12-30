@@ -366,10 +366,10 @@ export const famdBytesDamaged = (bytes: Uint8Array, companion: boolean): boolean
   return famdIsDamaged(text, { parseFamd, companion })
 }
 
-/** Blank means no prose and no ink. A truncated famd, and any file with zeros for its content, is unreadable and must not be uploaded. */
 /** Without a payload this version can read. One of a later version is whole: it goes from device to device byte for byte, and nothing is put in its place. */
 const unread = (text: string): NoteSyncKind => (newerFamd(text) ? 'present' : 'unreadable')
 
+/** Blank means no prose and no ink. A truncated famd, and any file with zeros for its content, is unreadable and must not be uploaded. */
 export const noteSyncKind = (path: string, bytes: Uint8Array): NoteSyncKind => {
   if (!bytes.byteLength) return 'blank'
   if (isZeroedFile(path, bytes)) return 'unreadable'

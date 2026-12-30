@@ -1,5 +1,5 @@
 // Whose X.famd is when a PDF and a text note have one name (docs/FANOTE_FORMAT.md 11.3): the shared cases of
-// scripts/fixtures/famd-owner-cases.json. Checks that the file is well formed and that every expected answer follows from
+// scripts/fixtures/famd-owner-cases.json, with what famd-owner-cases-desktop.json overrides until the tablet follows. Checks that the file is well formed and that every expected answer follows from
 // the rule as written there (`byRule`, a reference for the test, not app code), and that the app gives the same answer:
 // the rule itself, the reader on real files, the conversion and the importer. The same in android/core: FamdOwnerCasesTest.kt. Synthetic data only.
 // Run: node scripts/check-fanote-owner.mjs
@@ -12,6 +12,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { FAMD_OUTCOMES, famdFacts, famdOwner, newerFamd, ownerAsked, readFamdFacts, rowOf } from '../electron/famdOwner.mjs'
 import { windowsName } from '../electron/windowsNames.mjs'
+import { readFamdOwnerCases } from './lib/famd-owner-cases.mjs'
 import { fakePdf, T0, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
@@ -20,7 +21,7 @@ const { createFamdOwners } = require('../electron/famd-owner.cjs')
 const famdFormat = require('../electron/famd.cjs')
 const store = require('../electron/fanote-store.cjs')
 
-const data = JSON.parse(readFileSync(new URL('./fixtures/famd-owner-cases.json', import.meta.url), 'utf8'))
+const data = readFamdOwnerCases(path.join(import.meta.dirname, '..'))
 
 const NOTE_ORDER = ['.md', '.markdown', '.fanote']
 const extensionOf = (name) => path.extname(name).toLowerCase()

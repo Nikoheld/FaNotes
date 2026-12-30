@@ -31,17 +31,13 @@
    "note": {"show": "famd", "writeText": "md", "write": "copy-then-famd", "rename": "copy-then-with-famd", "move": "copy-then-with-famd", "delete": "copy-then-with-famd", "trash": "copy-then-with-famd", "duplicate": "with-famd", "convert": "waits", "import": "waits", "share": "with-famd"},
    "pdf": {"show": "none", "write": "blocked", "rename": "copy-then-alone", "move": "copy-then-alone", "delete": "alone", "trash": "alone", "duplicate": "alone", "convert": "waits", "import": "waits", "share": "alone"}
   },
-  "contradiction": {
-   "note": {"show": "famd", "writeText": "md", "write": "copy-then-famd", "rename": "copy-then-with-famd", "move": "copy-then-with-famd", "delete": "copy-then-with-famd", "trash": "copy-then-with-famd", "duplicate": "with-famd", "convert": "waits", "import": "waits", "share": "refused"},
-   "pdf": {"show": "none", "write": "blocked", "rename": "copy-then-alone", "move": "copy-then-alone", "delete": "alone", "trash": "alone", "duplicate": "alone", "convert": "waits", "import": "waits", "share": "refused"}
-  },
   "pending-claimed": {
    "note": {"show": "famd", "writeText": "md+famd", "write": "famd", "rename": "with-famd", "move": "with-famd", "delete": "with-famd", "trash": "with-famd", "duplicate": "with-famd", "convert": "waits", "import": "waits", "share": "with-famd"},
    "pdf": {"show": "none", "write": "blocked", "rename": "copy-then-alone", "move": "copy-then-alone", "delete": "alone", "trash": "alone", "duplicate": "alone", "convert": "waits", "import": "waits", "share": "alone"}
   },
   "unreadable": {
    "note": {"show": "none", "writeText": "md", "write": "refused", "rename": "refused", "move": "refused", "delete": "refused", "trash": "refused", "duplicate": "refused", "convert": "waits", "import": "waits", "share": "refused"},
-   "pdf": {"show": "none", "write": "blocked", "rename": "refused", "move": "refused", "delete": "alone", "trash": "alone", "duplicate": "alone", "convert": "waits", "import": "waits", "share": "refused"}
+   "pdf": {"show": "none", "write": "blocked", "rename": "alone", "move": "alone", "delete": "alone", "trash": "alone", "duplicate": "alone", "convert": "waits", "import": "waits", "share": "alone"}
   },
   "no-pdf": {
    "note": {"show": "famd", "writeText": "md+famd", "write": "famd", "rename": "with-famd", "move": "with-famd", "delete": "with-famd", "trash": "with-famd", "duplicate": "with-famd", "convert": "with-famd", "import": "with-famd", "share": "with-famd"},
@@ -149,36 +145,7 @@
    "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
    "famd": {"text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n", "holds": ["ink"], "pdfLayout": true, "pdfFrame": 2},
    "pdf": "Biologie.pdf",
-   "expect": {"owner": "unclear", "step": 3, "outcome": "contradiction", "pdfSays": "maybe-hidden", "noteSays": null}
-  },
-  {
-   "name": "a claim against pdfFrame: the file carries the edited note's ink line",
-   "notes": [{"file": "Biologie.md", "text": "# Zellen\n\nNeu am Laptop.\n<!-- fanotes-ink:ink-note -->\n"}],
-   "famd": {"text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n", "holds": ["ink"], "pdfLayout": true, "pdfFrame": 2},
-   "pdf": "Biologie.pdf",
-   "expect": {"owner": "unclear", "step": 3, "outcome": "contradiction", "pdfSays": "maybe-hidden", "noteSays": null}
-  },
-  {
-   "name": "a claim against ink.pdfLayout alone: typing in the note wrote its text into the PDF's file",
-   "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
-   "famd": {"text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n", "holds": ["ink"], "pdfLayout": true},
-   "pdf": "Biologie.pdf",
-   "expect": {"owner": "unclear", "step": 3, "outcome": "contradiction", "pdfSays": "maybe-hidden", "noteSays": null}
-  },
-  {
-   "name": "a claim against pdfFrame, the PDF still on its way",
-   "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
-   "famd": {"text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n", "holds": ["ink"], "pdfFrame": 2},
-   "pdf": null,
-   "pending": ["Biologie.pdf"],
-   "expect": {"owner": "unclear", "step": 1, "outcome": "contradiction", "pdfSays": null, "noteSays": null}
-  },
-  {
-   "name": "a claim with pdfFrame and no PDF, here or on its way: a note brought back alone",
-   "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
-   "famd": {"text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n", "holds": ["ink"], "pdfLayout": true, "pdfFrame": 2},
-   "pdf": null,
-   "expect": {"owner": "note", "note": "Biologie.md", "step": 3, "outcome": "no-pdf", "pdfSays": null, "noteSays": null}
+   "expect": {"owner": "note", "note": "Biologie.md", "step": 3, "outcome": "note", "pdfSays": "maybe-hidden", "noteSays": null}
   },
   {
    "name": "note edited elsewhere without an ink line: the file holds its old text",
@@ -200,13 +167,6 @@
    "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"], "pdfLayout": true},
    "pdf": "Biologie.pdf",
    "expect": {"owner": "unclear", "step": 8, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
-  },
-  {
-   "name": "a PDF with a pasted picture and nothing drawn: its line is all there is",
-   "notes": [{"file": "Biologie.md", "text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}],
-   "famd": {"text": "<!-- fanotes-worksheet:bild-1 -->\n", "holds": []},
-   "pdf": "Biologie.pdf",
-   "expect": {"owner": "unclear", "step": 10, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
   },
   {
    "name": "note of blanks only, a file with page statistics only",
@@ -368,13 +328,6 @@
    "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"], "pdfLayout": true},
    "pdf": "Biologie.pdf",
    "expect": {"owner": "pdf", "step": 9, "outcome": "pdf", "pdfSays": null, "noteSays": "pdf-has-name"}
-  },
-  {
-   "name": "typed archive beside an older PDF file without page layout: not the typed note's",
-   "notes": [{"file": "Biologie.fanote", "text": "# Zellen\n"}],
-   "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"]},
-   "pdf": "Biologie.pdf",
-   "expect": {"owner": "unclear", "step": 10, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
   }
  ]
 }

@@ -14,6 +14,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
+import { readFamdOwnerCases } from './lib/famd-owner-cases.mjs'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const skip = (why) => { console.log(`famd-owner-electron: skipped (${why})`); process.exit(77) }
@@ -24,7 +25,7 @@ if (!fs.existsSync(electronBinary)) skip('no electron')
 try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { skip('no playwright-core; set PLAYWRIGHT_CORE') }
 
 const { parseFamd, serializeFamd, emptyFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
-const cases = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'fixtures', 'famd-owner-cases.json'), 'utf8'))
+const cases = readFamdOwnerCases(root)
 const { ok, failed } = createReporter()
 const profile = createProfile('famd-owner-', { experimentalFanoteFormat: false, shapeSnapSensitivity: 0 })
 const inVault = (name) => path.join(profile.vault, name)

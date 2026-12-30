@@ -1123,9 +1123,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    moves, deletes, trashes, duplicates or shares it (`companionOwnerOf` and `foreignCompanion` in
    `electron/fanote-import.cjs`, `famdOwner` on Android, and the same in the web app). The answer is a text note, the PDF,
    or unclear. The PDF gets the file only on positive evidence; in doubt the text note keeps it. Cases as data:
-   `scripts/fixtures/famd-owner-cases.json`. **Not built yet:** today's code follows the older rule "the note it
-   mirrors, else the one that names it with an ink line, else the PDF, else the first text", and only where notes are
-   converted or imported. Shares ask it already (2.5).
+   `scripts/fixtures/famd-owner-cases.json`, the same for all apps. Where the desktop and the web app are ahead of the tablet
+   (the contradiction in steps 1 and 3), their answers are in `famd-owner-cases-desktop.json`. **Android follows with its next
+   version:** until then it takes such a file for the note's.
 
    - The name: same folder, same stem after NFC and lowercase. Its text notes: `X.md`, `X.markdown` and the typed archive
      `X.fanote` (its `note.md`).
