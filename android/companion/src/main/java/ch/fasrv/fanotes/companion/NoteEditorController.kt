@@ -4,11 +4,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ch.fasrv.fanotes.desk.BoxPlace
+import ch.fasrv.fanotes.desk.BoxSide
 import ch.fasrv.fanotes.desk.NoteLinkPoint
 import ch.fasrv.fanotes.desk.NoteTextField
 import ch.fasrv.fanotes.desk.NoteTextFieldEditor
 import ch.fasrv.fanotes.desk.NoteTextFieldSurface
+import ch.fasrv.fanotes.desk.SheetFrame
 import ch.fasrv.fanotes.desk.parseNoteTextFields
+import ch.fasrv.fanotes.desk.placedOn
 import ch.fasrv.fanotes.desk.writeNoteTextFieldsAndTombstones
 import ch.fasrv.fanotes.famd.companionPath
 import ch.fasrv.fanotes.famd.noteInkId
@@ -162,10 +166,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     /** Each picture's place as its record holds it, as far as known: another one there was set by someone else. */
     private val recordPlaces = HashMap<String, ch.fasrv.fanotes.desk.SheetImagePlacement>()
 
-    /** Text box places of section edits, tied to their ink undo steps; starts over with every loaded page. */
-    private val boxHistory = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
-    /** What dissolve and merge can still take back beside the ink history (see [SectionBandHistory]). */
-    private val bandHistory = SectionBandHistory()
+    /** The text boxes of the page's undo steps; starts over with every loaded page. */
+    private val pageSteps = PageSteps()
     /** The text box spans of the last section edit or guide, for one box list and sheet size (see sectionBoxSpans). */
     private var spanCache: Pair<Triple<List<NoteTextField>, Double, Double>, List<ch.fasrv.fanotes.ink.SheetTextBoxSpan>>? = null
 
@@ -213,7 +215,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 pdfSetup = null
                 markerToRecord = null
                 boxes = NoteTextFieldEditor(loaded.payload).also { stored = Content(markdown, loaded.document, it.fields) }
-                boxHistory.reset(null)
+                pageSteps.clear()
                 // A new history: nothing of the page before can be undone.
                 showHistory()
                 showBoxes()
@@ -299,13 +301,11 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val grew = doc.sourceWidth >= sheetWidth && doc.sourceHeight >= sheetHeight
         if (grew) boxes?.let { editor ->
             val before = stored?.takeIf { it.boxes === editor.fields }
-            // A box folded away may lie below the short folded sheet: its place waits for the undo of the fold.
-            val folded = if (doc.sourceWidth != sheetWidth || doc.originY != sheetOriginY) emptyMap() else {
-                val ids = ch.fasrv.fanotes.ink.hiddenSectionTextBoxIds(doc)
-                editor.fields.filter { it.id in ids && it.aspect != null }.associate { it.id to ch.fasrv.fanotes.desk.SectionTextBoxHistory.Place(it.y, it.aspect) }
-            }
+            // A box folded away may lie below the short folded sheet: it keeps its place too, for the undo of the fold.
+            val was = SheetFrame(sheetWidth, sheetHeight, sheetOriginX, sheetOriginY)
+            val folded = ch.fasrv.fanotes.ink.hiddenSectionTextBoxIds(doc).mapNotNull { id -> editor.field(id)?.let { it to BoxPlace.of(it, was) } }
             if (editor.afterGrow(sheetWidth, sheetHeight, doc.sourceWidth, doc.sourceHeight, (doc.originX - sheetOriginX).coerceAtLeast(0.0), (doc.originY - sheetOriginY).coerceAtLeast(0.0))) {
-                editor.withPlaces(folded)
+                editor.withBoxes(folded.mapNotNull { (box, place) -> editor.field(box.id)?.let { placedOn(it, place, SheetFrame(doc)) } })
                 // The same boxes on a larger sheet are no edit.
                 if (before != null) stored = Content(before.text, before.ink, editor.fields)
                 showBoxes()
@@ -339,6 +339,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
 
     private fun boxesChanged() {
         if (boxes == null) return
+        session?.dropSetAsideRedo()
         showBoxes()
         showHistory()
         changed()
@@ -471,9 +472,9 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     fun hasSheet(): Boolean = !isPdf && (note?.worksheets?.isNotEmpty() == true || ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(markdown).isNotEmpty())
 
     /**
-     * Puts a section edit in place. With placed pictures it replaces the page (no undo step: the pictures live in their
-     * own files and an ink undo cannot put them back, as on the desktop); without, it is one undo step. The pictures'
-     * new places are written to their worksheet records.
+     * Puts a section edit in place, as one undo step whatever it changed: ink, headers, a title, text boxes alone. Only when
+     * it moves placed pictures it replaces the page (no undo: the pictures live in their own files and an ink undo cannot
+     * put them back, as on the desktop); their new places are written to their worksheet records.
      */
     private fun applySection(ink: InkSession, edit: SectionEdit?, failure: String = t(R.string.section_not_available)): Boolean {
         if (edit == null) { sectionSay(failure); return false }
@@ -481,7 +482,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         // back (the desktop resets history for those edits too).
         val changes = ch.fasrv.fanotes.desk.sectionPictureChanges(sheets, edit.moves)
         val pictureFree = sheets.isEmpty() || (changes.isEmpty() && edit.hidden == ch.fasrv.fanotes.ink.hiddenSectionPictureIds(ink.document))
-        // An edit of the extras only (title, edges) leaves the very same stroke list in place, so it is no undo step.
+        // An edit that moved no ink leaves the very same stroke list in place: its step holds no stroke.
         val before = ink.document
         val next = if (edit.moves.isEmpty() && edit.document.sourceHeight == before.sourceHeight && edit.document.sourceWidth == before.sourceWidth &&
             edit.document.strokes.size == before.strokes.size && edit.document.strokes == before.strokes) edit.document.copy(strokes = before.strokes) else edit.document
@@ -494,10 +495,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             val moves = pins + edit.textBoxMoves
             if (moves.isNotEmpty()) editor.afterSectionMoves(moves, next.sourceWidth, next.sourceHeight)
         }
-        if (pictureFree) ink.updateDocument(next) else ink.replace(next)
+        if (pictureFree) ink.pageStep(next) else { ink.replace(next); pageSteps.clear() }
         if (editor != null && boxesBefore != null) {
-            // Undo and redo of this ink step put the boxes back or move them again (one history per loaded page).
-            if (pictureFree) boxHistory().record(ink.undoStamp, boxesBefore, editor.fields)
+            // Undo and redo of this step put the boxes back or move them again.
+            if (pictureFree) pageSteps.add(ink.undoStamp, PageStep(pageSteps.now(before, boxesBefore), BoxSide.of(next, editor.fields), edit.turns), ink::holds)
             // The boxes are already on the new sheet: the sheet-grow rule must not move them a second time.
             rememberSheet(next)
         }
@@ -674,31 +675,25 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     }
 
     /**
-     * Dissolve and merge: every typed title that goes stays on the page as a text box; no room for those boxes, nothing
-     * changes. Opening a folded band moves ink, so that is an ink undo step (none with moved pictures). Otherwise there
-     * is no step: undo takes it back only while nothing else has happened.
+     * Dissolve and merge: every typed title that goes stays on the page as a text box, all in one undo step; no room for
+     * those boxes, nothing changes.
      */
     private fun takeBands(ink: InkSession, edit: SectionEdit?): Boolean {
         if (edit == null) return applySection(ink, null)
         val before = ink.document
         val titles = SectionTitles.taken(before, edit.document, sheets, sectionBoxSpans(before))
         if (!roomForTitles(titles)) return false
-        val stamp = ink.undoStamp
         val generation = ink.generation
         if (!applySection(ink, edit)) return false
-        val placed = placeTitles(titles)
-        if (ink.generation != generation) return true
-        val history = bandHistory()
-        if (ink.undoStamp != stamp) {
-            history.open = null
-            history.folded[ink.undoStamp] = FoldedBandStep(placed, pageState(ink))
-        } else {
-            history.open = OpenBandStep(before.extras["sections"], ink.document.extras["sections"], titles).also {
-                it.boxes = placed
-                it.state = pageState(ink)
-            }
+        val editor = boxes ?: return true
+        val made = SectionTitles.place(editor, ink.document, titles).values
+        if (made.isEmpty()) return true
+        if (ink.generation == generation) pageSteps[ink.undoStamp]?.let { step ->
+            val frame = SheetFrame(ink.document)
+            step.after = BoxSide.of(ink.document, editor.fields)
+            step.made = made.map { PageStep.Made(it, BoxPlace.of(it, frame)) }
         }
-        showHistory()
+        boxesChanged()
         return true
     }
 
@@ -708,44 +703,11 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         return false
     }
 
-    private fun placeTitles(titles: List<SectionTitle>): Map<String, NoteTextField> {
-        val editor = boxes ?: return emptyMap()
-        val sheet = session?.document ?: return emptyMap()
-        val placed = SectionTitles.place(editor, sheet, titles)
-        for (title in titles) placed[title.band]?.let { bandHistory().boxes[title.band] = TitleBox(it.id, title, sheet) }
-        if (placed.isNotEmpty()) boxesChanged()
-        return placed
-    }
-
-    private fun pageState(ink: InkSession) = SectionPageState.of(ink, boxes?.fields.orEmpty())
-
-    private fun bandHistory(): SectionBandHistory {
-        val key = session?.let { "$path#${it.generation}#$loadGeneration" }
-        if (bandHistory.key != key) bandHistory.reset(key)
-        return bandHistory
-    }
-
-    /** The undo and redo buttons; a dissolve without an ink step ends for good with the first other change. */
+    /** The undo and redo buttons. */
     private fun showHistory() {
-        val ink = session
-        val history = bandHistory()
-        history.open?.let { if (ink == null || it.state != pageState(ink)) history.open = null }
-        canUndo = ink?.canUndo == true || history.open?.takenBack == false
-        canRedo = ink?.canRedo == true || history.open?.takenBack == true
-    }
-
-    /** Takes a dissolve without an ink step back, or does it again: on the page as it is, and no stroke is touched. */
-    private fun switchBands(ink: InkSession, step: OpenBandStep) {
-        val history = bandHistory()
-        // Our own changes below are not "something else".
-        history.open = null
-        ink.updateDocument(SectionTitles.withStored(ink.document, if (step.takenBack) step.without else step.with))
-        if (step.takenBack) step.boxes = placeTitles(step.titles) else step.boxes.values.forEach { deleteTextField(it.id) }
-        step.takenBack = !step.takenBack
-        inkChanged(drawn = false)
-        step.state = pageState(ink)
-        history.open = step
-        showHistory()
+        canUndo = session?.canUndo == true
+        // While a hand rubs, the redo is set aside; a tap on it takes the rubbing back first (see [settle]), so it goes through.
+        canRedo = session?.let { it.canRedo || (it.redoSetAside && sheet?.handRubs == true) } == true
     }
 
     /** Menu entry "Insert subsection here": arms placing for a subsection. */
@@ -768,76 +730,73 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val edit = SectionOps.bodyRoom(ink.document, index, sheets, sectionBoxSpans(ink.document)) ?: return
         applySection(ink, edit)
     }
+    /** One order for everything: the ink session's steps. What else a step changed ([pageSteps]) goes back with it. */
     fun undo() {
         settle()
         // The hand gone, a note that changed on disk may be read again now.
         val ink = session?.takeUnless { loading } ?: return
-        showHistory()
-        val history = bandHistory()
-        history.open?.takeIf { !it.takenBack }?.let { switchBands(ink, it); return }
-        val stamp = ink.undoStamp
-        val now = ink.document
-        val bands = history.folded[stamp]
-        val untouched = bands != null && bands.state == pageState(ink)
-        if (!ink.undo()) return
-        // An undone section edit puts the text boxes it moved back as well (only their places; typing stays).
-        boxHistory().undo(stamp)?.let(::restoreBoxPlaces)
-        stepDone(ink, now)
-        inkChanged(drawn = false)
-        // Only a title box nobody has touched goes; any other stays, and its title then stands twice.
-        if (untouched) bands?.boxes?.values?.forEach { if (boxes?.field(it.id)?.asSeen() == it.asSeen()) deleteTextField(it.id) }
+        val from = ink.document
+        val step = pageSteps[ink.undoStamp]
+        if (ink.undo()) followStep(step, from, ink.document, back = true)
     }
+
     fun redo() {
         settle()
         val ink = session?.takeUnless { loading } ?: return
-        showHistory()
-        val history = bandHistory()
-        history.open?.takeIf { it.takenBack }?.let { switchBands(ink, it); return }
-        val now = ink.document
+        val from = ink.document
         if (!ink.redo()) return
-        val bands = history.folded[ink.undoStamp]
-        // Where bands go again, each typed title that has no box of its own any more gets one. A step before an open
-        // section was dissolved takes that band along too. A box whose text was changed since still stands for its title.
-        val left = SectionTitles.bands(ink.document)
-        val titles = SectionTitles.taken(now, ink.document, sheets, sectionBoxSpans(now))
-            .filter { title ->
-                val made = history.boxes[title.band]
-                val box = made?.let { boxes?.field(it.id) }
-                title.band !in left && (box == null || (made.title.text != title.text && box.text != title.text))
-            }
-            .map { title -> history.boxes[title.band]?.placeOn(ink.document)?.let { (x, y) -> title.copy(x = x, y = y) } ?: title }
-        // The bands stay while a title has no place to go. Deleting a box added or changed since makes room and keeps
-        // the redo, so the strokes behind this step are not lost to it.
-        if (!roomForTitles(titles)) { ink.undo(); return }
-        boxHistory().redo(ink.undoStamp)?.let(::restoreBoxPlaces)
-        stepDone(ink, now)
-        inkChanged(drawn = false)
-        val placed = placeTitles(titles)
-        if (bands != null) {
-            bands.boxes = bands.boxes + placed
-            bands.state = pageState(ink)
+        val step = pageSteps[ink.undoStamp]
+        val editor = boxes
+        // The bands stay while a title has no place to go. Deleting a box makes room and keeps the redo, so the strokes
+        // behind this step are not lost to it.
+        if (step != null && editor != null && editor.fields.size + step.made.count { editor.field(it.id) == null } > ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_LIMIT) {
+            ink.undo()
+            sectionSay(t(R.string.section_title_no_room, ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_LIMIT))
+            return
         }
+        followStep(step, from, ink.document, back = false)
     }
 
-    /** After an undo or redo that left the page [before]: titles typed since stay, and the sheet did not grow under the pen. */
-    private fun stepDone(ink: InkSession, before: InkDocument) {
-        ink.updateDocument(SectionTitles.retitled(ink.document, before))
-        if (!isPdf) rememberSheet(ink.document)
-    }
-
-
-    private fun boxHistory(): ch.fasrv.fanotes.desk.SectionTextBoxHistory {
-        val key = session?.let { "$path#${it.generation}#$loadGeneration" }
-        if (boxHistory.key != key) boxHistory.reset(key)
-        return boxHistory
-    }
-
-    private fun restoreBoxPlaces(places: Map<String, ch.fasrv.fanotes.desk.SectionTextBoxHistory.Place>) {
-        val editor = boxes ?: return
-        if (isPdf) return
-        editor.withPlaces(places)
-        // The places belong to the sheet the undo or redo brings back: the sheet-grow rule must not move them again.
-        session?.document?.let(::rememberSheet)
+    /**
+     * The ink went from the page [from] to [to]: the text boxes go along. Only their places; what is typed in them stays. A box
+     * the step made for a title goes with an undo while nobody has touched it (any other stays, and its title then stands
+     * twice), and a redo brings the very same box back, so that the steps after it still know it.
+     */
+    private fun followStep(step: PageStep?, from: InkDocument, to: InkDocument, back: Boolean) {
+        val editor = boxes?.takeIf { !isPdf }
+        if (editor != null) {
+            val left = SheetFrame(from)
+            val frame = SheetFrame(to)
+            val now = editor.fields
+            var spare = emptyList<String>()
+            if (step == null) {
+                if (left != frame) editor.withBoxes(now.map { placedOn(it, BoxPlace.of(it, left), frame) })
+            } else if (back) {
+                spare = step.made.filter { made -> editor.field(made.id)?.let { made.untouched(it, left) } == true }.map { it.id }
+                val side = pageSteps.now(from, now)
+                val places = step.boxes(now, side, back = true, to)
+                step.made = step.made.map { made -> editor.field(made.id)?.let { made.seen(it, left) } ?: made }
+                step.after = side
+                editor.withBoxes(places.fields)
+                // A box dragged out of the section this folds again is not folded away with it; one that goes now is nowhere.
+                session?.updateDocument(ch.fasrv.fanotes.ink.withFolded(to, places.folds - spare.toSet(), emptyMap()))
+                spare.forEach { if (selectedTextField == it) selectedTextField = null; editor.delete(it) }
+                step.before = places.side
+                pageSteps.left(places.side)
+            } else {
+                val side = pageSteps.now(from, now)
+                val places = step.boxes(now, side, back = false, to)
+                step.before = side
+                editor.withBoxes(places.fields)
+                session?.updateDocument(ch.fasrv.fanotes.ink.withFolded(to, places.folds, emptyMap()))
+                for (made in step.made) editor.putBack(placedOn(made.last, made.place, frame))
+                step.after = BoxSide.of(session?.document ?: to, editor.fields, places.side)
+                pageSteps.left(step.after)
+            }
+            // The boxes are on this sheet already: the sheet-grow rule must not move them again.
+            rememberSheet(to)
+        }
+        inkChanged(drawn = false)
     }
 
     /**

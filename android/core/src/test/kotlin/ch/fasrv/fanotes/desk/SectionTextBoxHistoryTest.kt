@@ -32,18 +32,18 @@ class SectionTextBoxHistoryTest {
             val result = run(sectionTextBoxSpans(fields, doc.sourceWidth, doc.sourceHeight))
             session.updateDocument(result.document)
             val moved = noteTextFieldsAfterSectionMoves(fields, result.textBoxMoves, result.document.sourceWidth, result.document.sourceHeight)
-            history.record(session.undoStamp, fields, moved)
+            history.record(session, fields, result)
             fields = moved
             return result
         }
 
         fun undo() {
             val stamp = session.undoStamp
-            if (session.undo()) history.undo(stamp)?.let { fields = noteTextFieldsWithPlaces(fields, it) }
+            if (session.undo()) history.undo(stamp, session, fields)?.let { fields = noteTextFieldsWithPlaces(fields, it) }
         }
 
         fun redo() {
-            if (session.redo()) history.redo(session.undoStamp)?.let { fields = noteTextFieldsWithPlaces(fields, it) }
+            if (session.redo()) history.redo(session.undoStamp, session, fields)?.let { fields = noteTextFieldsWithPlaces(fields, it) }
         }
 
         fun type(id: String, text: String) {
@@ -123,5 +123,67 @@ class SectionTextBoxHistoryTest {
         val list = listOf(box)
         assertSame(list, noteTextFieldsWithPlaces(list, mapOf("a" to SectionTextBoxHistory.Place(0.5, null))), "same places: the same list")
         assertSame(list, noteTextFieldsWithPlaces(list, mapOf("gone" to SectionTextBoxHistory.Place(0.1, null))), "a box deleted since stays deleted")
+    }
+
+    /** A section insert is undone, [act] changes the boxes (while a palm rubs, or without one), then redo and undo as on the tablet. */
+    private fun aroundARedo(palm: Boolean, told: Boolean = false, act: App.() -> Unit): Triple<App, List<NoteTextField>, List<NoteTextField>> {
+        val app = app()
+        app.edit { boxes -> insertSectionWithPictures(app.session.document, 0.5, textBoxes = boxes) }
+        val inserted = app.session.document.strokes
+        app.undo()
+        val ink = app.session.document.strokes
+        if (palm) {
+            app.session.beginErase()
+            assertTrue(app.session.eraseSamples(listOf(StrokePoint(0.3, 0.3, 0.0, 0.5, 0.0, 0.0, "touch")), 12.0, "2026-01-01T00:00:01.000Z"))
+        }
+        app.act()
+        if (told) app.session.dropSetAsideRedo()
+        if (palm) assertTrue(app.session.cancelErase("2026-01-01T00:00:02.000Z"))
+        assertEquals(ink, app.session.document.strokes)
+        assertEquals(!told, app.session.canRedo)
+        app.redo()
+        assertEquals(if (told) ink else inserted, app.session.document.strokes)
+        val redone = app.fields
+        if (!told) app.undo()
+        assertEquals(ink, app.session.document.strokes)
+        return Triple(app, redone, app.fields)
+    }
+
+    /** The tablet does not tell the session that a box changed while a palm rubbed: the redo that comes back may not cost any text or box. */
+    @Test
+    fun aRedoThatOutlivesAPalmKeepsTheBoxesChangedAddedAndDeletedMeanwhile() {
+        val added = NoteTextField(id = "tf-new", page = 1, x = 0.1, y = 0.8, width = 0.3, text = "neu", fontSize = 16)
+        val acts = listOf<Pair<String, App.() -> Unit>>(
+            "text" to { type("tf-below", "geändert") },
+            "size" to { fields = fields.map { if (it.id == "tf-below") it.copy(x = 0.2, width = 0.6, fontSize = 24) else it } },
+            "added" to { fields = fields + added },
+            "deleted" to { fields = fields.filter { it.id != "tf-below" } },
+            "all" to { type("tf-above", "geändert"); fields = fields.filter { it.id != "tf-below" } + added },
+        )
+        for ((name, act) in acts) {
+            val wanted = app().apply(act).fields
+            val (_, redone, undone) = aroundARedo(palm = true, act = act)
+            fun List<NoteTextField>.placeless() = map { it.copy(y = 0.0, aspect = null) }
+            assertEquals(wanted.placeless(), redone.placeless(), "$name, redo")
+            assertPlaced(wanted, undone, "$name, undo")
+            assertEquals(aroundARedo(palm = false, act = act).let { it.second to it.third }, redone to undone, "$name: as without a palm")
+        }
+    }
+
+    private fun assertPlaced(wanted: List<NoteTextField>, now: List<NoteTextField>, what: String) {
+        fun List<NoteTextField>.places() = map { listOf(it.id, it.text, it.x, it.width, Math.round(100 * it.y * (it.aspect ?: (1273.0 / 900.0)))) }
+        assertEquals(wanted.places(), now.places(), what)
+    }
+
+    /** A box moved meanwhile keeps that move, with a palm as without one; told of the change, the session has no redo left. */
+    @Test
+    fun aBoxMovedWhileAPalmRubsStaysWhereTheUserPutIt() {
+        val act: App.() -> Unit = { fields = fields.map { if (it.id == "tf-below") it.copy(y = 0.9) else it } }
+        assertEquals(aroundARedo(palm = false, act = act).let { it.second to it.third }, aroundARedo(palm = true, act = act).let { it.second to it.third })
+        val wanted = app().apply(act).fields
+        assertPlaced(wanted, aroundARedo(palm = true, act = act).third, "undo")
+        val (_, redone, undone) = aroundARedo(palm = true, told = true, act = act)
+        assertEquals(wanted, redone)
+        assertEquals(wanted, undone)
     }
 }

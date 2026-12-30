@@ -103,6 +103,33 @@ class NoteTextFieldEditor(payload: JsonValue.Obj) {
     /** An undo or redo of a section edit: the places ([SectionTextBoxHistory]) by id; text typed since stays. */
     fun withPlaces(places: Map<String, SectionTextBoxHistory.Place>): Boolean = set(noteTextFieldsWithPlaces(fields, places))
 
+    /**
+     * An undo or redo of a page step gave boxes other places. Matched by id; page, x, y with its basis and width are taken from
+     * [next], and nothing else: text and style stay, no box comes or goes, one [next] does not know (typed or arrived since)
+     * stays as it is, and so does one whose new place is none. Side-page boxes and form fields are never moved. Like
+     * [afterGrow] nothing is stamped: a move alone must never look newer than text typed elsewhere.
+     */
+    fun withBoxes(next: List<NoteTextField>): Boolean {
+        val places = next.associateBy { it.id }
+        return set(fields.map { field ->
+            val at = places[field.id]
+            if (at == null || field.side || field.form != null || at.side || at.form != null || !noteTextFieldPlaceValid(at)) field
+            else field.copy(page = at.page, x = at.x, y = at.y, width = at.width, aspect = at.aspect)
+        })
+    }
+
+    /**
+     * A redo brings back a box its undo had deleted: the same box (id, text, place), newer than its tombstone, so that no
+     * other device deletes it again. False, and nothing changes, when it is there already or the note is full
+     * ([NOTE_TEXT_FIELD_LIMIT]): the caller has to say so, the box is not back then.
+     */
+    fun putBack(field: NoteTextField, now: Long = System.currentTimeMillis()): Boolean {
+        if (full || field(field.id) != null) return false
+        val dead = tombstones.firstOrNull { it.id == field.id }?.deletedAt ?: 0L
+        tombstones = tombstones.filter { it.id != field.id }
+        return set(fields + field.copy(updatedAt = maxOf(now, dead + 1, (field.updatedAt ?: 0L) + 1)))
+    }
+
     /** Writes the boxes and tombstones into [payload] (an empty list removes its key, as the desktop does). */
     fun writeInto(payload: JsonValue.Obj) {
         val written = writeNoteTextFieldsAndTombstones(payload, fields, tombstones)

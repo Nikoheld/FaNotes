@@ -148,7 +148,7 @@ class SectionEditorTest {
     }
 
     @Test
-    fun titleAndEdgesAreExtrasOnlyAndLeaveNoUndoStep() {
+    fun titleAndEdgesMoveNoInkAndAreOneUndoStepEach() {
         val editor = open("Extras", bodyDoc())
         val strokes = editor.session!!.document.strokes
         editor.setSectionTitle("a", "  Zellen ")
@@ -157,7 +157,13 @@ class SectionEditorTest {
         assertTrue(doc.strokes === strokes)
         assertEquals("Zellen", sectionBands(doc).first { it.id == "a" }.title)
         assertEquals(0.8, sectionBands(doc).first { it.id == "b" }.right, 1e-9)
+        assertEquals(2, editor.session!!.undoDepth)
+        editor.undo()
+        assertEquals("Zellen", sectionBands(editor.session!!.document).first { it.id == "a" }.title)
+        editor.undo()
         assertFalse(editor.canUndo)
+        assertTrue(editor.session!!.document.strokes === strokes)
+        assertFalse(sectionBands(editor.session!!.document).any { it.title == "Zellen" })
     }
 
     @Test

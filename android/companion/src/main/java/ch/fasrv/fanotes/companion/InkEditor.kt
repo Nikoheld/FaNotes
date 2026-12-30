@@ -1001,8 +1001,14 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         showWholeWidthAgain()
     }
 
-    /** The page is about to change under a finger that rubs: nobody knows yet whether it is a palm, so what it took comes back. */
-    fun takeBackRubbing() { if (erasing && penPointer < 0) cancelInk() }
+    /** A finger or a palm rubs: [takeBackRubbing] would bring back all it took. */
+    val handRubs: Boolean get() = erasing && penPointer < 0
+
+    /**
+     * The page is about to change under a hand that rubs. A finger's may be a palm's: what it took comes back. A pen means it:
+     * what it took so far is a finished step, and it goes on with another one.
+     */
+    fun takeBackRubbing() { if (erasing) { if (penPointer < 0) cancelInk() else session.beginErase() } }
 
     private fun scheduleSettle() {
         removeCallbacks(settleCache)

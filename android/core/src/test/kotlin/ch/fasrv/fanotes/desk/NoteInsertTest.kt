@@ -150,6 +150,55 @@ class NoteInsertTest {
         assertEquals(result.document.strokes, session.document.strokes)
     }
 
+    /** As the tablet does it (NoteInsertFlow.beforeUndo/afterRedo): the insert is undone, a palm rubs, a box changes meanwhile, redo, undo. */
+    @Test
+    fun aRedoThatOutlivesAPalmKeepsTheBoxesChangedAddedAndDeletedMeanwhile() {
+        fun JsonValue.Obj.edit(change: (MutableList<JsonValue.Obj>) -> Unit) = (deepCopy() as JsonValue.Obj).also { next ->
+            val all = boxes(next).toMutableList(); change(all)
+            next.put("textFields", (parseJson("""{"l":[${all.joinToString(",") { it.stringify() }}]}""") as JsonValue.Obj).array("l")!!)
+        }
+        val acts = listOf<Pair<String, (JsonValue.Obj) -> JsonValue.Obj>>(
+            "text" to { it.edit { all -> all[0] = payload(box("a", 0.5, "geändert")) } },
+            "moved" to { it.edit { all -> all[0] = payload(box("a", 0.62)) } },
+            "added" to { it.edit { all -> all += payload(box("neu", 0.8, "neu")) } },
+            "deleted" to { it.edit { all -> all.removeAt(0) } },
+            "all" to { it.edit { all -> all[1] = payload(box("b", 0.7, "geändert")); all.removeAt(0); all += payload(box("neu", 0.8, "neu")) } },
+        )
+        fun List<JsonValue.Obj>.plain() = map { b -> listOf(b.string("id"), b.string("text"), Math.round(1e6 * b.double("x")!!), Math.round(1e6 * b.double("width")!!)) }
+        for ((name, act) in acts) {
+            val target = note("Ziel\n\n<!-- fanotes-ink:z -->\n", page(stroke(900.0, 1273.0)), """{"textFields":[${box("a", 0.5)},${box("b", 0.3)}]}""")
+            val result = insertNote(target, note("Quelle", page(stroke(100.0, 1273.0)), """{"textFields":[${box("a", 0.2, "Teil")}]}"""), ::height)
+            val session = InkSession(target.document)
+            val history = NoteInsertHistory()
+            session.updateDocument(result.document)
+            history.record(session.undoStamp, result.placed)
+            val (text, bare) = withoutInsertedNote(result.markdown, result.payload, result.placed)
+            assertTrue(session.undo()); history.undone()
+
+            session.beginErase()
+            assertTrue(session.eraseSamples(listOf(session.document.strokes[0].points[0]), 12.0, now), name)
+            val changed = act(bare)
+            assertTrue(session.cancelErase(now), name)
+            val before = session.document
+            assertTrue(session.redo(), name)
+            assertEquals(result.document.strokes, session.document.strokes)
+            val placed = history.redoable(session.undoStamp)!!
+            val (again, joined) = withInsertedNoteAgain(text, changed, placed, sheetOf(before), sheetOf(session.document))
+            history.redone()
+            assertEquals(result.markdown, again)
+            val own = boxes(joined).filter { it.string("id") !in placed.boxIds }
+            assertEquals(boxes(changed).plain(), own.plain(), "$name, redo")
+            boxes(changed).zip(own) { was, now -> assertEquals(boxTop(was, before), boxTop(now, session.document), 1e-6, "$name: in its place on the paper") }
+            assertEquals(listOf("Teil"), boxes(joined).filter { it.string("id") in placed.boxIds }.map { it.string("text") })
+
+            val (last, left) = withoutInsertedNote(again, joined, placed, sheetOf(session.document))
+            assertTrue(session.undo())
+            assertEquals(text, last)
+            assertEquals(boxes(changed).plain(), boxes(left).plain(), "$name, undo")
+            boxes(changed).zip(boxes(left)) { was, now -> assertEquals(boxTop(was, before), boxTop(now, session.document), 1e-6, "$name, undo: in its place") }
+        }
+    }
+
     @Test
     fun aNoteWithTextOnlyIsOneUndoStepToo() {
         val target = note("Ziel")

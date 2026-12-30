@@ -880,6 +880,7 @@ export type UnsavedReason = 'vault-missing' | 'read-only' | 'disk-full' | 'offli
 export type UnsavedReport = {
   /** `saving`: the saves still run; a snapshot for the case that they never end. */
   stage?: 'saving' | 'failed'
+  waitingForInsert?: boolean
   quiet?: boolean
   activePath?: string | null
   /** `base`: the text the note had on disk before the edit (unknown for a note whose tab is closed). `unsaved: false`: only context for the note's unsaved ink. */
