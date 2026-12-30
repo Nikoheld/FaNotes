@@ -5,7 +5,7 @@ import { parseNoteTextFields, parseNoteTextFieldTombstones, type NoteTextField, 
 import { parseAnnotations, payloadHoldsPlacedText, type NoteAnnotation } from '../../electron/noteAnnotation.mjs'
 import { parseOfficeSource, type OfficeSource } from '../../electron/officeSource.mjs'
 import { famdIsDamaged } from '../../electron/famdDamage.mjs'
-import { newerFamd } from '../../electron/famdOwner.mjs'
+import { newerFamd, unknownFamdHeader } from '../../electron/famdOwner.mjs'
 import { parsePageStats, type PageStats } from './pageStats'
 import { isPaperStyle } from './paperStyles'
 import { isZeroedFile } from './zeroedFile'
@@ -204,6 +204,14 @@ const syncTextEncoder = new TextEncoder()
 /** A note file whose body can carry a `.famd` payload. PDF bytes are not notes. */
 export const isFamdSyncPath = (path: string) => /\.(?:md|markdown|famd)$/iu.test(path)
 
+/** As `parseFamd`, but one of a later version is a file without a payload for this one, and no error. */
+const readOrLater = (text: string) => {
+  try { return parseFamd(text) } catch (error) {
+    if (newerFamd(text)) return { markdown: text, payload: null }
+    throw error
+  }
+}
+
 /**
  * Bytes that decide whether a note changed for sync.
  * A file without page statistics is returned untouched, so a vault that never
@@ -212,7 +220,7 @@ export const isFamdSyncPath = (path: string) => /\.(?:md|markdown|famd)$/iu.test
 export const canonicalSyncBytes = (path: string, bytes: Uint8Array): Uint8Array => {
   if (!isFamdSyncPath(path)) return bytes
   const text = syncTextDecoder.decode(bytes)
-  const parsed = parseFamd(text)
+  const parsed = readOrLater(text)
   if (!parsed.payload?.pageStats) return bytes
   const { pageStats: _pageStats, ...rest } = parsed.payload
   return syncTextEncoder.encode(serializeFamd(parsed.markdown, rest, famdEncodingForSave(text)))
@@ -222,7 +230,7 @@ export type NoteSyncKind = 'present' | 'blank' | 'unreadable'
 
 const IDENTITY_STAMP = '1970-01-01T00:00:00.000Z'
 
-export const headerLooksStored = (text: string) => text.includes('fanotes-famd:v1') || text.includes('fanotes-famd:v2')
+export const headerLooksStored = (text: string) => text.includes('fanotes-famd:v1') || text.includes('fanotes-famd:v2') || unknownFamdHeader(text)
 
 /**
  * True when the ink object, including packed strokes and collapsed sections, holds marks.
@@ -358,6 +366,9 @@ export const famdBytesDamaged = (bytes: Uint8Array, companion: boolean): boolean
   return famdIsDamaged(text, { parseFamd, companion })
 }
 
+/** Without a payload this version can read. One of a later version is whole: it goes from device to device byte for byte, and nothing is put in its place. */
+const unread = (text: string): NoteSyncKind => (newerFamd(text) ? 'present' : 'unreadable')
+
 /** Blank means no prose and no ink. A truncated famd, and any file with zeros for its content, is unreadable and must not be uploaded. */
 export const noteSyncKind = (path: string, bytes: Uint8Array): NoteSyncKind => {
   if (!bytes.byteLength) return 'blank'
@@ -373,16 +384,16 @@ export const noteSyncKind = (path: string, bytes: Uint8Array): NoteSyncKind => {
   try {
     if (isActiveV2(text)) {
       const payload = payloadFromParsed(readV2Payload(text) as Partial<FamdPayload>)
-      if (!payload) return 'unreadable'
+      if (!payload) return unread(text)
       const markdown = stripFamdPayload(text).trim()
       if (!markdown && !inkHasMarks(payload) && !textFieldsHaveText(payload)) return 'blank'
       return 'present'
     }
   } catch {
-    return 'unreadable'
+    return unread(text)
   }
   const parsed = parseFamd(text)
-  if (headerLooksStored(text) && !parsed.payload) return 'unreadable'
+  if (headerLooksStored(text) && !parsed.payload) return unread(text)
   const markdown = parsed.markdown.trim()
   if (!markdown && !inkHasMarks(parsed.payload) && !textFieldsHaveText(parsed.payload)) return 'blank'
   return 'present'
@@ -399,7 +410,7 @@ export const identitySyncBytes = (path: string, bytes: Uint8Array): Uint8Array |
   if (isMetaJsonPath(path)) return bytes.byteLength ? canonicalMetaBytes(bytes) ?? bytes : bytes
   if (!isFamdSyncPath(path)) return bytes
   const text = syncTextDecoder.decode(bytes)
-  const parsed = parseFamd(text)
+  const parsed = readOrLater(text)
   if (!parsed.payload) return canonicalSyncBytes(path, bytes)
   return syncTextEncoder.encode(identityText(parsed.markdown, parsed.payload, famdEncodingForSave(text)))
 }
@@ -434,12 +445,13 @@ const judgeFamdBytes = (bytes: Uint8Array, withCanonical: boolean): NoteJudgemen
   let parsed: ReturnType<typeof parseFamd>
   try {
     text = syncTextDecoder.decode(bytes)
-    parsed = parseFamd(text)
+    parsed = readOrLater(text)
   } catch (error) {
     // Only a damaged v2 payload (or a text too long for a string) gets here; a damaged v1 payload parses as "none".
     return { kind: 'unreadable', identity: null, canonical: bytes, canonicalError: error }
   }
   const { markdown, payload } = parsed
+  if (!payload && newerFamd(text)) return { kind: 'present', identity: bytes, canonical: bytes }
   if (!payload) return headerLooksStored(text) ? { kind: 'unreadable', identity: null, canonical: bytes } : { kind: markdown.trim() ? 'present' : 'blank', identity: bytes, canonical: bytes }
   const encoding = famdEncodingForSave(text)
   const result: NoteJudgement = {

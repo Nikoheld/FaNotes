@@ -873,7 +873,8 @@ export function PdfNoteView({
     const seen = pdfFrameMemory.get(was.path)
     if (seen) pdfFrameMemory.set(path, seen)
     pdfFrameMemory.delete(was.path)
-    if (pdfFrameStored.delete(was.path)) pdfFrameStored.add(path)
+    // Told again under its new name.
+    pdfFrameStored.delete(was.path)
   }, [noteName, path])
   useLayoutEffect(() => {
     const known = knownPdfFrame(path, frameMode)
@@ -1863,8 +1864,8 @@ export function PdfNoteView({
     })
     return () => { alive = false }
   }, [legacyFrame, pdf, sizesRead])
-  // A PDF with a page of its own /Rotate is where the two ink frames differ: record the note's frame once, so a
-  // note that is blank today is not read as an old one the moment its first stroke is saved.
+  // A PDF with a page of its own /Rotate is where the two ink frames differ: the app is told the frame once and writes it with
+  // the first stroke, so a note that is blank today is not read as an old one then. Looking at a PDF writes nothing.
   useEffect(() => {
     if (!pdf || !frame || !recordFrame || frameMode !== 'note' || inputDisabled || pdfFrameStored.has(path) || typeof window.fanotes?.resolvePdfFrame !== 'function') return undefined
     let alive = true
@@ -1879,7 +1880,7 @@ export function PdfNoteView({
       }
       if (!alive || !pdfHasOwnRotation(pages)) return
       pdfFrameStored.add(path)
-      await window.fanotes.resolvePdfFrame!(path, frame)
+      await window.fanotes.resolvePdfFrame!(path, frame, true)
     })().catch(() => { pdfFrameStored.delete(path) })
     return () => { alive = false }
   }, [frame, frameMode, inputDisabled, path, pdf, recordFrame])

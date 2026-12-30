@@ -73,7 +73,9 @@ export const listSearchDocuments = (tree: VaultEntry[], storyStamp?: (path: stri
       if (storyStamp) sources.push({ path, title: titleOf(path), kind: 'story', fingerprint: `story:${fp(entry)}|${storyStamp(path)}`, modifiedAt })
     } else if (extension === 'pdf' || extension === 'md' || extension === 'markdown') {
       const companion = files.get(`${stemOf(path)}.famd`)
-      sources.push({ path, title: titleOf(path), kind: extension === 'pdf' ? 'pdf' : 'note', fingerprint: `${fp(entry)}|${fp(companion)}`, modifiedAt })
+      // Whose the `.famd` is changes with the other note or PDF of the name.
+      const fellows = companion ? (extension === 'pdf' ? ['md', 'markdown'] : ['pdf']).map((other) => files.get(`${stemOf(path)}.${other}`)).filter(Boolean).map((other) => `|${fp(other)}`).join('') : ''
+      sources.push({ path, title: titleOf(path), kind: extension === 'pdf' ? 'pdf' : 'note', fingerprint: `${fp(entry)}|${fp(companion)}${fellows}`, modifiedAt })
     } else if (extension === 'famd') {
       const stem = stemOf(path)
       if (files.has(`${stem}.pdf`) || files.has(`${stem}.md`) || files.has(`${stem}.markdown`)) continue

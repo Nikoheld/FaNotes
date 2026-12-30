@@ -1,5 +1,11 @@
 # Änderungsverlauf
 
+## 2026.12.2-beta.9
+
+- When a PDF and a note have the same name, typing, renaming, moving or deleting the note no longer takes the PDF's handwriting. Update FaNotes on all your devices: an older version still takes the handwriting. (#2430)
+- Typing in a note that has the same name as a PDF no longer moves the PDF's handwriting into the note. (#2493)
+- Converting handwritten formulas makes fewer mistakes with roots, fractions, minus signs and the digit 5. (#2494)
+
 ## 2026.12.2-beta.8
 
 - Notes and folders with characters like "?" or ":" in their name now sync to Windows. Your other devices keep the original name. (#2489)

@@ -46,6 +46,11 @@ const converted = async (name, whose, archive) => {
 await converted('Schon', 'unclear', 'Schon.fanote')
 await converted('Fach/Schon', 'unclear', 'Fach/Schon (PDF).fanote')
 await converted('Eigen', 'note', 'Eigen.fanote')
+// A picture pasted on the PDF and nothing drawn: a line in front of the payload is all there is.
+await converted('SchonBild', 'unclear', 'SchonBild.fanote')
+fs.writeFileSync(inVault('SchonBild.famd'), '<!-- fanotes-worksheet:bild-1 -->\n')
+make('PapierBild', 'pdf')
+fs.writeFileSync(inVault('PapierBild.famd'), serializeFamd('<!-- fanotes-worksheet:bild-2 -->\n', { ...emptyFamdPayload(), pdfFrame: 2 }))
 fs.writeFileSync(inVault('Fremd.fanote'), 'no archive')
 make('Fremd', 'unclear', false)
 // What a power cut leaves of a file, of a note alone and beside a PDF.
@@ -70,8 +75,8 @@ try {
     const info = await ask(name)
     ok(`${name}: ${withFamd ? 'its handwriting goes along' : 'the handwriting of the other file stays'}`, info?.outcome === outcome && info.withFamd === withFamd, JSON.stringify(info))
   }
-  for (const name of ['Papier', 'Fach/Papier']) { await is(`${name}.md`, 'pdf', false); await is(`${name}.pdf`, 'pdf', true) }
-  for (const name of ['Schon', 'Fach/Schon']) await is(`${name}.md`, 'pdf-not-here', false)
+  for (const name of ['Papier', 'Fach/Papier', 'PapierBild']) { await is(`${name}.md`, 'pdf', false); await is(`${name}.pdf`, 'pdf', true) }
+  for (const name of ['Schon', 'Fach/Schon', 'SchonBild']) await is(`${name}.md`, 'pdf-not-here', false)
   ok('Eigen.md: beside a converted PDF, but its own', await ask('Eigen.md') === null)
   ok('Fremd.md: nobody can read the archive beside it, so nothing is sent', (await ask('Fremd.md'))?.outcome === 'unreadable', JSON.stringify(await ask('Fremd.md')))
   await is('Heft.md', 'note', true)

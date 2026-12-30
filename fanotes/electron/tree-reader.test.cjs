@@ -216,6 +216,12 @@ test('a note that got a numbered name in the conversion keeps its old path in th
       return Object.fromEntries(folder.children.map((entry) => [entry.relativePath, entry.formerPaths]))
     }
     assert.deepEqual(await listed({ 'Mathe/X.md': 'Mathe/X (2).fanote', 'Weg.md': 'Weg (2).fanote' }), { 'Mathe/X.md': undefined, 'Mathe/X (2).md': ['Mathe/X.md'] })
+    // An old file has the archive's name: it cannot be opened yet. A tab learns what it waits for, a link leads nowhere.
+    fs.writeFileSync(path.join(root, 'Mathe', 'X (2).md'), 'anders')
+    assert.deepEqual(await listed({ 'Mathe/X.md': 'Mathe/X (2).fanote' }), { 'Mathe/X.md': undefined, 'Mathe/X (2).fanote': undefined, 'Mathe/X (2).md': undefined })
+    const [folder] = applyFormerPaths(await reader().readTreeDirectory(root, root), await readFormerPaths(root))
+    assert.deepEqual(folder.children.map((entry) => entry.waitingPaths).filter(Boolean), [['Mathe/X.md']])
+    fs.rmSync(path.join(root, 'Mathe', 'X (2).md'))
     // A crafted or damaged file leads to nothing the tree does not show, and never to a note of another kind.
     for (const aliases of [{ 'Mathe/X.pdf': 'Mathe/X.fanote', 'A.md': '.fanotes/geheim.fanote', 'B.md': '../X.fanote', 'C.md': 7, 'D.exe': 'Mathe/X.fanote' }, 'kein JSON', '[]', '{"aliases":null}']) {
       assert.deepEqual(await listed(aliases), { 'Mathe/X.md': undefined, 'Mathe/X (2).md': undefined }, JSON.stringify(aliases))

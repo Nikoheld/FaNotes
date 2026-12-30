@@ -264,7 +264,12 @@ try {
       const wanted = await one.files()
       await settle(one, two)
       for (const d of [one, two]) {
-        assert.deepEqual(await d.files(), wanted, d.name)
+        // Another PDF has the name of a trashed one: nobody else has the old handwriting here, so it is kept as one conflict copy
+        // (docs/FANOTE_FORMAT.md 11.6), never on the new PDF. Renamed, it is with the new name already, and there is no copy.
+        const copies = (await d.files()).filter((path) => /Blatt \(Konflikt [0-9a-f]{8}\)\.famd$/u.test(path))
+        assert.equal(copies.length, again && !next && kind !== 'a note' ? 1 : 0, d.name)
+        for (const copy of copies) assert.ok((await d.text(copy)).includes('Tinte alt'), d.name)
+        assert.deepEqual((await d.files()).filter((path) => !copies.includes(path)), wanted, d.name)
         if (again) for (const path of paths) assert.equal(await d.text(path), path.endsWith('.pdf') ? pdf('neu') : NEW_NOTE)
       }
       assert.equal(one.engine.state.gone, undefined, 'the mark ends with the upload')

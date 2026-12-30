@@ -42,7 +42,7 @@ internal class FamdName(
     val awaited: Boolean,
     val pdfAwaited: Boolean,
     val answer: FamdOwner,
-    /** The `.famd` holds handwriting, boxes, highlights, annotations or links. */
+    /** The `.famd` holds handwriting, boxes, highlights, annotations, links or pasted pictures. */
     val holdsMarks: Boolean,
 ) {
     /** Converting and importing leave all files of the name as they are. */
@@ -122,7 +122,8 @@ private fun famdFacts(io: VaultIo, path: String): FamdFacts = readable(path) {
         ids = inkLines(text) + listOfNotNull(ink?.string("id")),
         pdfFrame = ch.fasrv.fanotes.ink.pdfFrameMarker(payload) != null,
         pdfLayout = ink?.get("pdfLayout") is JsonValue.Obj,
-        marks = documentHasMarks(famd.document) || filled("textFields") || filled("noteLinks") || annotations || PDF_MARKS_COMMENT in text,
+        marks = documentHasMarks(famd.document) || filled("textFields") || filled("noteLinks") || annotations || PDF_MARKS_COMMENT in text ||
+            ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(text).isNotEmpty(),
     )
 }
 
@@ -139,9 +140,10 @@ private fun isTypedArchive(io: VaultIo, path: String): Boolean =
  * The files of the name of [path] (any file of the name, existing or not) and whose its `.famd` is. [awaited] are vault
  * paths that are on their way (a download that waits); a write that was cut off counts too. With [onlyAsked], null where
  * 11.3 does not ask: no text note has the name of a PDF or of a `.famd` made on a PDF. Then nothing is read but, for a
- * text note with a `.famd` and no PDF, that file (only it says whether it was made on one).
+ * text note with a `.famd` and no PDF, that file (only it says whether it was made on one). A page layout says so too where
+ * [layoutAsks]; a share asks as the computer and the web app do, by the `pdfFrame` alone.
  */
-internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = emptyList(), onlyAsked: Boolean = false): FamdName? {
+internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = emptyList(), onlyAsked: Boolean = false, layoutAsks: Boolean = false): FamdName? {
     val normalized = path.trim('/')
     val folder = parentOf(normalized)
     val key = stemKey(normalized)
@@ -174,7 +176,7 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
         if (named.isEmpty() && coming.none { extensionOf(it) in TEXT_ENDINGS }) return null
         if (pdf == null && !pdfAwaited) {
             if (famd == null || named.none { extensionOf(it) != FANOTE_EXTENSION }) return null
-            val made = runCatching { famdFacts(io, famd).pdfFrame }.getOrDefault(false)
+            val made = runCatching { famdFacts(io, famd).let { it.pdfFrame || layoutAsks && it.pdfLayout } }.getOrDefault(false)
             if (!made) return null
         }
     }
@@ -212,11 +214,25 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     // Without a text note and without a PDF the .famd is a note of its own.
     if (texts.isEmpty()) return if (pdf == null) note(4, famd!!) else pdfGets(4)
     if (facts.pdfFrame && (typedText(facts.text).isEmpty() || pdf == null)) return pdfGets(5)
-    if (pdf == null) return note(6, texts.first())
+    // Made on a PDF that is not here yet, and nobody announced it: the same answers as with the PDF, never the note's.
+    if (pdf == null && !facts.pdfLayout) return note(6, texts.first())
     if (typedText(facts.text).isNotEmpty()) return unclear(7)
     if (typed.any { it.isEmpty() }) return unclear(8)
     if (facts.pdfLayout) return pdfGets(9)
     return unclear(10)
+}
+
+/** [text] without the lines that name a drawing, but for those in [keep]. As it is when there is none to take out. */
+internal fun withoutInkLines(text: String, keep: Collection<String>): String =
+    if (inkLines(text).all { it in keep }) text else INK_LINES.replace(text) { if (it.groupValues[1] in keep) it.value else "" }.trimEnd()
+
+/** The bytes [famd] name the drawing the text [note] names: the claim of 11.3 step 3, without a look at any other file. */
+internal fun plainlyClaimedBy(note: ByteArray?, famd: ByteArray): Boolean {
+    val id = inkLines(note?.decodeToString() ?: return false).firstOrNull() ?: return false
+    val line = "fanotes-ink:$id".encodeToByteArray()
+    val at = (0..famd.size - line.size).firstOrNull { from -> line.indices.all { famd[from + it] == line[it] } } ?: return false
+    val next = famd.getOrNull(at + line.size)?.toInt()?.toChar() ?: return false
+    return !next.isLetterOrDigit() && next != '_' && next != '-'
 }
 
 /** Whose `.famd` of the name of [path] is (11.3). */
