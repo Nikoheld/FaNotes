@@ -4108,7 +4108,7 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
   const inkJson = ink !== undefined && typeof options.inkJson === 'string' ? options.inkJson : undefined
   if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown, options.unedited === true)) return
   if (!target) await writableNoteInkFile(markdownRelativePath)
-  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, late: options.late, grownMarks: options.grownMarks, alike: options.alike })
+  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, late: options.late, board: options.board, grownMarks: options.grownMarks, alike: options.alike })
   if (options.heldQueueTarget === target) return write()
   return queueFileWrite(target, write)
 }
@@ -4276,10 +4276,11 @@ async function judgeInkNote(notePath, base, late) {
 
 /**
  * The last look before strokes go into a file, inside its queue: only into the note they were made on. `late`: nobody sees them
- * there, their board is gone or they wait for another try. A window that says nothing about its page is not asked.
+ * there, their board is gone or they wait for another try. A window that says nothing about its page is not asked, nor is one that
+ * has just looked and found no handwriting (an empty name). From a `board` that says: nobody could tell it the name of its note yet.
  */
-async function assertInkNote(notePath, base, late) {
-  if (typeof base !== 'string') return
+async function assertInkNote(notePath, base, late, board) {
+  if (typeof base !== 'string' || (!base && !late && !board)) return
   const { verdict, waits } = await judgeInkNote(notePath, base, late)
   if (verdict === 'other') throw anotherNoteError(path.basename(notePath))
   if (verdict === 'unsure') throw unsureNoteError(path.basename(notePath), waits ? 'NOTE_WAITS' : undefined)
@@ -4358,7 +4359,7 @@ async function mutateFamdCompanionNow(notePath, mutate) {
  * at every attempt. Returns, for an ink save, `inkVersion` (the version the window's page is now) and whether `arrivedInk` of
  * another device was put into the file beside it.
  */
-async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined, late = false, grownMarks = undefined, alike = null } = {}) {
+async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined, late = false, board = false, grownMarks = undefined, alike = null } = {}) {
   invalidateFamdCompanion(famdRelativePath)
   const paper = unedited ? null : currentSettings.paperStyle
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
@@ -4402,7 +4403,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     let kept = null
     return rewriteAsRead((withBytes) => famdFileState(target, withBytes), async (since) => {
       const compare = known && !(known.identity && sameFileIdentity(known.identity, since))
-      if (compare) await assertInkNote(markdownRelativePath, inkBase, late)
+      if (compare) await assertInkNote(markdownRelativePath, inkBase, late, board)
       if (!known) known = { source: (await readNoteInkFile(markdownRelativePath)) ?? '', identity: null }
       const text = typeof markdown === 'function' ? await markdown() : markdown
       const base = compare ? known.source : undefined
@@ -8047,7 +8048,7 @@ function registerIpcHandlers() {
             held: true,
             heldQueueTarget: famdTarget,
             ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
-            ...(typeof payload.inkBase === 'string' ? { inkBase: payload.inkBase, late: payload.late === true } : {}),
+            ...(typeof payload.inkBase === 'string' ? { inkBase: payload.inkBase, late: payload.late === true, board: typeof payload.pageKey === 'string' } : {}),
             ...(isPlainObject(payload.grownMarks) ? { grownMarks: payload.grownMarks } : {}),
           }))
         })
@@ -8182,7 +8183,7 @@ function registerIpcHandlers() {
       const target = side.target
       return queueFileWrite(target, async () => {
         // `of`: the PDF these pages were drawn beside, as an ink save says it (`inkBase`, `late`).
-        await assertInkNote(notePath, of?.inkBase, of?.late === true)
+        await assertInkNote(notePath, of?.inkBase, of?.late === true, true)
         let text = source
         const existing = await readRegularFileNoFollow(target, MAX_FAMD_BYTES).then((bytes) => bytes.toString('utf8'), (error) => { if (error?.code === 'ENOENT') return null; throw error })
         if (known !== null && typeof known !== 'string') assertReplaceable(existing)
