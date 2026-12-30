@@ -888,6 +888,7 @@
     <string name="note_ink_copy_failed">Non è stato possibile copiare la scrittura a mano. Non è stato modificato nulla.</string>
     <string name="note_ink_damaged_not_shared">La scrittura a mano di questa nota è danneggiata, quindi non viene condiviso nulla.</string>
     <string name="note_ink_owner_unknown_not_shared">Non è certo se la scrittura a mano appartenga a questa nota o al PDF con lo stesso nome, quindi non viene condiviso nulla.</string>
+    <string name="note_ink_newer_not_shared">La scrittura a mano di questa nota proviene da una versione più recente dell’app, quindi non viene condiviso nulla.</string>
     <string name="note_too_large_to_save">Questa nota è troppo grande per essere salvata (oltre 32 MB). Non è stato sovrascritto nulla; le tue modifiche sono ancora aperte qui e salvate su questo telefono. Annulla qualcosa o cancella parte della scrittura a mano per poter salvare di nuovo.</string>
     <string name="could_not_save_event">Impossibile salvare l’appuntamento</string>
     <string name="could_not_save_prefs">Impossibile salvare le tue impostazioni.</string>

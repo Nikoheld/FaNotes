@@ -116,6 +116,7 @@ private val EXACT = mapOf(
     ch.fasrv.fanotes.vault.FAMD_COPY_MESSAGE to R.string.note_ink_copy_failed,
     ch.fasrv.fanotes.vault.FAMD_DAMAGED_SHARE_MESSAGE to R.string.note_ink_damaged_not_shared,
     ch.fasrv.fanotes.vault.FAMD_CONTRADICTS_SHARE_MESSAGE to R.string.note_ink_owner_unknown_not_shared,
+    ch.fasrv.fanotes.vault.FAMD_NEWER_SHARE_MESSAGE to R.string.note_ink_newer_not_shared,
     "Das PDF zu dieser Notiz fehlt." to R.string.phrase_pdf_missing,
     "Entschuldigung läuft ab" to R.string.phrase_excuse_expires,
     "FaNotes konnte nicht prüfen, ob das noch dasselbe PDF ist." to R.string.phrase_pdf_unchecked,

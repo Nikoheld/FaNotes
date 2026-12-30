@@ -262,7 +262,9 @@ class FamdOwnerSyncTest {
         w.settle()
         for (device in listOf(w.a, w.b)) {
             val copies = visible(device.vault.walkFiles().map { it.path }).filter { it.startsWith("Blatt (Konflikt ") }
-            assertEquals(1, copies.count { before.contentEquals(device.bytes(it)) }, "$copies")
+            // The sync writes the same drawing in its own bytes on the other device, so it is compared by what it holds.
+            fun page(bytes: ByteArray) = readFamdForEdit(bytes, "t", null).let { it.markdown.trim() to it.document.strokes.map { stroke -> stroke.x(0) to stroke.pointCount } }
+            assertEquals(1, copies.count { page(device.bytes(it)!!) == page(before) }, "$copies")
             assertNull(device.bytes("Blatt.md"))
         }
     }

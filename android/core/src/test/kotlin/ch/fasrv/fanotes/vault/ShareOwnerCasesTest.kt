@@ -86,11 +86,6 @@ class ShareOwnerCasesTest {
         each { what, vault, entry, main, agreed ->
             if (agreed == "refused" || entry.obj("famd") == null) return@each
             val taken = shareFilesOf(vault.io, main, vault.awaited)
-            // What a newer version wrote makes no page here: the reader sends nothing.
-            if (entry.obj("famd")!!.bool("newer") == true && agreed == "with-famd") {
-                assertFailsWith<Exception>(what) { NoteStore(vault.io).peekExactNote(main, taken.sidecar(main)) }
-                return@each
-            }
             val note = NoteStore(vault.io).peekExactNote(main, taken.sidecar(main))
             val holds = entry.obj("famd")!!.array("holds")!!.items.map { (it as JsonValue.Str).value }
             assertEquals(agreed == "with-famd" && "ink" in holds, documentHasMarks(note.document), "$what: strokes")

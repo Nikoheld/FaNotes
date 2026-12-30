@@ -888,6 +888,7 @@
     <string name="note_ink_copy_failed">Impossible de faire une copie de l’écriture. Rien n’a été modifié.</string>
     <string name="note_ink_damaged_not_shared">L’écriture de cette note est endommagée, donc rien n’est partagé.</string>
     <string name="note_ink_owner_unknown_not_shared">Il n’est pas certain que l’écriture appartienne à cette note ou au PDF du même nom, donc rien n’est partagé.</string>
+    <string name="note_ink_newer_not_shared">L’écriture de cette note vient d’une version plus récente de l’application, donc rien n’est partagé.</string>
     <string name="note_too_large_to_save">Cette note est trop volumineuse pour être enregistrée (plus de 32 MB). Rien n\'a été écrasé ; tes modifications sont toujours ouvertes ici et sauvegardées sur ce téléphone. Annule une action ou efface de l\'écriture manuscrite pour pouvoir enregistrer à nouveau.</string>
     <string name="could_not_save_event">Impossible d\'enregistrer le rendez-vous</string>
     <string name="could_not_save_prefs">Impossible d\'enregistrer tes paramètres.</string>

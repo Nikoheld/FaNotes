@@ -1139,8 +1139,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    - A note claims the `.famd` when it mirrors it (equal after CRLF → LF and trim, and not empty), or has an ink line
      whose id the `.famd` carries, in its text or as `ink.id`.
    - **Cannot be read** (an I/O error, not downloaded yet, too large to look at) and **damaged** are two things. A damaged
-     file was read and holds zero bytes, or names a payload that cannot be understood. A payload of a newer format is not
-     damaged: its text alone is judged.
+     file was read and holds zero bytes, or names a payload that cannot be understood. A payload of a newer format (a
+     schema or a header after v2) is not damaged: its text alone is judged. No app that does not know the format writes it
+     anew, converts it, copies it into a duplicate or sends it.
 
    The first step that fits decides:
 
@@ -1154,7 +1155,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
       the file has a `pdfFrame` or an `ink.pdfLayout` as well, and `X.pdf` is here or on its way, the two contradict each
       other: **unclear**. Typing into `X.md` used to write its text and ink line into the PDF's file, so the claim proves
       nothing there. The note that claims it takes it along with a copy first (11.6). Without `X.pdf` the claim holds: a
-      note that was brought back alone does not wait for ever.
+      note that was brought back alone does not wait for ever. A claim on a file of a newer format counts as such a
+      contradiction beside the PDF, since what the file says of the PDF cannot be read.
    4. There is no text note: the **PDF**; without `X.pdf` the `.famd` is a note of its own.
    5. It has a `pdfFrame`, and no typed text of its own or no `X.pdf` here: the **PDF**.
    6. There is no `X.pdf`: the first **note**.
@@ -1597,6 +1599,7 @@ decides what each may do. "Alone" means without `X.famd`, which stays where it i
 | unclear | shows it as before and stays writable (below); rename, move, delete, trash, duplicate and share take it (shared, the note goes as it shows itself); not converted | shows no handwriting, takes no ink; operations alone, a rename or move after the copy below; not converted |
 | unclear for a transfer only, and a note claims the file on disk | as "that note": writes as ever, no conflict copy; converting and importing wait | as unclear |
 | unclear because a claim contradicts the file (11.3 step 3) | as unclear, but nothing is shared | as unclear; nothing is shared |
+| unclear, and `X.famd` is of a newer format | as damaged (next row), but it is not duplicated either | as unclear; nothing is shared |
 | unclear because `X.famd` is damaged | typing goes into `X.md` only and nobody writes into `X.famd`; rename, move, delete and trash take it (copy first where the PDF is here or pending), duplicate copies both files as they are; nothing is shared; not converted | as unclear; nothing is shared |
 
 With two text notes, the one that does not get the file does everything alone and shows no handwriting of it. A typed
@@ -1644,6 +1647,7 @@ and the conversion list an unclear name with the last sentence below.
 | In the note, the answer is the PDF | Es gibt auch ein PDF mit dem Namen „X“, und die Handschrift unter diesem Namen gehört zu ihm. Darum lässt sich in dieser Notiz nicht von Hand schreiben. | A PDF is also called “X”, and the handwriting saved under this name belongs to it. So you cannot write by hand in this note. |
 | Button | Dem PDF einen eigenen Namen geben | Give the PDF its own name |
 | Sharing, `X.famd` is damaged | Die Handschrift dieser Notiz ist beschädigt. Darum wird nichts geteilt. | The handwriting of this note is damaged, so nothing is shared. |
+| Sharing, `X.famd` is of a newer format | Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird nichts geteilt. | The handwriting of this note is from a newer version of the app, so nothing is shared. |
 | Sharing, the note claims a file made on the PDF | Es ist nicht sicher, ob die Handschrift zu dieser Notiz oder zum PDF mit demselben Namen gehört. Darum wird nichts geteilt. | It is not certain whether the handwriting belongs to this note or to the PDF with the same name, so nothing is shared. |
 | Sharing, the link shows the note's own handwriting | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da. Der Link zeigt sie weiter und bleibt, wie er ist. | The handwriting of this note is not on this device. The link still shows it and stays as it is. |
 | Sharing, else, the note has an ink line and the answer is the PDF | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da und fehlt im Link. Unter ihrem Namen liegt die Handschrift des PDFs. | The handwriting of this note is not on this device and is missing in the link. The handwriting under its name is the PDF's. |

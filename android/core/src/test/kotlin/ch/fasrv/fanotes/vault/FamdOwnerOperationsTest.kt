@@ -132,10 +132,8 @@ class FamdOwnerOperationsTest {
                     // Spelled apart, a storage that tells capitals apart shows the note no ink, so its copy has none either.
                     if (operation == "duplicate" && side == "note" && famdSpelledApart(entry, path)) continue
                     var wanted = table.string(operation)!!
-                    // A newer format is not damaged: as before, no app that does not know it writes it anew.
-                    if (operation == "duplicate" && side == "note" && entry.obj("famd")?.bool("newer") == true) wanted = "refused"
                     // An unclear or damaged file is not the typed note's.
-                    if (path.endsWith(".fanote") && outcome in setOf("unclear", "damaged", "contradiction")) wanted = "alone"
+                    if (path.endsWith(".fanote") && outcome in setOf("unclear", "damaged", "contradiction", "newer")) wanted = "alone"
                     // The folder gives no list: then nothing can be moved at all.
                     if (entry.array("unreadable")?.items.orEmpty().any { (it as JsonValue.Str).value == "." } && operation in listOf("rename", "move", "delete", "trash")) {
                         wanted = "refused"
@@ -167,6 +165,9 @@ class FamdOwnerOperationsTest {
 
     @Test
     fun whereAClaimContradictsTheFile() = sweep { it == "contradiction" }
+
+    @Test
+    fun whereTheFileIsOfANewerFormat() = sweep { it == "newer" }
 
     @Test
     fun whereTheFileIsDamaged() = sweep { it == "damaged" }

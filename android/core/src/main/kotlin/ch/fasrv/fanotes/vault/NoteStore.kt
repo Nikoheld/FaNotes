@@ -64,6 +64,8 @@ internal fun famdHeaderStored(bytes: ByteArray) =
     ch.fasrv.fanotes.famd.lastIndexOf(bytes, ch.fasrv.fanotes.famd.V1_TOKEN_BYTES) >= 0 ||
         ch.fasrv.fanotes.famd.lastIndexOf(bytes, ch.fasrv.fanotes.famd.V2_TOKEN_BYTES) >= 0
 
+private const val NOTE_UNREAD_MESSAGE = "This note could not be read and was left unchanged."
+
 /**
  * A note file read for editing, its ink straight into the model (see [readFamdForEdit]). A stored header whose payload
  * will not parse must not become an empty note.
@@ -71,7 +73,7 @@ internal fun famdHeaderStored(bytes: ByteArray) =
 private fun readStoredFamd(bytes: ByteArray, title: String, sha256: String?): EditableFamd {
     val parsed = readFamdForEdit(bytes, title, sha256)
     if (famdHeaderStored(bytes) && parsed.payload == null) {
-        throw IllegalStateException("This note could not be read and was left unchanged.")
+        throw IllegalStateException(NOTE_UNREAD_MESSAGE)
     }
     return parsed
 }
@@ -397,6 +399,9 @@ const val FAMD_DAMAGED_SHARE_MESSAGE = "Die Handschrift dieser Notiz ist beschä
 /** The note claims a `.famd` that says it was made on the PDF (11.3, step 3): a link could show the one's handwriting with the other. */
 const val FAMD_CONTRADICTS_SHARE_MESSAGE = "Es ist nicht sicher, ob die Handschrift zu dieser Notiz oder zum PDF mit demselben Namen gehört. Darum wird nichts geteilt."
 
+/** Handwriting this version cannot read whole is never sent: a link would lose or misplace it. */
+const val FAMD_NEWER_SHARE_MESSAGE = "Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird nichts geteilt."
+
 /** Most text a note body may have before only its start is shown (the same cap as a sync document). */
 private const val NOTE_TEXT_HEAD_BYTES = 1024 * 1024
 
@@ -617,6 +622,8 @@ class NoteStore(
         if (famdBytes != null) {
             try {
                 famd = readStoredFamd(famdBytes, title, famdSha)
+                // Of a format after v2: shown as an empty page, it would be written over.
+                if (famd.payload == null && ch.fasrv.fanotes.famd.newerPayloadIndex(famdBytes.decodeToString()) >= 0) throw IllegalStateException(NOTE_UNREAD_MESSAGE)
             } catch (_: JsonLimitException) {
                 tooLarge = true
             } catch (_: OutOfMemoryError) {
@@ -1460,13 +1467,12 @@ class NoteStore(
 
     fun rename(path: String, title: String): String {
         fanote?.closeUnder(normalize(path))
-        val parent = path.substringBeforeLast('/', "")
-        val folder = io.list(parent).any { it.directory && it.path.trim('/') == path.trim('/') }
+        val folder = isDirectory(path)
         val next = besideTheLists(path, renamedVaultPath(path, title, folder), folder)
         if (next == path) return path
         // Its own files go along: `blatt` may become `Blatt`.
         val own = if (folder) setOf(nameKey(path)) else (listOf(path) + companionFiles(path)).mapTo(HashSet(), ::nameKey)
-        val others = namesBeside(next) - own
+        val others = listedFirst { namesBeside(next) } - own
         if (io.exists(next) || (if (folder) nameKey(next) in others else nameTaken(next, others, own))) {
             throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
         }
@@ -1568,7 +1574,7 @@ class NoteStore(
         }
         val folder = isDirectory(path)
         val wanted = joinLeaf(dest, path.trim('/').substringAfterLast('/'))
-        val next = besideTheLists(path, wanted, folder).takeIf { it != wanted } ?: namesBeside(wanted).let { names ->
+        val next = besideTheLists(path, wanted, folder).takeIf { it != wanted } ?: listedFirst { namesBeside(wanted) }.let { names ->
             movedVaultPath(path, dest) { if (folder) io.standsIn(names, it) else nameTaken(it, names) }
         }
         if (next == path) return path
@@ -1656,10 +1662,17 @@ class NoteStore(
         if (runCatching { io.move(source, destination) }.isSuccess) changes.gone(listOf(source))
     }
 
+    /** A look at a folder before anything is moved or removed: when it fails, the user gets a sentence and not the storage's own words. */
+    private fun <T> listedFirst(look: () -> T): T = try {
+        look()
+    } catch (error: Exception) {
+        throw IllegalStateException(FAMD_UNREADABLE_MESSAGE, error)
+    }
+
     private fun isDirectory(path: String): Boolean {
         if (path.isBlank()) return true
         val parent = path.substringBeforeLast('/', "")
-        return io.list(parent).any { it.directory && it.path.trim('/') == path.trim('/') }
+        return listedFirst { io.list(parent) }.any { it.directory && it.path.trim('/') == path.trim('/') }
     }
 
     /**

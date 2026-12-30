@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.FAMD_EXTENSION
 import ch.fasrv.fanotes.famd.documentHasMarks
+import ch.fasrv.fanotes.famd.newerPayloadIndex
 import ch.fasrv.fanotes.famd.noteInkId
 import ch.fasrv.fanotes.famd.readFamdForEdit
 import ch.fasrv.fanotes.famd.stripFamdPayload
@@ -52,9 +53,11 @@ internal class FamdName(
     val claim: String? = null,
     /** A note claims the `.famd`, and it says as well that it was made on the PDF, which is here or on its way (step 3). */
     val contradicts: Boolean = false,
+    /** The `.famd` is of a format this version does not know: nobody writes it anew, converts or sends it. */
+    val newer: Boolean = false,
 ) {
     /** Converting and importing leave all files of the name as they are. */
-    val waits: Boolean get() = answer.unreadable || answer.owner == FamdSide.UNCLEAR
+    val waits: Boolean get() = newer || answer.unreadable || answer.owner == FamdSide.UNCLEAR
 
     /**
      * The `.famd` goes along when the text note at [path] is renamed, moved, trashed, deleted, duplicated or shared. A
@@ -73,7 +76,9 @@ internal class FamdName(
     /** Why neither the note nor the PDF is shared; null: nothing speaks against it. */
     val notSent: String?
         get() = when {
-            famd == null || answer.unreadable || answer.owner != FamdSide.UNCLEAR -> null
+            famd == null || answer.unreadable -> null
+            newer -> FAMD_NEWER_SHARE_MESSAGE
+            answer.owner != FamdSide.UNCLEAR -> null
             damaged -> FAMD_DAMAGED_SHARE_MESSAGE
             contradicts -> FAMD_CONTRADICTS_SHARE_MESSAGE
             else -> null
@@ -148,8 +153,11 @@ private fun famdFacts(io: VaultIo, path: String): FamdFacts {
 
 private fun factsOf(bytes: ByteArray): FamdFacts {
     val source = bytes.decodeToString()
-    val text = stripFamdPayload(source)
+    val later = newerPayloadIndex(source)
+    val text = if (later >= 0) source.substring(0, later).trimEnd() else stripFamdPayload(source)
     fun damaged() = FamdFacts(text, inkLines(text), pdfFrame = false, pdfLayout = false, marks = true, damaged = true)
+    fun newer() = FamdFacts(text, inkLines(text), pdfFrame = false, pdfLayout = false, marks = true, newer = true)
+    if (later >= 0) return newer()
     // Zeros are what a power cut leaves of a file.
     if (source.indexOf('\u0000') >= 0) return damaged()
     val parsed = try {
@@ -163,7 +171,7 @@ private fun factsOf(bytes: ByteArray): FamdFacts {
     val payload = parsed?.payload
     if (payload == null && famdHeaderStored(bytes)) {
         // A newer format is judged by its text alone, as the desktop does.
-        return if (isNewerPayload(source)) FamdFacts(text, inkLines(text), pdfFrame = false, pdfLayout = false, marks = true, newer = true) else damaged()
+        return if (isNewerPayload(source)) newer() else damaged()
     }
     val ink = payload?.obj("ink")
     fun filled(key: String) = payload?.array(key)?.items?.isNotEmpty() == true
@@ -234,7 +242,7 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
         if (named.isEmpty() && coming.none { extensionOf(it) in TEXT_ENDINGS }) return null
         if (pdf == null && !pdfAwaited) {
             if (famd == null || named.none { extensionOf(it) != FANOTE_EXTENSION }) return null
-            val made = runCatching { famdFacts(io, famd).let { it.pdfFrame || it.damaged } }.getOrDefault(false)
+            val made = runCatching { famdFacts(io, famd).let { it.pdfFrame || it.damaged || it.newer } }.getOrDefault(false)
             if (!made) return null
         }
     }
@@ -244,14 +252,16 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     var marks = false
     var damaged = false
     var contradicts = false
+    var newer = false
     var claim: String? = null
-    fun result(answer: FamdOwner) = FamdName(famd, texts, pdf, coming.isNotEmpty(), pdfAwaited, answer, marks, damaged, claim, contradicts)
+    fun result(answer: FamdOwner) = FamdName(famd, texts, pdf, coming.isNotEmpty(), pdfAwaited, answer, marks, damaged, claim, contradicts, newer)
     val facts: FamdFacts?
     val typed: List<String>
     try {
         facts = famd?.let { famdFacts(io, it) }
         marks = facts?.marks == true
         damaged = facts?.damaged == true
+        newer = facts?.newer == true
         // Without a .famd nothing is claimed and no text decides.
         val bodies = if (facts == null) emptyList() else texts.map { it to textOfNote(io, it) }
         typed = bodies.map { typedText(it.second) }
@@ -261,7 +271,8 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
                 ?: bodies.firstOrNull { (_, text) -> inkLines(text).any { it in facts.ids } }?.first
         }
         // Without a PDF, here or to come, the claim is enough: a note that was brought back alone must not wait for ever.
-        contradicts = claim != null && (pdf != null || coming.isNotEmpty()) && (facts!!.pdfFrame || facts.pdfLayout)
+        // A newer format may say it was made on the PDF in a way that is not read here.
+        contradicts = claim != null && (pdf != null || coming.isNotEmpty()) && (facts!!.pdfFrame || facts.pdfLayout || facts.newer)
     } catch (_: Unreadable) {
         // What cannot be read may hold marks.
         marks = famd != null

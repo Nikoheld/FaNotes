@@ -37,6 +37,7 @@ class FamdOwnerCasesTest {
         val outcome = when {
             answer.unreadable -> "unreadable"
             name.damaged && hasNote -> "damaged"
+            name.newer && hasNote -> "newer"
             name.contradicts -> "contradiction"
             noteSide == "note" -> "pending-claimed"
             answer.owner == FamdSide.UNCLEAR -> "unclear"
