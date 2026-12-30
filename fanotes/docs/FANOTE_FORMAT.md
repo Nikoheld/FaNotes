@@ -201,8 +201,9 @@ read its contents through the format core.
   directions: an incoming file outside the family is never written, and the owner deleting or renaming one never
   removes the friend's copy. See decision 0.5.
   - **`X.md` and `X.pdf` side by side:** a share, by link or with a person, takes `X.famd` along only with the one it belongs to
-    (11.3 and 11.6; `src/lib/sync/shareOwner.ts`, desktop and web app). While nobody can say whose it is, it goes along as before,
-    because the note shows it too. When a file of the name cannot be read, nothing is sent this time.
+    (11.3 and 11.6; `src/lib/sync/shareOwner.ts`, desktop and web app). For `unclear` and `pending-claimed`, only the note takes
+    the companion. The PDF goes out without the companion's text, handwriting or text boxes, including on refresh.
+    When a file of the name cannot be read, nothing is sent this time.
     The same when `X.pdf` is an archive already and `X.md` is still loose: an `X.famd` that is the PDF's by rule 1 of
     "Handwriting beside a converted PDF" does not go along with the note. Can the `X.famd` not be read beside an archive with a name of the
     conversion, nothing is sent this time either. The question is asked again after the read (`readOwnInk`), as on the tablet: an archive or an
@@ -210,7 +211,9 @@ read its contents through the format core.
     version sent with the wrong one stays with the friend as it is; what the friend changes in it never reaches the owner's file.
   - **A damaged `.famd`** (`electron/famdDamage.mjs`: empty, full of zeros, cut off, or without a payload beside a note or PDF) is not
     sent. The last whole version stays on the page and with the friend, and the share says "Wird nicht aktualisiert". A payload of a
-    later app version is not damaged: it goes to a person as it is; a page for a link cannot be made of it, so the last one stays.
+    later app version is not damaged. Beside a text note, a share of that note, or of the PDF of its name, is not sent either, also not
+    without the handwriting (outcome `newer`, 11.6). Where no text note has the name, it goes to a person with its PDF as it is; a page for
+    a link cannot be made of it, so the last one stays. A folder shared with a person gets every file as it is, this one too.
 - **Which note an upload sends** (`src/lib/sync/shareSource.ts`, `electron/share-source.cjs`): every upload that happens
   by itself goes through one gate. It sends the exact file, the archive the share remembers (path and manifest `created`), or
   one proven to be the shared file: this device's journal says that it converted that very file into it, or its content is

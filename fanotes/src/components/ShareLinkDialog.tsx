@@ -1,3 +1,4 @@
+import { PdfShareHint } from './PdfShareHint'
 import { Check, Copy, Link2 } from 'lucide-react'
 import { forwardRef, useEffect, useRef, useState } from 'react'
 import type { ShareMode } from '../lib/sync/share'
@@ -5,6 +6,7 @@ import { shareModeHint } from '../lib/sync/shareUx'
 import { copyText } from '../lib/copyText'
 
 export type ShareLinkDialogState = {
+  path?: string
   link: string
   mode: ShareMode
   /** Name of what was shared. */
@@ -50,7 +52,7 @@ export const ShareLinkDialog = forwardRef<HTMLElement, Props>(function ShareLink
         <div className="confirm-dialog-body">
           <b className="share-link-title" data-i18n-ignore>{state.title}</b>
           <small>{state.mode === 'live' ? 'Live' : state.mode === 'edit' ? 'Gemeinsam' : 'Kopie'}</small>
-          <small>{shareModeHint(state.mode)}</small>
+          <small>{shareModeHint(state.mode)}<PdfShareHint path={state.path ?? ''} /></small>
           <input
             ref={input}
             data-i18n-ignore

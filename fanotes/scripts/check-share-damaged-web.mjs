@@ -34,18 +34,27 @@ try {
     const { createBrowserApi } = await import('/src/lib/browserApi.ts')
     await createBrowserApi().getTree()
     const database = await new Promise((resolve, reject) => { const request = indexedDB.open('fanotes-web-vault'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
-    const change = database.transaction('files', 'readwrite')
+    const change = database.transaction(['files', 'assets'], 'readwrite')
     const put = (path, content) => change.objectStore('files').put({ path, content, modifiedAt: at })
     put('allein.md', text)
+    put('X.md', 'Private note')
+    put('X.famd', files.heil)
+    change.objectStore('assets').put({ path: 'X.pdf', value: new Blob(['%PDF-1.4 made up']) })
     for (const [name, content] of Object.entries(files)) { put(`${name}.md`, text); put(`${name}.famd`, content) }
     await new Promise((resolve, reject) => { change.oncomplete = resolve; change.onerror = () => reject(change.error) })
     const api = createBrowserApi()
     const result = {}
     for (const name of ['allein', ...Object.keys(files)]) result[name] = await api.readNoteCompanion(`${name}.md`, true).then((value) => value && value.textFields.length, () => 'error')
     result.window = await api.readNoteCompanion('leer.md').then((value) => value.textFields.length, () => 'error')
+    result.pdf = [
+      (await api.famdOwner('X.pdf')).outcome, await api.readFile('X.famd'),
+      await api.readNoteCompanion('X.pdf', true), await api.readFamdInk('X.pdf'),
+      (await api.readNoteCompanion('X.md', true)).textFields.length,
+      (await api.search('Private note')).map((hit) => hit.relativePath),
+    ]
     return result
   }, { files, text: TEXT, at: AT })
-  assert.deepEqual(read, { allein: null, heil: 1, leer: 'error', nullen: 'error', gekuerzt: 'error', ohne: 'error', neuer: 'error', window: 0 })
+  assert.deepEqual(read, { allein: null, heil: 1, leer: 'error', nullen: 'error', gekuerzt: 'error', ohne: 'error', neuer: 'error', window: 0, pdf: ['unclear', '', null, null, 1, ['X.md']] })
   console.log('share-damaged-web: ok')
 } finally {
   await browser.close()
