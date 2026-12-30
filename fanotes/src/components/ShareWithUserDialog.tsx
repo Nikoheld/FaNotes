@@ -1,3 +1,4 @@
+import { PdfShareHint } from './PdfShareHint'
 import { readableError } from '../lib/fileErrors'
 import { DialogFrame } from './DialogFrame'
 import { Eye, LoaderCircle, Pencil, Share2, TriangleAlert } from 'lucide-react'
@@ -171,7 +172,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onFound, onOpen
                 <label><input type="radio" name="share-permission" checked={permission === 'read'} onChange={() => setPermission('read')} /><Eye size={14} /> Nur lesen</label>
                 <label><input type="radio" name="share-permission" checked={permission === 'edit'} onChange={() => setPermission('edit')} /><Pencil size={14} /> Bearbeiten</label>
               </fieldset>
-              <p className="share-user-hint">Ende-zu-Ende verschlüsselt: Nur du und diese Person können es lesen. Beim ersten Mal muss sie die Freigabe annehmen. Widerrufen wirkt sofort.</p>
+              <p className="share-user-hint">Ende-zu-Ende verschlüsselt: Nur du und diese Person können es lesen. Beim ersten Mal muss sie die Freigabe annehmen. Widerrufen wirkt sofort.<PdfShareHint path={target.kind === 'note' ? target.path : ''} /></p>
               {error && <p className="share-user-error" role="alert"><TriangleAlert size={13} /> {error}</p>}
               {existing.length > 0 && (
                 <ul className="share-user-list">

@@ -3319,6 +3319,7 @@
   "Dieses PDF ist geschützt": "This PDF is protected",
   "Dieses PDF ist passwortgeschützt.": "This PDF is password-protected.",
   "Dieses PDF ist passwortgeschützt. Öffne es im Hauptfenster.": "This PDF is password protected. Open it in the main window.",
+  "Dieses PDF wird ohne Handschrift geteilt.": "This PDF will be shared without handwriting.",
   "Dieses Stable-Reparaturupdate wird Installationen von `2026.8.1` bewusst als vollständiges Paket statt als Differenzialupdate angeboten. Dadurch wird ein älterer oder unvollständig ersetzter `app.asar` sicher entfernt; der vollständige englische Übersetzungskatalog und der davon unabhängige Kern-Fallback sind im neuen Linux- und Windows-Paket enthalten. Der echte Pakettest startet die veröffentlichte AppImage und erstellt über dieselben IPC-Wege wie die Oberfläche eine deutsche Notiz, eine englische Notiz und einen Ordner.": "This stable repair update is deliberately offered to `2026.8.1` installations as a complete package instead of a differential update. This safely removes an older or incompletely replaced `app.asar`; the full English translation catalog and its independent core fallback are included in the new Linux and Windows packages. The real package test starts the published AppImage and uses the same IPC paths as the interface to create a German note, an English note, and a folder.",
   "Dieses Tablet": "This tablet",
   "Differentieller Download": "Differential download",

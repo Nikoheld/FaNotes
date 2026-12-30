@@ -3305,9 +3305,10 @@ try {
       try {
         for (const name of [...entry.notes.map(({ file }) => file).filter((file) => !/\.fanote$/iu.test(file)), ...(entry.pdf ? [entry.pdf] : [])]) {
           const row = data.outcomes[entry.expect.outcome][name === entry.pdf ? 'pdf' : 'note']
-          const other = entry.expect.outcome === 'note' && name !== entry.pdf && entry.expect.note !== name
+          // With no claimant the first text note holds the companion (11.6).
+          const other = name !== entry.pdf && (entry.expect.note ?? entry.notes[0]?.file) !== name
           const expected = entry.expect.outcome === 'unreadable' || row.share === 'refused' ? 'nothing is sent'
-            : ['note', 'pdf', 'pdf-not-here'].includes(entry.expect.outcome) && (other || !row.share.endsWith('with-famd'))
+            : other || !row.share.endsWith('with-famd')
           for (const [where, ask] of [['desktop', desktop], ['web', web]]) {
             if (where === 'web' && entry.unreadable?.length) continue // its stores are always readable
             window.fanotes = { ...kept, famdOwner: ask }
@@ -3454,6 +3455,25 @@ try {
       await anna.vault.put('Bio/Z.pdf', '%PDF-1.4 made up')
       await anna.vault.put('Bio/Z.famd', famdText('', 'nobody-knows'))
       ok('link, one name: unclear stays as it was', strokes(await share.readWholeCompanion('Bio/Z.md', SHARED)) === 3)
+      const z = await give('Bio/Z.pdf')
+      ok('person: unclear ink stays out of a PDF', (await files(z)).names === 'Z.pdf', (await files(z)).names)
+      const pdf = await give('Bio/X.pdf')
+      ok('person: a PDF gets its own ink', (await files(pdf)).ink.includes('drawn-later-on-the-pdf'))
+      // Model an older upload, then refresh after a change to the ambiguous file.
+      delete window.fanotes.famdOwner
+      await sync(z)
+      ok('person: the old upload included the ink', (await files(z)).ink.includes('nobody-knows'))
+      window.fanotes.famdOwner = ask
+      const changed = famdText('Private draft', 'private-ink')
+      await anna.vault.put('Bio/Z.famd', changed, 3)
+      await anna.vault.put('Bio/Z.pdf', '%PDF-1.4 revised', 3)
+      await sync(z)
+      const shared = ben.shares.getState().shares.find((item) => item.id === z)
+      const owner = anna.shares.getState().shares.find((item) => item.id === z)
+      ok('person: the PDF share remains active', owner?.status === 'accepted' && !owner.problem, owner?.problem)
+      ok('person: PDF refresh continues without new ink', !(await files(z)).ink.includes('private-ink') &&
+        (await fsp.readFile(ben.vault.abs(`${shared.localRoot}/Z.pdf`), 'utf8')).includes('revised'))
+      ok('person: refresh leaves the original untouched', await fsp.readFile(anna.vault.abs('Bio/Z.famd'), 'utf8') === changed)
       // Nobody can look now: nothing is sent, and what is there stays.
       busy = true
       await anna.vault.put('Bio/Y.md', `${SHARED}Ribosom\n`, 4)
