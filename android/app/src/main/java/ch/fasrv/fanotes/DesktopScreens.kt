@@ -8093,7 +8093,13 @@ private fun SettingsPage(
     }
     var settingsQuery by remember { mutableStateOf("") }
     var scrollTarget by remember { mutableStateOf<String?>(null) }
-    val settingsResults = ch.fasrv.fanotes.desk.searchSettings(settingsQuery, translate = ch.fasrv.fanotes.desk.ChromeText::ui).filter { hit -> sections.any { it.id == hit.section } }
+    val settingsResults = ch.fasrv.fanotes.desk.searchSettings(
+        settingsQuery,
+        items = ch.fasrv.fanotes.desk.SETTINGS_SEARCH_ITEMS + ch.fasrv.fanotes.desk.SettingsSearchItem(
+            "Geschichten", "Editor", "editor", "settings-editor", "story stories schreibmodus schreiben kapitel szenen importieren",
+        ),
+        translate = ch.fasrv.fanotes.desk.ChromeText::ui,
+    ).filter { hit -> sections.any { it.id == hit.section } }
     val paneScroll = rememberScrollState()
     val navScroll = rememberScrollState()
     val anchorY = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
@@ -8479,6 +8485,12 @@ private fun SettingsPage(
                         }
                         SettingRow("Zoom-Limit", "Wie weit du das Blatt hereinzoomen kannst. 50 % ist kaum näher, 325 % ist der bisherige Höchstwert, 600 % ist sehr nah.") {
                             SettingSlider((metrics.zoomMax * 100).toFloat(), 50f, 600f, 5f, " %") { model.updateDesk("zoom-max", it.toInt().toString()) }
+                        }
+                        SettingRow("Geschichten", "Zeigt Befehle zum Erstellen und Importieren von Geschichten.") {
+                            Switch(
+                                checked = settings["stories-enabled"] == "on",
+                                onCheckedChange = { model.updateDesk("stories-enabled", if (it) "on" else "off") },
+                            )
                         }
                         SettingRow("Zeilennummern") {
                             Switch(
@@ -9759,6 +9771,7 @@ fun CommandPalette(
     penOpen: Boolean = false,
     bookOpen: Boolean = false,
     workRequests: Boolean = false,
+    storiesEnabled: Boolean = false,
     onRun: (String) -> Unit,
 ) {
     var query by remember(notesOnly) { mutableStateOf("") }
@@ -9771,7 +9784,7 @@ fun CommandPalette(
     val actions = ch.fasrv.fanotes.desk.withoutUnavailableCommands(
         ch.fasrv.fanotes.desk.paletteCommands(penOpen, bookOpen, splitOpen, splitRows, focus, workRequests),
         DESKTOP_ONLY_TOOLS,
-    )
+    ).filter { storiesEnabled || it.id !in STORY_COMMANDS }
     val commands = if (notesOnly) emptyList() else actions.filter { ch.fasrv.fanotes.desk.paletteCommandMatches(it, query) }
     val rows = commands.map { PaletteRow.Command(it) } + notes.map { PaletteRow.Note(it.path, it.title, it.folder) }
     androidx.compose.runtime.LaunchedEffect(query, notesOnly) { selected = 0 }

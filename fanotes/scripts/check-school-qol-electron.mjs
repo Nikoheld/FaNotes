@@ -26,7 +26,7 @@ const shots = process.env.SCHOOL_QOL_SHOTS
 const pad = (value) => String(value).padStart(2, '0')
 const day = (offset) => { const date = new Date(); date.setDate(date.getDate() + offset); return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` }
 const event = (id, title, date, from, to) => ({ id, calendarId: 'personal', title, start: `${date}T${from}`, end: `${date}T${to}`, allDay: false, location: '', notes: '', notePath: '', recurrence: 'none', recurrenceUntil: null, exceptionDates: [] })
-const profile = createProfile('school-qol-')
+const profile = createProfile('school-qol-', { storiesEnabled: true })
 fs.mkdirSync(path.join(profile.vault, 'Deutsch'))
 fs.writeFileSync(path.join(profile.vault, 'Start.md'), '# Start\n')
 fs.writeFileSync(path.join(profile.vault, 'Kalender.md'), `# Kalender\n\n<!-- fanotes-calendar-v1\n${JSON.stringify({ version: 1,

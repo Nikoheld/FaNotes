@@ -40,6 +40,30 @@ test('a vault that cannot be read is an error, never a shorter list', async (t) 
   await assert.rejects(scanVault(path.join(root, 'weg')), { code: 'EINCOMPLETE' })
 })
 
+test('a complete scan names what it could not look at, and only that', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const root = vault(t, 3, 2)
+  const [linked, drive] = [vault(t, 0, 0), vault(t, 0, 0)]
+  fs.writeFileSync(path.join(linked, 'a.md'), 'x')
+  fs.writeFileSync(path.join(drive, 'b.md'), 'x')
+  // Listed, but no file in it can be looked at; no permission at all; a second linked location without one.
+  const closed = [[path.join(root, 'Fach 0'), 0o444], [path.join(root, 'Fach 1'), 0o000], [drive, 0o000]]
+  for (const [folder, mode] of closed) fs.chmodSync(folder, mode)
+  try {
+    const links = { 'Fach 2': [linked, drive] }
+    await assert.rejects(scanVault(root, links), { code: 'EINCOMPLETE' })
+    for (const scan of [scanVault, scanHere]) {
+      const found = await scan(root, links, true)
+      assert.deepEqual(found.filter((file) => !file.unexamined).map((file) => file.path), ['Fach 2/a.md'])
+      assert.deepEqual(found.filter((file) => file.unexamined).map((file) => [file.path, file.unexamined]).sort(), [
+        ['Fach 0/Notiz 0.fanote', 'closed'], ['Fach 0/Notiz 1.fanote', 'closed'], ['Fach 1', 'closed'], ['Fach 2', 'closed'],
+      ])
+    }
+    // Gone while it is looked at, here a location that is not there any more.
+    assert.deepEqual((await scanVault(root, { 'Fach 0': [], 'Fach 1': [], 'Fach 2': [path.join(linked, 'weg')] }, true)).map((file) => [file.path, file.unexamined]), [['Fach 2', 'gone']])
+    await assert.rejects(scanVault(path.join(root, 'weg'), {}, true), { code: 'EINCOMPLETE' })
+  } finally { for (const [folder] of closed) fs.chmodSync(folder, 0o755) }
+})
+
 test('a worker that ends during a scan costs nothing but time', async (t) => {
   const root = vault(t, 4, 50)
   const scan = scanVault(root)

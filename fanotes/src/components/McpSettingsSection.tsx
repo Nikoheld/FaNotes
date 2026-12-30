@@ -134,7 +134,7 @@ export function McpSettingsSection({ settings, update }: Props) {
       <div id="settings-mcp-local" className="setting-card">
         <div className="setting-card-title"><Bot size={16} /><span>MCP-Server</span></div>
         <div className="setting-row">
-          <div className="setting-copy"><span>MCP-Server aktivieren</span><small>Ein lokaler MCP-Server liest deinen Vault direkt von dieser Festplatte, auch die Ordner, die du mit einem anderen Ort verknüpft hast. AI-Programme wie Claude, Cursor oder ChatGPT können dann Notizen, Aufgaben, Kalender, Karteikarten und Geschichten ansehen. Nichts wird hochgeladen, bis dein AI-Programm es abruft.</small></div>
+          <div className="setting-copy"><span>MCP-Server aktivieren</span><small>{settings.storiesEnabled ? 'Ein lokaler MCP-Server liest deinen Vault direkt von dieser Festplatte, auch die Ordner, die du mit einem anderen Ort verknüpft hast. AI-Programme wie Claude, Cursor oder ChatGPT können dann Notizen, Aufgaben, Kalender, Karteikarten und Geschichten ansehen. Nichts wird hochgeladen, bis dein AI-Programm es abruft.' : 'Ein lokaler MCP-Server liest deinen Vault direkt von dieser Festplatte, auch die Ordner, die du mit einem anderen Ort verknüpft hast. AI-Programme wie Claude, Cursor oder ChatGPT können dann Notizen, Aufgaben, Kalender, Karteikarten und weitere Dateien ansehen. Nichts wird hochgeladen, bis dein AI-Programm es abruft.'}</small></div>
           <div className="setting-control">{toggle('mcpEnabled', 'MCP-Server aktivieren')}</div>
         </div>
         <div className="setting-row">

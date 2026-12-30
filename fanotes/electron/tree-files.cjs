@@ -1,5 +1,6 @@
 'use strict'
 
+const { hiddenEntry } = require('./windowsNames.mjs')
 const path = require('node:path')
 
 /** Index files of operating systems and files another program is still writing. Never a document of the user. */
@@ -13,7 +14,7 @@ const UNFINISHED_FILE = /(?:\.tmp|\.part|\.partial|\.crdownload|~)$/iu
  * other programs and the system's own index files stay out, as they do in the sync (`isSyncablePath`).
  */
 function isListedTreeFile(name) {
-  if (!name || name.startsWith('.') || name.startsWith('~$') || name.startsWith('~WRL')) return false
+  if (!name || hiddenEntry(name) || name.startsWith('~$') || name.startsWith('~WRL')) return false
   return !SYSTEM_FILE.test(name) && !UNFINISHED_FILE.test(name)
 }
 

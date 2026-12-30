@@ -20,6 +20,18 @@
    "maxWer": 19.5,
    "maxRunsPerLine": 6,
    "minLinesExact": 80
+  },
+  "school-tune": {
+   "maxCer": 8.9,
+   "maxWer": 32.5,
+   "maxRunsPerLine": 3.4,
+   "minLinesExact": 98
+  },
+  "school-held": {
+   "maxCer": 14.2,
+   "maxWer": 37,
+   "maxRunsPerLine": 3.7,
+   "minLinesExact": 97
   }
  }
 }

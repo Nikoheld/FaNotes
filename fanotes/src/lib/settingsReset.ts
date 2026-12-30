@@ -10,7 +10,7 @@ export type SettingsPageId = 'appearance' | 'editor' | 'drawing' | 'files' | 'sy
 
 export const SETTINGS_PAGE_KEYS: Partial<Record<SettingsPageId, ReadonlyArray<keyof AppSettings>>> = {
   appearance: ['uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'compactMode', 'glassEffects', 'uiFont', 'editorFont', 'editorFontSize', 'previewFontSize', 'lineHeight'],
-  editor: ['readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'toolbarPosition', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'pdfFormFields'],
+  editor: ['readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'storiesEnabled', 'showLineNumbers', 'spellcheck', 'autocorrect', 'toolbarPosition', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'pdfFormFields'],
   accessibility: ['reduceMotion', 'sidebarWidth', 'rightPanelWidth'],
   drawing: ['paperStyle', 'paperSquareMm', 'penColor', 'penWidth', 'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees', 'recognitionMode', 'recognitionLanguage', 'marginTranscript', 'keepDrawingAfterInsert', 'experimentalHandwritingToText'],
   files: ['autosaveDelay', 'defaultFolder', 'dateFormat', 'experimentalNoteBackup'],
@@ -46,7 +46,7 @@ export const resetSettingKeys = (settings: AppSettings, defaults: AppSettings, k
  */
 export const RESETTABLE_SETTING_KEYS: ReadonlyArray<keyof AppSettings> = [
   // Editor behaviour
-  'readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect',
+  'readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'storiesEnabled', 'showLineNumbers', 'spellcheck', 'autocorrect',
   'showWordCount', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'showOutline', 'autosaveDelay', 'pdfFormFields',
   // Pen and handwriting tuning
   'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees',

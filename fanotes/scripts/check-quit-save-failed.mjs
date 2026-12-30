@@ -592,7 +592,7 @@ section('story', () => withProfile('story', { 'Deutsch/Notiz.md': ORIGINAL }, as
   ok('story: restoring finishes', await restoreAll(second.page))
   ok('story: both paragraphs are in the scene file', await soon(() => scenes().includes('Erster Absatz.') && scenes().includes('Zweiter Absatz äöü.'), 'scene restored', 8000))
   ok('story: the store is empty', batches(profile).length === 0)
-}))
+}, { storiesEnabled: true }))
 
 // ---- The OS ends the session: no dialog, no hang, nothing lost ----
 for (const route of ['sigterm', 'session-end']) section(route, () => withProfile(route, { 'Notiz.md': ORIGINAL }, async (profile, open) => {
@@ -774,8 +774,9 @@ section('live', async () => {
     await a.page.locator('.share-user-list li', { hasText: 'bob.quit' }).first().waitFor({ timeout: 20_000 })
     await until(async () => {
       await b.page.keyboard.press('Control+p')
-      await b.page.keyboard.type('Jetzt synchronisieren')
-      await sleep(400)
+      // The list loads when it is first opened: keys typed before that are lost, and Enter would run its first command.
+      await b.page.locator('.command-palette input').fill('Jetzt synchronisieren')
+      await b.page.locator('.command-palette button.selected', { hasText: 'Jetzt synchronisieren' }).waitFor({ timeout: 10_000 })
       await b.page.keyboard.press('Enter')
       await sleep(1200)
       const head = b.page.locator('.shared-with-me__head').first()

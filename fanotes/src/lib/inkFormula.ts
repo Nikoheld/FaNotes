@@ -129,3 +129,12 @@ export const restoredNumbers = <T extends FramedChar>(
   }
   return changed ? out : null
 }
+
+/**
+ * True for a page of worked steps: at least four lines read as formulas, and most of the page is. The glyph recognizer takes
+ * one formula, not a page of them, so such a page is text in automatic mode; a single formula or a short equation stays math.
+ */
+export const readsAsSteps = (ink: { confidence: number; lines: ReadonlyArray<{ formula?: boolean }> }) => {
+  const steps = ink.lines.filter((line) => line.formula).length
+  return ink.confidence >= 55 && steps >= 4 && steps * 2 >= ink.lines.length
+}

@@ -14,6 +14,7 @@ import {
 } from '../lib/penActions'
 import {
   activeProfileId,
+  profileOf,
   sanitizePenBindings,
   resolveControlAction,
   triggerLabel,
@@ -28,6 +29,7 @@ import {
   PEN_MODELS,
   TABLET_MODELS,
   penModelById,
+  strayControlLabel,
   tabletModelById,
   tabletModelControls,
   type PenModel,
@@ -74,7 +76,7 @@ export function PenBindingsDialog({ settings, onChange, onClose }: Props) {
   // The profile being edited: the chosen tablet, or the detected one, or the generic tablet.
   const editId = activeProfileId(bindings, detected.model) ?? GENERIC_TABLET_ID
   const model: TabletModel = tabletModelById(editId) ?? tabletModelById(GENERIC_TABLET_ID)!
-  const profile = bindings.profiles[model.id] ?? emptyProfile()
+  const profile = useMemo(() => profileOf(bindings, model.id) ?? emptyProfile(), [bindings, model.id])
   const pen: PenModel = penModelById(profile.pen) ?? penModelById(model.pen) ?? PEN_MODELS[0]
   const shared = useMemo(() => sanitizeTabletButtonMap(settings.tabletButtons) as Record<string, string>, [settings.tabletButtons])
 
@@ -96,26 +98,33 @@ export function PenBindingsDialog({ settings, onChange, onClose }: Props) {
       rows.push({ id: 'pen-barrel-double', label: 'Seitliche Taste doppelt', group: 'pen', learnable: false, hint: 'Zweimal schnell drücken; die Einzelaktion läuft beim ersten Druck mit' })
     }
     for (const control of tabletModelControls(model)) rows.push({ id: control.id, label: control.label, group: 'tablet', learnable: true })
+    // A binding saved for a key this model or pen does not have keeps working, so it stays in the list and can be removed.
+    const known = new Set(rows.map((row) => row.id))
+    for (const id of new Set([...Object.keys(profile.actions), ...Object.keys(profile.triggers)])) {
+      const label = known.has(id) || ((profile.actions[id] ?? 'none') === 'none' && !profile.triggers[id]) ? null : strayControlLabel(id)
+      const onTablet = /^(express|ring)/.test(id)
+      if (label) rows.push({ id, label, group: onTablet ? 'tablet' : 'pen', learnable: onTablet, hint: 'Am gezeigten Modell nicht vorhanden; die Belegung gilt weiter' })
+    }
     return rows
-  }, [model, pen])
+  }, [model, pen, profile])
 
   const actionOf = useCallback((control: string) => resolveControlAction(shared, bindings, model.id, control), [bindings, model.id, shared])
-  const triggerOf = (control: string): PenTrigger | undefined => bindings.profiles[model.id]?.triggers[control]
+  const triggerOf = (control: string): PenTrigger | undefined => profile.triggers[control]
 
   const labels = useMemo<StageLabel[]>(() => controls.filter((row) => !row.id.startsWith('pen-barrel-')).flatMap((row) => {
     const action = actionOf(row.id)
-    const trigger = bindings.profiles[model.id]?.triggers[row.id]
+    const trigger = profile.triggers[row.id]
     const focus = row.id === selected || row.id === hovered
     if (action === 'none' && !trigger && !focus) return []
     return [{ control: row.id, title: row.label, action: action === 'none' ? '' : penActionLabel(action, paletteLabels) }]
-  }), [actionOf, bindings, controls, hovered, model.id, paletteLabels, selected])
+  }), [actionOf, controls, hovered, paletteLabels, profile, selected])
 
   const save = (next: PenBindings, nextShared?: Record<string, string>) => {
     onChange({ ...settings, penBindings: next, ...(nextShared ? { tabletButtons: nextShared as AppSettings['tabletButtons'] } : {}) })
   }
   const withProfile = (mutate: (profile: PenProfile) => void) => {
     const next: PenBindings = { ...bindings, profiles: { ...bindings.profiles } }
-    const copy: PenProfile = { ...(next.profiles[model.id] ?? emptyProfile()) }
+    const copy: PenProfile = { ...profile }
     copy.actions = { ...copy.actions }
     copy.triggers = { ...copy.triggers }
     mutate(copy)
@@ -162,8 +171,8 @@ export function PenBindingsDialog({ settings, onChange, onClose }: Props) {
   const duplicates = useMemo(() => {
     if (!selectedTrigger) return false
     const key = JSON.stringify(selectedTrigger)
-    return Object.entries(bindings.profiles[model.id]?.triggers ?? {}).some(([id, trigger]) => id !== selected && JSON.stringify(trigger) === key)
-  }, [bindings.profiles, model.id, selected, selectedTrigger])
+    return Object.entries(profile.triggers).some(([id, trigger]) => id !== selected && JSON.stringify(trigger) === key)
+  }, [profile, selected, selectedTrigger])
 
   const filtered = useMemo(() => {
     const terms = query.trim().toLocaleLowerCase('de').split(/\s+/).filter(Boolean)

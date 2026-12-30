@@ -458,12 +458,12 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
       }
       return false
     },
-    async scan(expectedVaultId) {
+    async scan(expectedVaultId, complete = false) {
       const root = await currentRoot(expectedVaultId)
       // A session layer that cannot pack must not stop the sync: the working copy keeps the edits, and the archive
       // on disk is simply as of the last pack.
       await Promise.resolve().then(() => beforeScan(root)).catch(() => undefined)
-      return scanVault(root, await linkedFolderMap(folderLocations(root)))
+      return scanVault(root, await linkedFolderMap(folderLocations(root)), complete)
     },
     /** Linked folders that are offline now: what is missing under them is not gone, and nothing may be written there. */
     async unavailable(expectedVaultId) {
@@ -631,7 +631,7 @@ const SYNC_CHANNELS = Object.freeze({
 
 function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.vaultId, () => host.vaultId())
-  handle(SYNC_CHANNELS.scan, (_event, expectedVaultId) => host.scan(expectedVaultId))
+  handle(SYNC_CHANNELS.scan, (_event, expectedVaultId, complete) => host.scan(expectedVaultId, complete === true))
   handle(SYNC_CHANNELS.read, (_event, relativePath, expectedVaultId) => host.read(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId, expect) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId, expect))
   handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId, expect) => host.remove(relativePath, expectedVaultId, expect))

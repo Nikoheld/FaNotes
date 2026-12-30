@@ -1,5 +1,6 @@
 'use strict'
 
+const { hiddenEntry } = require('./windowsNames.mjs')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
@@ -111,14 +112,14 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
       // Files the tree never lists (the Dirent already says "file" and the extension is not shown) are not stat'ed.
       const statJobs = new Map()
       for (const directoryEntry of directoryEntries) {
-        if (directoryEntry.name.startsWith('.') || directoryEntry.isSymbolicLink()) continue
+        if (hiddenEntry(directoryEntry.name) || directoryEntry.isSymbolicLink()) continue
         if (seen.has(directoryEntry.name) && !directoryEntry.isDirectory()) continue
         if (directoryEntry.isFile() && !isListedTreeFile(directoryEntry.name, path.extname(directoryEntry.name).toLocaleLowerCase('en-US'))) continue
         const entryPath = path.join(scan, directoryEntry.name)
         statJobs.set(directoryEntry.name, withTreeIoSlot(() => fsp.lstat(entryPath)).catch(() => null))
       }
       for (const directoryEntry of directoryEntries) {
-        if (directoryEntry.name.startsWith('.') || directoryEntry.isSymbolicLink()) continue
+        if (hiddenEntry(directoryEntry.name) || directoryEntry.isSymbolicLink()) continue
         const duplicate = seen.has(directoryEntry.name)
         // Only folders can repeat across linked locations (merged below); a repeated file keeps the first.
         if (duplicate && !directoryEntry.isDirectory()) continue
@@ -203,7 +204,7 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
       const scanReal = mapped ? await withTreeIoSlot(() => fsp.realpath(scan)).catch(() => null) : containRoot
       if (mapped && !scanReal) continue
       for (const directoryEntry of directoryEntries) {
-        if (directoryEntry.name.startsWith('.') || directoryEntry.isSymbolicLink()) continue
+        if (hiddenEntry(directoryEntry.name) || directoryEntry.isSymbolicLink()) continue
         const duplicate = seen.has(directoryEntry.name)
         // Only plain folders can repeat across linked locations (merged below).
         if (duplicate && (!directoryEntry.isDirectory() || STORY_FOLDER.test(directoryEntry.name))) continue

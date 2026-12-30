@@ -1,3 +1,4 @@
+import { originalName } from '../../electron/windowsNames.mjs'
 import { translateUiText, uiFormat, uiText } from '../i18n'
 import { notePathNow } from './noteMoves'
 
@@ -39,7 +40,7 @@ export const movedItemsListed = (undos: readonly MoveUndo[], listed: (path: stri
 }
 
 const quoted = (names: readonly string[]) => [...names.slice(0, 4).map((name) => `„${name}“`), ...(names.length > 4 ? ['…'] : [])].join(', ')
-const folderName = (path: string) => path.split('/').pop() || uiText('Oberste Ebene', 'Top level')
+const folderName = (path: string) => originalName(path.split('/').pop() ?? '') || uiText('Oberste Ebene', 'Top level')
 
 /** The sentence about the entries that are not back; `others`: the rest is. */
 export const notBackMessage = (left: readonly NotBack[], others: boolean): string => {
