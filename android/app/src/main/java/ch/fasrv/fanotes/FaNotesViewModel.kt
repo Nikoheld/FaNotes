@@ -7001,6 +7001,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadCalendar() {
+        val lastEdit = calendarCopy.last
         viewModelScope.launch {
             // As in [loadHomework].
             managedNoteMutex.withLock {
@@ -7013,6 +7014,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val loaded = withContext(Dispatchers.IO) { calendarWithHomework() }
+                // Edits appear immediately, even while their saves wait for this lock. Publishing the
+                // old file now would make the next gesture start from the event before the edit.
+                if (calendarCopy.last !== lastEdit) {
+                    loadCalendar()
+                    return@launch
+                }
                 calendar.value = loaded.second
                 calendarCopy.base = loaded.third
                 calendarCopy.epoch += 1
@@ -7384,16 +7391,26 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun moveCalendarOccurrence(key: String, start: java.time.LocalDateTime) {
-        saveCalendar(ch.fasrv.fanotes.desk.moveCalendarOccurrence(calendar.value, key, start))
+        saveCalendarDrag(ch.fasrv.fanotes.desk.moveCalendarOccurrence(calendar.value, key, start))
     }
 
     fun resizeCalendarOccurrence(key: String, end: java.time.LocalDateTime) {
-        saveCalendar(ch.fasrv.fanotes.desk.resizeCalendarOccurrence(calendar.value, key, end))
+        saveCalendarDrag(ch.fasrv.fanotes.desk.resizeCalendarOccurrence(calendar.value, key, end))
+    }
+
+    private fun saveCalendarDrag(next: ch.fasrv.fanotes.desk.CalendarDocument) {
+        // A reload can remove the dragged occurrence or put its start after the requested end.
+        if (next === calendar.value) return calendarEditRejected()
+        saveCalendar(next)
+    }
+
+    private fun calendarEditRejected() {
+        message.value = "Der Termin konnte nicht geändert werden. Prüfe den aktuellen Kalender und versuche es erneut."
     }
 
     /** Changes one event; the notice about it brings the event back as it was, a series with all its days. */
     private fun changeEvent(eventId: String, notice: String, series: String, change: (ch.fasrv.fanotes.desk.CalendarDocument) -> ch.fasrv.fanotes.desk.CalendarDocument) {
-        val event = calendar.value.events.find { it.id == eventId } ?: return
+        val event = calendar.value.events.find { it.id == eventId } ?: return calendarEditRejected()
         saveCalendar(change(calendar.value))
         // A deleted task is offered back once it is out of the list.
         if (ch.fasrv.fanotes.desk.isHomeworkEventId(eventId)) return

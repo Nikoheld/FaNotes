@@ -690,6 +690,53 @@ class ViewModelStartupTest {
         assertEquals(synced.copy(title = "Probe", calendarId = storedEvents().single().calendarId), storedEvents().single())
     }
 
+    @Test
+    fun aReloadDuringAMoveKeepsTheMoveForTheNextResize() {
+        val model = calendarOpen()
+        val read = gate().apply { holdRead = "Kalender.md" }
+        model.loadCalendar()
+        settle("reload reading") { read.entered.count == 0L }
+        val write = gate().apply { holdWrite = "Kalender.md" }
+        try {
+            model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+            read.release.countDown()
+            settle("move writing") { write.entered.count == 0L }
+            model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T18:30"))
+        } finally {
+            read.release.countDown()
+            write.release.countDown()
+        }
+        settle("resize saved") { storedEvents().any { it.end == "2026-12-10T18:30" } }
+        assertEquals("2026-12-10T14:00", storedEvents().single().start)
+    }
+
+    @Test
+    fun aResizeThatNoLongerFitsAfterAReloadIsReported() {
+        val model = calendarOpen()
+        write("Kalender.md", calendarText(choir.copy(start = "2026-12-10T14:00", end = "2026-12-10T15:00")))
+        model.loadCalendar()
+        val latest = storedEvents()
+        settle("move loaded") { model.calendar.value.events == latest }
+        model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T10:30"))
+        assertTrue(model.message.value.orEmpty().contains("Termin konnte nicht geändert werden"))
+        assertEquals(latest, model.calendar.value.events)
+    }
+
+    @Test
+    fun aMoveOrSkipOfAnEventRemovedByAReloadIsReported() {
+        val model = calendarOpen()
+        write("Kalender.md", calendarText(choir.copy(id = "other")))
+        model.loadCalendar()
+        val latest = storedEvents()
+        settle("replacement loaded") { model.calendar.value.events == latest }
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        assertTrue(model.message.value.orEmpty().contains("Termin konnte nicht geändert werden"))
+        model.message.value = null
+        model.skipCalendarOccurrence("e", "2026-12-10")
+        assertTrue(model.message.value.orEmpty().contains("Termin konnte nicht geändert werden"))
+        assertEquals(latest, model.calendar.value.events)
+    }
+
     /** Moving, resizing, skipping and duplicating from a view that has not seen the newer file yet: its changes stay. */
     @Test
     fun aViewOlderThanTheFileOverwritesNothingInIt() {
@@ -703,11 +750,12 @@ class ViewModelStartupTest {
         )
         val model = calendarOpen()
         for ((name, action) in actions) {
-            val shown = if (name == "skip") choir.copy(recurrence = "weekly") else choir
+            // A previous load can still show the same times while the preceding save finishes.
+            val shown = choir.copy(title = "Chor $name", recurrence = if (name == "skip") "weekly" else choir.recurrence)
             write("Kalender.md", calendarText(shown))
+            val expected = storedEvents()
             model.loadCalendar()
-            settle("$name: loaded") { model.calendar.value.events.singleOrNull()?.let { it.notes == "" && it.start == choir.start && it.end == choir.end && it.recurrence == shown.recurrence } == true }
-            idle()
+            settle("$name: loaded") { model.calendar.value.events == expected }
             write("Kalender.md", calendarText(shown.copy(notes = "newer", extra = mapOf("color" to "\"blue\""))))
             val before = storedEvents()
             action(model)
