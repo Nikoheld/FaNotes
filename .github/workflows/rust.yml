@@ -75,12 +75,17 @@ jobs:
         run: cargo test --locked --workspace --no-fail-fast -- $TEST_SKIPS
 
   # The helper programs in fanotes/native-ocr are committed. Built again from this source they must be the same, byte for byte.
-  # The linker and the C start-up files are part of them, so this runs on the Debian they are built on.
+  # The linker and the C start-up files are part of them, so this runs on the Debian they are built on. The linker for Windows
+  # sorts the imported DLLs by the paths of the files they come from: the Rust library, the build folder and
+  # mingw-w64 have to stand in this order, as /home, /srv and /usr do.
   helpers:
     name: Committed helper programs match their source
     runs-on: ubuntu-24.04
     container: debian:trixie
     timeout-minutes: 30
+    env:
+      RUSTUP_HOME: /home/rust/.rustup
+      CARGO_HOME: /home/rust/.cargo
     defaults:
       run:
         shell: bash
@@ -97,9 +102,11 @@ jobs:
         run: |
           toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$toolchain" --target x86_64-pc-windows-gnu
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
       - name: Build them again
         run: |
+          cp -r . /srv/fanotes
+          cd /srv/fanotes
           (cd fanotes && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --no-audit --no-fund --ignore-scripts)
           sha256sum fanotes/native-ocr/*/fanotes-ocr* > before.txt
           node fanotes/scripts/build-native-ocr.mjs
@@ -109,7 +116,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: helper-programs
-          path: fanotes/native-ocr/*/fanotes-ocr*
+          path: /srv/fanotes/fanotes/native-ocr/*/fanotes-ocr*
           retention-days: 3
 
   windows:

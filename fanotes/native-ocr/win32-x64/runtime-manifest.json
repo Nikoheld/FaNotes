@@ -8,7 +8,7 @@
   "executable": {
     "file": "fanotes-ocr.exe",
     "size": 1360384,
-    "sha256": "3a36751ea07ad6d8fcd029163356ee8c1693d39639a723e17e05637ba8cc47cd"
+    "sha256": "677d2a3e4b787bfa0e6f52fc4712134f1f8ea7227446f90f42ee6f4a0e6257c7"
   },
   "onnxruntime": {
     "version": "1.21.0",
