@@ -6,7 +6,7 @@ import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, 
 import { laterStats, movedNoteStatsKey, noteStatsKey, NOTE_STATS_PREFIX, textSaveOf } from './webNoteSave'
 import type { PageStats } from './pageStats'
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
-import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd, stripFamdPayload } from './famd'
+import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, headerLooksStored, isPdfNotePath, parseFamd, serializeFamd, stripFamdPayload } from './famd'
 import { famdWithText } from './webNoteRecord'
 import { createWebFamdOwners } from './famdOwnerWeb'
 import { famdIsDamaged } from '../../electron/famdDamage.mjs'
@@ -56,6 +56,13 @@ import {
   validateWebFolderPaths,
   type FolderLocationMap,
 } from './webFolderLocations'
+
+/** A `.famd` read to put a box, mark, link or version into it. One nobody here can read (damaged, of a later version) stays as it is. */
+const readToRewrite = (stored: string) => {
+  const parsed = parseFamd(stored)
+  if (!parsed.payload && headerLooksStored(stored)) throw new Error('Die Notiz konnte nicht gelesen werden und wurde nicht überschrieben.')
+  return parsed
+}
 
 const DATABASE_NAME = 'fanotes-web-vault'
 const DATABASE_VERSION = 1
@@ -582,7 +589,8 @@ export function createBrowserApi(): FaNotesApi {
     }
     folderLocations = sanitizeFolderLocationMap(meta.get('folderLocations'))
     const storedArriving = meta.get('syncArriving')
-    if (Array.isArray(storedArriving)) famdOwners.setArriving(storedArriving.filter((path): path is string => typeof path === 'string'))
+    // After a restart only the PDFs that are missing count, as on the desktop (electron/sync-arriving.cjs).
+    if (Array.isArray(storedArriving)) famdOwners.setArriving(storedArriving.filter((path): path is string => typeof path === 'string' && /\.pdf$/iu.test(path)))
     fileRows.forEach((row) => files.set(row.path, row))
     folderRows.forEach((row) => folders.set(row.path, row))
     assetRows.forEach((row) => assets.set(row.path, row.value))
@@ -650,6 +658,10 @@ export function createBrowserApi(): FaNotesApi {
     },
   })
   /** The note's or PDF's own `X.famd`: none while it belongs to the other file of the name. */
+  const localBackups = async (notePath: string): Promise<NoteBackupSnapshot[]> => {
+    const row = await requestResult(database.transaction('meta', 'readonly').objectStore('meta').get(`note-backups:${notePath}`) as IDBRequest<MetaRecord | undefined>)
+    return parseNoteBackups(row?.value)
+  }
   const ownFamd = async (notePath: string) => (await famdOwners.shows(resolveStored(notePath, true)) ? files.get(companionNotePath(notePath, '.famd')) : undefined)
   /** Archive notes are read-only in the browser: every write to one of their paths (or to the legacy file beside it) is refused. */
   const refuseArchiveWrite = (path: string) => {
@@ -819,8 +831,21 @@ export function createBrowserApi(): FaNotesApi {
   }
 
   // Per-note settings follow the note: paper style and tree colour.
+  /** Entry -> its companions that were there when its rename, move or trash began. */
+  const leavingWith = new Map<string, string[]>()
+  const rememberCompanions = (logical: string) => {
+    const own = /^(.*)\.(md|markdown|pdf|famd)$/iu.exec(logical)
+    const names = !own ? [] : own[2].toLowerCase() === 'famd' ? [`${own[1]}.md`, `${own[1]}.markdown`] : [`${own[1]}.famd`]
+    if (leavingWith.size > 200) leavingWith.clear()
+    leavingWith.set(logical, names.filter((candidate) => files.has(resolveStored(candidate, true))))
+  }
   const remapNotePaper = async (from: string, to: string | null, withStats = true) => {
     await remapFileColors(from, to)
+    const kept = to === null || to === from ? [] : await localBackups(from)
+    if (to !== null && kept.length) {
+      await setMeta(`note-backups:${to}`, [...await localBackups(to), ...kept].map((item) => ({ ...item, notePath: to })), false)
+      await setMeta(`note-backups:${from}`, [], false)
+    }
     // Not when it goes to the trash: it may come back. Nor when `X.famd` stays with the other file of the name.
     if (to !== null && withStats) await moveNoteStats(from, to)
     const next = new Map<string, PaperStyle>()
@@ -1110,6 +1135,13 @@ export function createBrowserApi(): FaNotesApi {
     getFastTree: async () => { await ready; return buildTree() },
     getTree: async () => { await ready; return buildTree() },
     entryMissing: async () => false,
+    // Exactly what went along, as on the desktop: the handwriting that stays with the PDF is not marked as deleted for the sync.
+    filesGoneWith: async (rawPath) => {
+      const logical = normalizePath(rawPath)
+      const had = leavingWith.get(logical)
+      leavingWith.delete(logical)
+      return had ? had.filter((candidate) => !files.has(resolveStored(candidate, true))) : null
+    },
     famdOwner: async (rawPath, operation, copyTo) => {
       await ready
       const path = resolveStored(normalizePath(rawPath), true)
@@ -1521,6 +1553,7 @@ export function createBrowserApi(): FaNotesApi {
       const logical = normalizePath(rawPath)
       const path = resolveStored(logical, false)
       refuseArchiveStructure(path)
+      rememberCompanions(logical)
       const wasFolder = folders.has(path) && !files.has(path) && !(assets.has(path) && /\.pdf$/iu.test(path))
       const present = async (next: string) => {
         const shown = logicalResult(logical, next)
@@ -1628,6 +1661,7 @@ export function createBrowserApi(): FaNotesApi {
       const logical = normalizePath(rawPath)
       const path = resolveStored(logical, false)
       refuseArchiveStructure(path)
+      rememberCompanions(logical)
       const logicalDest = typeof rawDestFolder === 'string' && rawDestFolder.trim() ? normalizePath(rawDestFolder) : ''
       const movingFolder = folders.has(path) && !files.has(path) && !(assets.has(path) && /\.pdf$/iu.test(path))
       const dest = movingFolder ? logicalDest : contentDirectory(folderLocations, logicalDest, (candidate) => folders.has(candidate))
@@ -1811,6 +1845,7 @@ export function createBrowserApi(): FaNotesApi {
       const logical = normalizePath(rawPath)
       const path = resolveStored(logical, false)
       refuseArchiveStructure(path)
+      rememberCompanions(logical)
       const single = files.has(path) || assets.has(path)
       const { follow, asked: sharedName } = single ? await famdOwners.goesAlong('trash', path) : { follow: true, asked: false }
       const forgotten = forgetFolderLocations(folderLocations, logical)
@@ -2083,16 +2118,19 @@ export function createBrowserApi(): FaNotesApi {
       const famdPath = companionNotePath(path, '.famd')
       const written = await famdOwners.beforeChange(resolveStored(path, true))
       await rewriteRecord(famdPath, (stored = '') => {
-        const { markdown, payload } = parseFamd(stored)
+        const { markdown, payload } = readToRewrite(stored)
         links = own(mergeListById(own(rawBase), links, own(payload?.noteLinks), { moves: LINK_PLACE_FIELDS }))
         return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), noteLinks: links }, famdEncodingForSave(stored))
       })
       await written()
       return links
     },
+    // The backups of a note whose `X.famd` is not certainly its own stay in this browser until it has one (as electron/note-backups-local.cjs).
     readNoteBackups: async (rawPath) => {
       await ready
       const path = normalizePath(rawPath)
+      const kept = await localBackups(path)
+      if (kept.length) return parseNoteBackups([...parseNoteBackups(parseFamd((await ownFamd(path))?.content ?? '').payload?.noteBackups), ...kept])
       const famdPath = companionNotePath(path, '.famd')
       const record = await ownFamd(path)
       const archivedFamd = record ? null : await archives.readText(famdPath)
@@ -2103,8 +2141,9 @@ export function createBrowserApi(): FaNotesApi {
       await ready
       const path = normalizePath(rawPath)
       const record = await ownFamd(path)
-      if (!record || !record.content.includes('noteBackups')) return null
-      const entries = parseNoteBackups(parseFamd(record.content).payload?.noteBackups).map((snapshot: NoteBackupSnapshot) => ({
+      const kept = await localBackups(path).catch(() => [])
+      if (!kept.length && (!record || !record.content.includes('noteBackups'))) return null
+      const entries = parseNoteBackups([...parseNoteBackups(record ? parseFamd(record.content).payload?.noteBackups : []), ...kept]).map((snapshot: NoteBackupSnapshot) => ({
         id: snapshot.id,
         createdAt: snapshot.createdAt,
         ...(snapshot.label ? { label: snapshot.label } : {}),
@@ -2119,13 +2158,22 @@ export function createBrowserApi(): FaNotesApi {
       const own = (list: unknown) => parseNoteBackups(list).map((snapshot: NoteBackupSnapshot) => ({ ...snapshot, notePath: path }))
       let backups = own(rawBackups)
       const famdPath = companionNotePath(path, '.famd')
+      const kept = await localBackups(path)
+      // A backup is text: it needs no place in a file that is, or may be, the handwriting of a PDF.
+      if (await famdOwners.keepsBackupsApart(resolveStored(path, true))) {
+        const shown = parseNoteBackups(parseFamd((await ownFamd(path))?.content ?? '').payload?.noteBackups)
+        backups = own(mergeListById(own(rawBase), backups, own([...shown, ...kept])))
+        await setMeta(`note-backups:${path}`, backups, false)
+        return backups
+      }
       const written = await famdOwners.beforeChange(resolveStored(path, true))
       await rewriteRecord(famdPath, (stored = '') => {
-        const { markdown, payload } = parseFamd(stored)
-        backups = own(mergeListById(own(rawBase), backups, own(payload?.noteBackups)))
+        const { markdown, payload } = readToRewrite(stored)
+        backups = own(mergeListById(own(rawBase), backups, own([...parseNoteBackups(payload?.noteBackups), ...kept])))
         return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), noteBackups: backups }, famdEncodingForSave(stored))
       })
       await written()
+      if (kept.length) await setMeta(`note-backups:${path}`, [], false)
       return backups
     },
     writeNoteAnnotations: async (rawPath, rawList, rawBase) => {
@@ -2136,7 +2184,7 @@ export function createBrowserApi(): FaNotesApi {
       const famdPath = companionNotePath(path, '.famd')
       const written = await famdOwners.beforeChange(resolveStored(path, true))
       await rewriteRecord(famdPath, (stored = '') => {
-        const { markdown, payload } = parseFamd(stored)
+        const { markdown, payload } = readToRewrite(stored)
         list = parseAnnotations(mergeAnnotations(parseAnnotations(rawBase), list, parseAnnotations(payload?.annotations)))
         return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), annotations: list }, famdEncodingForSave(stored))
       })
@@ -2151,7 +2199,7 @@ export function createBrowserApi(): FaNotesApi {
       const famdPath = companionNotePath(path, '.famd')
       const written = await famdOwners.beforeChange(resolveStored(path, true))
       await rewriteRecord(famdPath, (stored = '') => {
-        const { markdown, payload } = parseFamd(stored)
+        const { markdown, payload } = readToRewrite(stored)
         return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), textFields: fields }, famdEncodingForSave(stored))
       })
       await written()
@@ -2173,7 +2221,7 @@ export function createBrowserApi(): FaNotesApi {
       if (!changes && !await famdOwners.shows(resolveStored(path, true))) return null
       const written = changes ? await famdOwners.beforeChange(resolveStored(path, true)) : null
       const record = await rewriteRecord(famdPath, (stored) => {
-        const parsed = parseFamd(stored ?? '')
+        const parsed = changes ? readToRewrite(stored ?? '') : parseFamd(stored ?? '')
         if (!ops.upserts.length && !ops.deletes.length) {
           fields = stored === undefined ? null : parsed.payload?.textFields ?? []
           return null

@@ -48,16 +48,19 @@ const make = (name, whose) => {
   drawings.push({ id, title: name, updatedAt: AT, imageRelativePath: `.fanotes/assets/${id}.png`, dataRelativePath: `.fanotes/assets/${id}.json`, drawingJson: JSON.stringify({ id, strokes: [{ id: 's1', points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] }] }) })
 }
 const WHOSE = ['pdf', 'note', 'unclear']
-for (const kind of ['zeigen', 'schreiben', 'umbenennen', 'verschieben', 'loeschen']) for (const whose of WHOSE) make(`${kind}-${whose}`, whose)
-// Read, but damaged. `kaputt`: a PDF is here, `allein`: none.
-for (const kind of ['kaputt', 'allein']) for (const what of ['schreiben', 'umbenennen', 'verschieben', 'loeschen', 'doppelt']) {
+for (const kind of ['zeigen', 'schreiben', 'umbenennen', 'verschieben', 'loeschen', 'sichern', 'weg', 'name', 'ort']) for (const whose of WHOSE) make(`${kind}-${whose}`, whose)
+// Read, but damaged, or written by a later version (`v3`, a header no version knows yet). `kaputt` and `v3`: a PDF is here, else none.
+const CLOSED = ['kaputt', 'allein', 'v3', 'v3allein']
+const withPdf = (kind) => !kind.endsWith('allein')
+const later = (text) => text.replace(/fanotes-famd:v\d/u, 'fanotes-famd:v3')
+for (const kind of CLOSED) for (const what of ['schreiben', 'umbenennen', 'verschieben', 'loeschen', 'doppelt']) {
   const name = `${kind}-${what}`
   make(name, 'note')
-  files[`${name}.famd`] = files[`${name}.famd`].slice(0, -40)
-  if (kind === 'allein') pdfs.splice(pdfs.indexOf(`${name}.pdf`), 1)
+  files[`${name}.famd`] = kind.startsWith('v3') ? later(files[`${name}.famd`]) : files[`${name}.famd`].slice(0, -40)
+  if (!withPdf(kind)) pdfs.splice(pdfs.indexOf(`${name}.pdf`), 1)
 }
 for (const whose of WHOSE) make(`statistik-${whose}`, whose)
-files['Kopie.md'] = files['Kopie 2.md'] = '# Kopie\n'
+for (const kind of CLOSED) files[`Kopie von ${kind}.md`] = '# Kopie\n'
 const original = { ...files }
 const stored = () => page.evaluate(async () => {
   const out = { files: {}, pdfs: [] }
@@ -137,6 +140,28 @@ try {
       ok(`undo, ${whose}: everything is back as it was`, !back.error && again.pdfs.includes(`${name}.pdf`) && again.files[`${name}.famd`] === original[`${name}.famd`], back.error)
     }
   }
+  // What went along with the note is told exactly: the sync marks nothing else as deleted (null would mean every usual companion).
+  for (const [kind, act] of [['weg', (file) => call('trashEntry', file)], ['name', (file) => call('renameEntry', file, file.replace('.md', '-neu.md'))], ['ort', (file) => call('moveEntry', file, 'Ordner')]]) for (const whose of WHOSE) {
+    const name = `${kind}-${whose}`
+    const done = await act(`${name}.md`)
+    const gone = await call('filesGoneWith', `${name}.md`)
+    const there = `${name}.famd` in (await stored()).files
+    ok(`${kind}, ${whose}: exactly what went along is said`, !done.error && there === (whose === 'pdf') && JSON.stringify(gone.value) === JSON.stringify(whose === 'pdf' ? [] : [`${name}.famd`]), `${done.error ?? ''} ${JSON.stringify(gone)}`)
+  }
+  // A backup is text: it is kept, also where the handwriting of the name is (or may be) the PDF's, and that file is not touched.
+  for (const whose of WHOSE) {
+    const name = `sichern-${whose}`
+    const backup = (id) => ({ id, notePath: `${name}.md`, createdAt: AT, content: `${textOf(name)}${id}\n` })
+    const first = await call('writeNoteBackups', `${name}.md`, [backup('nb-1')], [])
+    await call('writeNoteBackups', `${name}.md`, [backup('nb-1'), backup('nb-2')], [backup('nb-1')])
+    const read = async (file) => ((await call('readNoteBackups', file)).value ?? []).map((item) => item.id).join()
+    ok(`backup, ${whose}: kept, read again, and not shown with the PDF`, !first.error && await read(`${name}.md`) === 'nb-1,nb-2' && (await call('readNoteBackupSummary', `${name}.md`)).value?.entries?.length === 2 && await read(`${name}.pdf`) === '', first.error)
+    const now = (await stored()).files[`${name}.famd`]
+    ok(`backup, ${whose}: in the .famd only when it is the note's`, whose === 'note' ? parseFamd(now).payload.noteBackups.length === 2 : now === original[`${name}.famd`])
+    await start()
+    const renamed = await call('renameEntry', `${name}.md`, `${name}-neu.md`)
+    ok(`backup, ${whose}: there after a restart, and they go along with a rename`, !renamed.error && await read(`${name}-neu.md`) === 'nb-1,nb-2' && await read(`${name}.md`) === '', renamed.error)
+  }
   // The statistics of a note that is only looked at stay in this browser, by the name both share.
   for (const whose of WHOSE) {
     const name = `statistik-${whose}`
@@ -150,17 +175,17 @@ try {
     ok(`statistics, ${whose}: those of the note are never shown as the PDF's, also after its rename`, !looked.error && !renamed.error && before.join() === `${mine},0` && after.join() === `${mine},0`, looked.error ?? renamed.error ?? `${before} / ${after}`)
   }
   // Read, but damaged: it goes along byte for byte, and nobody writes into it.
-  for (const kind of ['kaputt', 'allein']) {
+  for (const kind of CLOSED) {
     const kept = (after, name) => {
       const copies = Object.entries(after.files).filter(([file]) => file.startsWith(`${name} (Konflikt`))
-      return kind === 'kaputt' ? copies.length === 1 && copies[0][1] === original[`${name}.famd`] : copies.length === 0
+      return withPdf(kind) ? copies.length === 1 && copies[0][1] === original[`${name}.famd`] : copies.length === 0
     }
     const name = (what) => `${kind}-${what}`
     const boxed = await call('mergeNoteTextFields', `${name('schreiben')}.md`, { upserts: [box], deletes: [] })
     const saved = await call('writeFile', `${name('schreiben')}.md`, 'Neuer Text\n')
     const renamed = await call('renameEntry', `${name('umbenennen')}.md`, `${name('umbenennen')}-neu.md`)
     const moved = await call('moveEntry', `${name('verschieben')}.md`, 'Ordner')
-    const copyTo = kind === 'kaputt' ? 'Kopie' : 'Kopie 2'
+    const copyTo = `Kopie von ${kind}`
     const doubled = await call('famdOwner', `${name('doppelt')}.md`, 'duplicate', `${copyTo}.md`)
     const after = await stored()
     const same = (what, at) => after.files[at] === original[`${name(what)}.famd`]

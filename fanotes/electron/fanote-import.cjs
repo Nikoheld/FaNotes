@@ -26,7 +26,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { makeFolders } = require('./folder-guard.cjs')
 const store = require('./fanote-store.cjs')
-const { famdOwner, readFamdFacts, typedText } = require('./famdOwner.mjs')
+const { famdClosed, famdOwner, readFamdFacts, saysPdf, typedText } = require('./famdOwner.mjs')
 const layout = require('./fanote-layout.cjs')
 const { ALIASES_PATH, UNREADABLE, assertReadable, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
 const { containsHandwriting, planCompanion, sameTyped } = require('./fanote-companion.cjs')
@@ -489,7 +489,7 @@ const textArchiveOf = async (loc, famdPath, famdText, archives) => {
 }
 
 /** Whether handwriting says that it was written on a PDF. */
-const famdOnPdf = (text) => { try { return text.includes('"pdfFrame"') && Boolean(require('./famd.cjs').parseFamd(text, { unpack: false }).payload?.pdfFrame) } catch { return false } }
+const famdOnPdf = (text) => { try { return /"pdf(?:Frame|Layout)"/u.test(text) && saysPdf(famdFactsOf(text)) } catch { return false } }
 
 /** `companionOwnerOf`: nobody can say whose it is. Nothing of this name is converted then. */
 const UNCLEAR = -2
@@ -517,9 +517,13 @@ const typedArchiveText = async (loc, famdPath, archives) => {
  */
 const companionOwnerOf = async (loc, mains, famdPath, archives = null) => {
   const isPdf = (main) => /\.pdf$/iu.test(main)
-  if (!mains.length || (mains.length === 1 && !isPdf(mains[0]))) return mains.length - 1
+  if (!mains.length) return -1
   const famdText = await fsp.readFile(await loc.physical(famdPath), 'utf8')
+  // A text alone has it, unless it says that it was made on a PDF (11.3 steps 5 to 9).
+  const alone = mains.length === 1 && !isPdf(mains[0])
+  if (alone && !famdText.includes('"pdfLayout"')) return 0
   const famd = famdFactsOf(famdText)
+  if (alone && famdClosed(famd)) return 0
   const notes = []
   for (const main of mains) if (!isPdf(main)) notes.push({ file: main, text: await fsp.readFile(await loc.physical(main), 'utf8') })
   const pdf = mains.findIndex(isPdf)
@@ -528,7 +532,8 @@ const companionOwnerOf = async (loc, mains, famdPath, archives = null) => {
   if (archive !== null) notes.push({ file: layout.archivePathForStem(splitStem(famdPath).dir, splitStem(famdPath).stem), text: archive })
   const answer = famdOwner({ notes, famd: { ...famd, file: famdPath }, pdf: pdf >= 0 ? mains[pdf] : null })
   // A typed note of this name whose archive got a longer one (`X (Markdown).fanote`) claims it as well.
-  if (pdf >= 0 && answer.step !== 3 && !famd.damaged && await textArchiveOf(loc, famdPath, famdText, archives)) return -1
+  // Not when the file says as well that it was made on the PDF (step 3).
+  if (pdf >= 0 && answer.step !== 3 && !famdClosed(famd) && await textArchiveOf(loc, famdPath, famdText, archives)) return saysPdf(famd) ? UNCLEAR : -1
   if (answer.owner === 'unclear') return UNCLEAR
   // Without its PDF here, `waitsForPdf` says that the first text does not get it.
   return answer.owner === 'pdf' ? Math.max(0, pdf) : mains.indexOf(answer.note)

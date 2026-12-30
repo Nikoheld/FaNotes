@@ -15,7 +15,8 @@ import { trackActivity } from '../stallMonitor'
 import { ageWord, baseReason, baseWord, kindOfSyncPath, platformWord, sizeWord, syncErrorWord, type ConflictFacts, type MergeWhy, type SyncDiagnosticEvent } from './conflictInfo'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
-import { isFamdSyncPath, isFanoteSyncPath, noteIsNewer, type NoteSyncKind } from '../famd'
+import { extensionOfName, folderKey, nameKey, readFamdFacts, saysPdf, typedText } from '../../../electron/famdOwner.mjs'
+import { isFamdSyncPath, isFanoteSyncPath, noteIsNewer, parseFamd, stripFamdPayload, type NoteSyncKind } from '../famd'
 import { isOnlyZeros, isZeroedFile } from '../zeroedFile'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
 import { baseCreated, fanoteBaseParts, fanoteCreated, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
@@ -2960,6 +2961,7 @@ export class SyncEngine {
       this.expressOpen = false
       if (poll !== null) window.clearTimeout(poll)
       await this.expressRun
+      await this.settleArriving()
     }
   }
 
@@ -2999,6 +3001,8 @@ export class SyncEngine {
     const written: string[] = []
     const writers = new Set<string>()
     try {
+      // All that is new, also the big files that stay for the pull: a PDF among them can be the one the handwriting is for.
+      await this.addArriving(listed.filter((entry) => !entry.deleted), idIndex)
       for (const entry of listed) {
         if (!this.expressOpen || this.stopRequested || this.state !== state) return
         if (entry.deleted || !entry.meta || !entry.sha256 || Number(entry.size) > SMALL_FILE_BYTES || idIndex.has(entry.id) || waiting.has(entry.id)) continue
@@ -3009,6 +3013,7 @@ export class SyncEngine {
         if (await this.exists(path)) continue
         const { result } = await this.applyRemote(entry, idIndex)
         if (result !== 'written' && result !== 'conflict') continue
+        if (this.comingPaths.delete(entry.id)) await this.tellArriving()
         written.push(path)
         this.accountStale = true
         if (entry.deviceId && entry.deviceId !== session.deviceId) writers.add(entry.deviceId)
@@ -3178,7 +3183,15 @@ export class SyncEngine {
   private async announceArriving(pending: readonly SyncRemoteEntry[], idIndex: ReadonlyMap<string, string>) {
     if (!this.host?.arriving || !this.keys || !this.state) return
     this.comingPaths.clear()
+    await this.addArriving(pending, idIndex)
+  }
+
+  private async addArriving(pending: readonly SyncRemoteEntry[], idIndex: ReadonlyMap<string, string>) {
+    if (!this.host?.arriving || !this.keys || !this.state) return
+    // What an earlier pull gave up on (tried again each time) holds nothing up: the files that are here decide.
+    const givenUp = new Set(this.state.skipped.map((entry) => entry.id))
     for (const entry of pending) {
+      if (givenUp.has(entry.id)) continue
       const known = idIndex.get(entry.id)
       if (known && (this.state.files[known]?.revision ?? -1) >= entry.revision) continue
       const remote = entry.deleted || !entry.meta ? null : await decryptMeta(this.keys, entry.id, entry.meta).then((meta) => meta.path, () => null)
@@ -3187,6 +3200,45 @@ export class SyncEngine {
       if (known && known !== path) this.comingPaths.set(`${entry.id}\0old`, known)
     }
     await this.tellArriving()
+  }
+
+  /**
+   * The transfers are over. What a whole pull listed (`dealtWith`) holds nothing up any more, also not when it was put off or
+   * cannot be read: what is here decides. Of the rest (offline, stopped, seen by the express lane only) just the PDFs that are
+   * missing count.
+   */
+  private async settleArriving(dealtWith?: ReadonlySet<string>) {
+    for (const [key, path] of [...this.comingPaths]) {
+      if (dealtWith?.has(key.split('\0')[0]) || !/\.pdf$/iu.test(path) || this.state?.files[path]) this.comingPaths.delete(key)
+    }
+    await this.tellArriving().catch(() => undefined)
+  }
+
+  /** Deletes of a PDF's handwriting that arrived without the one of the PDF: entry -> when it was first seen. */
+  private readonly inkDeletesSeen = new Map<string, number>()
+  /** Files whose delete the running pull has listed. */
+  private listedDeletes: ReadonlySet<string> = new Set()
+  /** How long the delete of the PDF itself may take after that of its handwriting. Tests shorten it. */
+  inkDeleteWaitMs = 60_000
+
+  /**
+   * Up to 2026.12.2-beta.8 trashing, renaming or moving `X.md` took the handwriting of `X.pdf` along, on every device
+   * (docs/FANOTE_FORMAT.md 11.6). `X.famd` that says it was made on a PDF, and holds no typed text, stays while that PDF stays.
+   * 'wait': the older app deletes one file after the other, and the PDF may be next. Null: not such a file, the delete applies.
+   */
+  private async inkStaysWithPdf(entry: SyncRemoteEntry, path: string, local: { bytes: Uint8Array; kind: NoteSyncKind }): Promise<'wait' | 'keep' | null> {
+    const files = this.state?.files
+    if (!files || extensionOfName(path) !== '.famd' || local.kind === 'unreadable' || this.isPendingDelete(path)) return null
+    const present = new Set(Object.keys(files))
+    const pdf = [...present].find((other) => extensionOfName(other) === '.pdf' && nameKey(other) === nameKey(path) && folderKey(other.slice(0, other.lastIndexOf('/') + 1)) === folderKey(path.slice(0, path.lastIndexOf('/') + 1)))
+    if (!pdf || this.listedDeletes.has(pdf) || this.isPendingDelete(pdf) || replacedByArchive(path, present) || !await this.presentHere(pdf)) return null
+    const facts = readFamdFacts(new TextDecoder().decode(local.bytes), { parseFamd, stripFamdPayload })
+    if (facts.damaged || facts.newer || !saysPdf(facts) || typedText(facts.text)) return null
+    const seen = this.inkDeletesSeen.get(entry.id) ?? Date.now()
+    this.inkDeletesSeen.set(entry.id, seen)
+    if (Date.now() - seen < this.inkDeleteWaitMs) return 'wait'
+    this.inkDeletesSeen.delete(entry.id)
+    return 'keep'
   }
 
   private async pull(): Promise<number> {
@@ -3265,6 +3317,7 @@ export class SyncEngine {
     const bigBytes = pending.reduce((sum, entry) => sum + (big(entry) ? Number(entry.size) : 0), 0)
     this.setState({ progress: { phase: 'pull', done: 0, total: pending.length } })
     const idIndex = new Map(Object.entries(this.state.files).map(([path, base]) => [base.id, path]))
+    this.listedDeletes = new Set(pending.flatMap((entry) => (entry.deleted ? idIndex.get(entry.id) ?? [] : [])))
     await this.announceArriving(pending, idIndex)
     // A `.fanote` that is open keeps its edits in a working copy; the host packs the settled ones into the archive when
     // it scans. Looked at before that, the archive reads as "unchanged here" and the server's version replaces it; the
@@ -3331,6 +3384,7 @@ export class SyncEngine {
       completed = true
     } finally {
       this.foldIndex = null
+      await this.settleArriving(completed ? new Set(pending.map((entry) => entry.id)) : undefined)
       if (this.state) {
         // Everything before the first entry that is still open has been dealt with. After a failure that is where
         // the next pull goes on: it neither skips an entry nor lists the finished ones again.
@@ -3463,6 +3517,15 @@ export class SyncEngine {
         delete this.state.files[knownPath]
         this.dropBase(entry.id)
         idIndex.delete(entry.id)
+        return { result: 'noop', path: knownPath }
+      }
+      const inkOfPdf = await this.inkStaysWithPdf(entry, knownPath, local)
+      if (inkOfPdf === 'wait') return { result: 'deferred', path: knownPath }
+      if (inkOfPdf === 'keep') {
+        // Sent again on top of the tombstone, as an edit that came after a delete.
+        const { contentSha256: _own, ...record } = base
+        this.state.files[knownPath] = { ...record, revision: entry.revision, sha256: '' }
+        this.log('info', `„${knownPath}“ ist die Handschrift eines PDFs, das bleibt. Ein anderes Gerät hat sie mit der gleichnamigen Notiz gelöscht; sie bleibt hier und wird wieder gesendet.`)
         return { result: 'noop', path: knownPath }
       }
       // Unchanged here, apart from what never counts as an edit (page statistics, a new timestamp): the delete applies.

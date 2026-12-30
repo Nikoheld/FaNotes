@@ -3305,7 +3305,7 @@ try {
         for (const name of [...entry.notes.map(({ file }) => file).filter((file) => !/\.fanote$/iu.test(file)), ...(entry.pdf ? [entry.pdf] : [])]) {
           const row = data.outcomes[entry.expect.outcome][name === entry.pdf ? 'pdf' : 'note']
           const other = entry.expect.outcome === 'note' && name !== entry.pdf && entry.expect.note !== name
-          const expected = entry.expect.outcome === 'unreadable' ? 'nothing is sent'
+          const expected = entry.expect.outcome === 'unreadable' || row.share === 'refused' ? 'nothing is sent'
             : ['note', 'pdf', 'pdf-not-here'].includes(entry.expect.outcome) && (other || !row.share.endsWith('with-famd'))
           for (const [where, ask] of [['desktop', desktop], ['web', web]]) {
             if (where === 'web' && entry.unreadable?.length) continue // its stores are always readable

@@ -7,6 +7,8 @@
  * returns, `pdf` its file name or null, `pending` files with a transfer under way, `unreadable` files ('.': the listing).
  */
 
+import { originalName } from './windowsNames.mjs'
+
 const NOTE_ORDER = ['.md', '.markdown', '.fanote']
 const splitName = (path) => {
   const name = path.slice(path.lastIndexOf('/') + 1)
@@ -14,8 +16,8 @@ const splitName = (path) => {
   return dot > 0 ? { stem: name.slice(0, dot), extension: name.slice(dot).toLowerCase() } : { stem: name, extension: '' }
 }
 export const extensionOfName = (path) => splitName(path).extension
-/** The name two files share: Unicode form and case do not tell notes apart. */
-export const nameKey = (path) => splitName(path).stem.normalize('NFC').toLowerCase()
+/** The name two files share: Unicode form and case do not tell notes apart, nor does the name Windows needs (`.fnw1-Heft.pdf` is `Heft.pdf`). */
+export const nameKey = (path) => splitName(originalName(path.slice(path.lastIndexOf('/') + 1))).stem.normalize('NFC').toLowerCase()
 /** One folder in two spellings: a disk may list its name in the other Unicode form, or in the case it was made with. */
 export const folderKey = (dir) => dir.normalize('NFC').toLowerCase()
 
@@ -54,15 +56,23 @@ const isNewer = (source, cut) => {
   try { return Number(/^fanotes-famd-v(\d+)$/u.exec(JSON.parse(source.slice(start)).schema)?.[1]) > 2 } catch { return false }
 }
 
+/**
+ * A header line of a kind no version up to this one writes (`fanotes-famd:v3`, or another word there): it counts its characters,
+ * or a payload follows. Asked only of a file without a payload that can be read, so a sentence that names a header is text.
+ */
+export const unknownFamdHeader = (source) => (
+  source.includes('fanotes-famd:') && /(?:^\uFEFF?|\n)<!--\s*fanotes-famd:(?!v[12]\b)[^\n]*?(?:\schars=\d|-->[^\S\n]*\r?\n\{)/u.test(source)
+)
+
 /** The same for a whole file, also with a header of a later version. */
 export const newerFamd = (source) => {
   const cut = source.lastIndexOf('fanotes-famd:v')
-  return cut >= 0 && isNewer(source, cut)
+  return (cut >= 0 && isNewer(source, cut)) || unknownFamdHeader(source)
 }
 
 /**
  * `famdFacts` of a whole file with the caller's own parser (famd.cjs, src/lib/famd.ts). `damaged`: it was read, it names a
- * payload, and that cannot be understood. A failed read never gets here.
+ * payload, and that cannot be understood. `newer`: a later version wrote it. A failed read never gets here.
  */
 export const readFamdFacts = (source, { parseFamd, stripFamdPayload }) => {
   const text = stripFamdPayload(source)
@@ -71,44 +81,70 @@ export const readFamdFacts = (source, { parseFamd, stripFamdPayload }) => {
   let payload = null
   try { payload = parseFamd(source, { unpack: false }).payload } catch { /* looked at below */ }
   if (payload) return famdFacts(text, payload)
+  if (newerFamd(source)) return { ...famdFacts(text, null), newer: true, marks: true }
   // The sign by which a save refuses to write over it (famd.cjs `famdLooksStored`).
   const cut = Math.max(source.lastIndexOf('fanotes-famd:v1'), source.lastIndexOf('fanotes-famd:v2'))
-  if (cut < 0) return famdFacts(text, null)
-  return isNewer(source, cut) ? { ...famdFacts(text, null), marks: true } : famdFacts(text, null, true)
+  return famdFacts(text, null, cut >= 0)
 }
+
+/** Read, but nobody here knows what is in it: it goes along byte for byte, and nobody writes into it. */
+export const famdClosed = (famd) => Boolean(famd?.damaged || famd?.newer)
 
 /** Whether the question is asked at all: every other note is read and written as ever. */
 export const ownerAsked = ({ notes, pdf, famd, pending = [] }) => (
-  notes.length > 0 && (pdf !== null || Boolean(famd?.pdfFrame) || Boolean(famd?.damaged) || pending.some((name) => extensionOfName(name) === '.pdf'))
+  notes.length > 0 && (pdf !== null || saysPdf(famd) || famdClosed(famd) || pending.some((name) => extensionOfName(name) === '.pdf'))
 )
 
-const outcomeOf = ({ owner, noteSide }, { pdf, notes, famd, unreadable = [] }) => {
+const outcomeOf = ({ owner, noteSide }, { pdf, notes, famd, unreadable = [] }, contradicts) => {
   if (unreadable.length) return 'unreadable'
-  if (famd?.damaged && notes.length) return 'damaged'
+  if (famdClosed(famd) && notes.length) return 'damaged'
   if (noteSide === 'note') return 'pending-claimed'
-  if (owner === 'unclear') return 'unclear'
+  if (owner === 'unclear') return contradicts ? 'contradiction' : 'unclear'
   if (owner === 'pdf') return pdf === null ? 'pdf-not-here' : notes.length ? 'pdf' : 'no-note'
   return pdf === null ? 'no-pdf' : 'note'
 }
 
-const decide = ({ notes, famd, pdf, pending = [], unreadable = [] }) => {
-  const byKind = [...notes].sort((a, b) => NOTE_ORDER.indexOf(extensionOfName(a.file)) - NOTE_ORDER.indexOf(extensionOfName(b.file)))
+const inOrder = (notes) => [...notes].sort((a, b) => NOTE_ORDER.indexOf(extensionOfName(a.file)) - NOTE_ORDER.indexOf(extensionOfName(b.file)))
+
+/** The text note that claims the `.famd`, whatever the answer is: the text it mirrors, else the ink line whose drawing it carries. */
+const claimOf = ({ notes, famd }) => {
+  // One nobody can read is nobody's by its text: that would let somebody write into it.
+  if (!famd || famdClosed(famd)) return undefined
+  const ids = [...inkLines(famd.text), ...(famd.inkId ? [famd.inkId] : [])]
+  const byKind = inOrder(notes)
+  return byKind.find(({ text }) => plain(text).length > 0 && plain(text) === plain(famd.text))
+    ?? byKind.find(({ text }) => inkLines(text).some((id) => ids.includes(id)))
+}
+
+/** The file says that it was made on a PDF. */
+export const saysPdf = (famd) => Boolean(famd?.pdfFrame || famd?.pdfLayout)
+
+/**
+ * A note claims a `.famd` that says as well that it was made on the PDF, which is here or on its way. Typing into the note used
+ * to write its text into the file of the PDF, so the claim proves nothing there. Without a PDF it holds: a note that was brought
+ * back alone must not wait for ever.
+ */
+export const famdContradicts = (entry) => saysPdf(entry.famd) && (entry.pdf !== null || (entry.pending ?? []).length > 0) && claimOf(entry) !== undefined
+
+const decide = (entry) => {
+  const { notes, famd, pdf, pending = [], unreadable = [] } = entry
+  const byKind = inOrder(notes)
   const note = (step, file) => ({ owner: 'note', note: file, step })
   const toPdf = (step) => ({ owner: 'pdf', step })
   const unclear = (step) => ({ owner: 'unclear', step })
-  const ids = famd ? [...inkLines(famd.text), ...(famd.inkId ? [famd.inkId] : [])] : []
-  // A damaged file is nobody's by its text: that would let somebody write into it.
-  const claim = famd && !famd.damaged && (byKind.find(({ text }) => plain(text).length > 0 && plain(text) === plain(famd.text))
-    ?? byKind.find(({ text }) => inkLines(text).some((id) => ids.includes(id))))
+  const claim = claimOf(entry)
+  const contradicts = famdContradicts(entry)
   if (unreadable.length) return unclear(1)
   // A transfer alone does not take the file on disk from the note that claims it.
-  if (pending.length) return claim ? { ...unclear(1), noteSide: 'note', note: claim.file } : unclear(1)
+  if (pending.length) return claim && !contradicts ? { ...unclear(1), noteSide: 'note', note: claim.file } : unclear(1)
   if (!famd) return byKind.length ? note(2, byKind[0].file) : toPdf(2)
-  if (famd.damaged && byKind.length) return unclear(2)
+  if (famdClosed(famd) && byKind.length) return unclear(2)
+  if (contradicts) return unclear(3)
   if (claim) return note(3, claim.file)
   if (!byKind.length) return pdf !== null ? toPdf(4) : note(4, famd.file)
   if (famd.pdfFrame && (!typedText(famd.text) || pdf === null)) return toPdf(5)
-  if (pdf === null) return note(6, byKind[0].file)
+  // Without the PDF, `ink.pdfLayout` speaks as it does beside it: the PDF was never here, is still being sent, or was deleted.
+  if (pdf === null && !famd.pdfLayout) return note(6, byKind[0].file)
   if (typedText(famd.text)) return unclear(7)
   if (byKind.some(({ text }) => !typedText(text))) return unclear(8)
   return famd.pdfLayout ? toPdf(9) : unclear(10)
@@ -117,7 +153,7 @@ const decide = ({ notes, famd, pdf, pending = [], unreadable = [] }) => {
 /** The answer of 11.3 with what follows from it: a row of `FAMD_OUTCOMES`, and the sentence each side shows. */
 export const famdOwner = (entry) => {
   const answer = decide(entry)
-  const outcome = outcomeOf(answer, entry)
+  const outcome = outcomeOf(answer, entry, famdContradicts(entry))
   const { owner } = answer
   const pdfHere = entry.pdf !== null
   return {
@@ -144,10 +180,13 @@ export const FAMD_OUTCOMES = Object.freeze({
   pdf: { note: side({ show: 'record', writeText: 'md', write: 'blocked' }, 'alone'), pdf: fullPdf },
   'pdf-not-here': { note: side({ show: 'record', writeText: 'md', write: 'refused' }, 'alone'), pdf: null },
   unclear: { note: side({ show: 'famd', writeText: 'md', write: 'copy-then-famd' }, { all: 'with-famd', ...copied, ...waits }), pdf: barePdf(leftBehind) },
+  // The handwriting is perhaps the PDF's, with the text of the note: it is given to nobody else.
+  contradiction: { note: side({ show: 'famd', writeText: 'md', write: 'copy-then-famd' }, { all: 'with-famd', ...copied, ...waits, share: 'refused' }), pdf: barePdf({ ...leftBehind, share: 'refused' }) },
   'pending-claimed': { note: side({ show: 'famd', writeText: 'md+famd', write: 'famd' }, { all: 'with-famd', ...waits }), pdf: barePdf(leftBehind) },
-  // Read, but the payload cannot be understood: it goes along byte for byte, and nobody writes into it.
-  damaged: { note: side({ show: 'famd', writeText: 'md', write: 'refused' }, { all: 'copy-then-with-famd', ...waits }), pdf: barePdf(leftBehind) },
-  unreadable: { note: side({ show: 'none', writeText: 'md', write: 'refused' }, { all: 'refused', ...waits }), pdf: barePdf({ all: 'alone', ...waits }) },
+  // Read, but the payload cannot be understood (damaged, or of a later version): it goes along byte for byte, and nobody writes into it.
+  // Nor is it shared: nobody can say that it is not the handwriting of the other one.
+  damaged: { note: side({ show: 'famd', writeText: 'md', write: 'refused' }, { all: 'copy-then-with-famd', ...waits, share: 'refused' }), pdf: barePdf({ ...leftBehind, share: 'refused' }) },
+  unreadable: { note: side({ show: 'none', writeText: 'md', write: 'refused' }, { all: 'refused', ...waits }), pdf: barePdf({ all: 'alone', ...waits, rename: 'refused', move: 'refused', share: 'refused' }) },
   'no-pdf': { note: full, pdf: null },
   'no-note': { note: null, pdf: fullPdf },
 })
@@ -158,8 +197,8 @@ const OTHER_NOTE = side({ show: 'record', writeText: 'md', write: 'blocked' }, '
 export const rowOf = (answer, entry, file) => {
   const row = FAMD_OUTCOMES[answer.outcome]
   if (extensionOfName(file) === '.pdf') return row.pdf
-  const first = [...entry.notes].sort((a, b) => NOTE_ORDER.indexOf(extensionOfName(a.file)) - NOTE_ORDER.indexOf(extensionOfName(b.file)))[0]
-  const holder = answer.note ?? first?.file
+  // Unclear: the note that claims it shows it and takes it along, else the first one.
+  const holder = answer.note ?? (claimOf(entry) ?? inOrder(entry.notes)[0])?.file
   if (answer.owner !== 'pdf' && answer.outcome !== 'unreadable' && file !== holder) return OTHER_NOTE
   return row.note
 }

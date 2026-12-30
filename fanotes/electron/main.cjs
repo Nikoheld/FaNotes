@@ -156,6 +156,7 @@ const {
   inkHasMarks,
   convertFamdDirectory,
   famdEncodingForSave,
+  famdLooksStored,
   parseFamd,
   placeGrownMarks,
   readFamdCompanion,
@@ -195,6 +196,7 @@ const {
 const goneFiles = require('./gone-files.cjs')
 const { createFamdOwners, famdRefusal } = require('./famd-owner.cjs')
 const { famdIsDamaged } = require('./famdDamage.mjs')
+const { newerFamd } = require('./famdOwner.mjs')
 const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -3001,7 +3003,9 @@ async function inkIsForeign(notePath, text = null) {
 const blockedInk = (asked) => famdRefusal({
   'maybe-hidden': 'Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben. Das PDF hat vielleicht Handschrift, die hier nicht angezeigt wird; sie liegt bei der Notiz.',
   'name-taken': 'Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben.',
-}[asked.file === asked.entry.pdf ? asked.answer.pdfSays : null] ?? (asked.answer.outcome === 'damaged'
+}[asked.file === asked.entry.pdf ? asked.answer.pdfSays : null] ?? (asked.answer.outcome === 'damaged' && asked.entry.famd?.newer
+  ? 'Die Handschrift unter diesem Namen braucht eine neuere FaNotes-Version. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.'
+  : asked.answer.outcome === 'damaged'
   ? 'Die Handschrift unter diesem Namen ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.'
   : asked.answer.outcome === 'unreadable'
   ? 'Eine Datei mit diesem Namen ist gerade nicht lesbar. Darum lässt sich hier noch nicht von Hand schreiben.'
@@ -3018,7 +3022,7 @@ async function beforeInkChange(notePath, was = undefined) {
   const asked = await inkSideOf(notePath, was)
   if (!asked) return null
   if (asked.row.write === 'blocked' || asked.row.write === 'refused') throw blockedInk(asked)
-  if (asked.row.write === 'copy-then-famd') await famdOwners.keepCopy(asked)
+  if (asked.row.write === 'copy-then-famd') await famdOwners.keepCopy(asked, { writing: true })
   return asked
 }
 const inkChanged = async (asked) => {
@@ -3803,7 +3807,7 @@ async function inkOfArchiveBeside(notePath, famdRelative) {
  * of the name can be that of a PDF: its handwriting is never that of the typed note. `asked`: why.
  */
 async function noteInkFile(notePath) {
-  const famdRelative = companionNotePath(notePath, '.famd')
+  const famdRelative = await famdOwners.famdFor(notePath)
   const asked = await famdOwners.ask(notePath)
   // A PDF and a loose note of one name: the one the file is not certainly for has none (docs/FANOTE_FORMAT.md 11.6).
   if (asked && !asked.archive && asked.row.show !== 'famd') return { target: null, apart: true, asked }
@@ -4124,6 +4128,19 @@ async function keepPdfViewStatsLocal(famdRelativePath, content) {
 }
 
 let localPageStatsStore = null
+/** Manual backups of notes whose `X.famd` is not certainly their own: on this device (note-backups-local.cjs). */
+let localNoteBackupsStore = null
+const localNoteBackups = () => {
+  localNoteBackupsStore ??= require('./note-backups-local.cjs').createLocalNoteBackups({ directory: path.join(app.getPath('userData'), 'note-backups'), atomicWrite })
+  return localNoteBackupsStore
+}
+/** All manual backups of a note: those in its own `.famd` and those kept on this device. */
+const backupsWith = async (notePath, stored) => {
+  const local = currentVaultPath ? await localNoteBackups().read(currentVaultPath, notePath) : []
+  const known = new Set((stored ?? []).map((item) => item.id))
+  return local.length ? [...(stored ?? []), ...local.filter((item) => !known.has(item.id))].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)) : stored ?? []
+}
+
 function localPageStats() {
   if (!localPageStatsStore) {
     localPageStatsStore = createLocalPageStats({
@@ -4325,6 +4342,8 @@ async function mutateFamdCompanionNow(notePath, mutate) {
       const existingSource = await readNoteInkFile(notePath)
       // Written back with the same encoding, so v2 ink can stay packed.
       const existing = existingSource ? parseFamd(existingSource, { unpack: false }) : { markdown: stripFamdPayload(markdown), payload: emptyFamdPayload() }
+      // Damaged, or written by a later version: a box or mark on an empty payload would replace what is in there.
+      if (existingSource && famdLooksStored(existingSource) && !existing.payload) throw new Error('Die Notiz konnte nicht gelesen werden und wurde nicht überschrieben.')
       const body = stripFamdPayload(markdown || existing.markdown)
       const basePayload = {
         ...(existing.payload || emptyFamdPayload()),
@@ -4557,6 +4576,11 @@ async function companionsGoWith(operation, relativePath) {
   return plan ? plan.follow : !await foreignInk.isForeign(relativePath)
 }
 
+/** `companionPaths` with the name the handwriting has on this disk (`famdFor`). Asked while the note itself may be gone already. */
+const companionsHere = async (relativePath) => (path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' || !companionPaths(relativePath).length
+  ? companionPaths(relativePath)
+  : [await famdOwners.famdFor(relativePath)])
+
 /**
  * Move every prose or `.famd` sibling that belongs to this note. Missing siblings are skipped. A sibling that cannot
  * be moved (Windows: locked by OneDrive, a virus scanner or the indexer, after the retries) would leave the ink under
@@ -4566,7 +4590,7 @@ async function companionsGoWith(operation, relativePath) {
 async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, destinationDir) {
   if (!isNoteExtension(path.extname(oldRelativePath).toLocaleLowerCase('en-US'))) return
   const moved = []
-  for (const oldCompanion of companionPaths(oldRelativePath)) {
+  for (const oldCompanion of await companionsHere(oldRelativePath)) {
     const nextCompanion = companionNotePath(nextRelativePath, path.extname(oldCompanion).toLocaleLowerCase('en-US'))
     let companion
     try {
@@ -4666,6 +4690,7 @@ async function relocateHistoryFor(root, oldRelativePath, nextRelativePath, isDir
     // The versions of an archive are kept under its own path, beside the text versions under the logical one.
     if (extension !== fanoteLayout.FANOTE_EXTENSION && !isNoteExtension(extension)) return
     await relocateNoteHistory(root, oldRelativePath, nextRelativePath)
+    await localNoteBackups().move(root, oldRelativePath, nextRelativePath)
     if (extension === fanoteLayout.FANOTE_EXTENSION) return
     // The history of an `X.famd` that stays, stays.
     if (!companions) return
@@ -4756,7 +4781,7 @@ async function copyFolderCompanions(root, fromPath, toPath, generation) {
 
 async function trashNoteCompanions(relativePath) {
   if (!isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
-  for (const oldCompanion of companionPaths(relativePath)) {
+  for (const oldCompanion of await companionsHere(relativePath)) {
     try {
       // Only a file on disk: an archive of this name is another note.
       const companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
@@ -7416,7 +7441,7 @@ function registerIpcHandlers() {
     const { answer, row, pdfPath } = asked
     const says = row.write === 'famd' || row.write === 'copy-then-famd' ? null
       : asked.file === asked.entry.pdf ? answer.pdfSays
-      : answer.outcome === 'damaged' ? 'damaged'
+      : answer.outcome === 'damaged' ? (asked.entry.famd?.newer ? 'newer' : 'damaged')
         : answer.outcome === 'unreadable' ? 'unreadable' : answer.outcome === 'pdf-not-here' ? 'pdf-not-here' : answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
     return { outcome: answer.outcome, says, withFamd: row.share.endsWith('with-famd'), pdfPath }
   })
@@ -7761,7 +7786,7 @@ function registerIpcHandlers() {
       undoToken = await trashUndo.snapshot(trashUndoDir(), [
         { relativePath: trashedFileRelativePath, absolutePath: target },
         ...(companionsFollow && trashedInfo.isFile() && isNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))
-          ? (await Promise.all(companionPaths(trashedRelativePath).map(async (rel) => {
+          ? (await Promise.all((await companionsHere(trashedRelativePath)).map(async (rel) => {
             try { return { relativePath: rel, absolutePath: (await resolveVaultPathPhysical(rel, { expected: 'file' })).target } } catch { return null }
           }))).filter(Boolean)
           : []),
@@ -8021,7 +8046,11 @@ function registerIpcHandlers() {
       return savedResult()
     }
     // Before the record of the drawing: where the file is not certainly this note's or PDF's, nothing of it is written.
-    if (typeof payload.noteRelativePath === 'string' && payload.noteRelativePath.trim()) await beforeInkChange(normalizeRelativePath(payload.noteRelativePath).split(path.sep).join('/'))
+    if (typeof payload.noteRelativePath === 'string' && payload.noteRelativePath.trim()) {
+      const notePath = normalizeRelativePath(payload.noteRelativePath).split(path.sep).join('/')
+      await beforeInkChange(notePath)
+      await keepPdfFrame(notePath)
+    }
     if (png) await queueFileWrite(imagePath, async () => atomicWrite(imagePath, png, { mode: 0o600 }))
     await queueFileWrite(dataPath, async () => {
       if (await keepOtherRecord(dataPath, payload.noteRelativePath)) await atomicWrite(dataPath, payload.drawingJson, { encoding: 'utf8', mode: 0o600 })
@@ -8140,7 +8169,27 @@ function registerIpcHandlers() {
   // Which frame a PDF note's ink lives in (see src/lib/pdfFrame.ts). A note written before the rotation fix has ink
   // without a marker and stays in the legacy frame; `record` stores the frame in the note once, so it is not
   // re-guessed after the first stroke of a blank note is saved.
-  handle(IPC.resolvePdfFrame, async (_event, relativePath, record) => {
+  /** PDF -> the frame its page is shown in, while its file does not say it. It is written with the first ink, box or mark (`keepPdfFrame`). */
+  const framesNotKept = new Map()
+  const holdsPlaced = (payload) => Boolean(payload) && (
+    inkHasMarks(payload.ink)
+    || payloadHoldsPlacedText(payload) // the renderer's noteHoldsPlacedContent uses the same check
+  )
+  const writePdfFrame = (notePath, frame) => mutateFamdCompanion(notePath, () => ({ payload: { pdfFrame: frame === 'legacy' ? 1 : 2 } }))
+  /** Before something somebody drew or set is saved on a PDF. Opening one writes nothing. */
+  const keepPdfFrame = async (notePath) => {
+    const frame = framesNotKept.get(notePath)
+    if (!frame) return
+    const source = await readNoteInkFile(notePath)
+    const payload = source ? parseFamd(source, { unpack: false }).payload : null
+    const known = payload?.pdfFrame === 1 || payload?.pdfFrame === 2
+    // Ink that came from elsewhere meanwhile and does not say its frame is in the old one.
+    if (!known && !(frame === 'page' && holdsPlaced(payload))) await writePdfFrame(notePath, frame)
+    framesNotKept.delete(notePath)
+  }
+
+  // `later`: the window shows the PDF in the frame `record`; nothing is written until something is placed on it.
+  handle(IPC.resolvePdfFrame, async (_event, relativePath, record, later) => {
     await ensureBootstrap()
     const notePath = assertPdfSideNotePath(relativePath)
     const root = await assertCurrentVaultRoot()
@@ -8153,14 +8202,14 @@ function registerIpcHandlers() {
     if (payload?.pdfFrame === 1 || payload?.pdfFrame === 2) return { frame: payload.pdfFrame === 1 ? 'legacy' : 'page', marked: true }
     let sideExists = false
     try { sideExists = (await fsp.lstat((await pdfSideFileFor(root, notePath)).target)).isFile() } catch { /* no side pages */ }
-    const holds = Boolean(payload) && (
-      inkHasMarks(payload.ink)
-      || payloadHoldsPlacedText(payload) // the renderer's noteHoldsPlacedContent uses the same check
-    )
+    const holds = holdsPlaced(payload)
     const frame = record === 'legacy' || record === 'page' ? record : (holds || sideExists ? 'legacy' : 'page')
-    if (record === 'legacy' || record === 'page') {
-      await mutateFamdCompanion(notePath, () => ({ payload: { pdfFrame: record === 'legacy' ? 1 : 2 } }))
+    // Drawn on before the window had looked at every page of the PDF: then it is written now.
+    if (later === true && (record === 'legacy' || (record === 'page' && !holds && !sideExists))) {
+      framesNotKept.set(notePath, record)
+      return { frame, marked: false }
     }
+    if (record === 'legacy' || record === 'page') await writePdfFrame(notePath, record)
     return { frame, marked: record === 'legacy' || record === 'page' }
   })
 
@@ -8176,6 +8225,8 @@ function registerIpcHandlers() {
     if (!parsed.payload || parsed.payload.ink?.kind !== PDF_SIDE_PAGES_KIND || !Array.isArray(parsed.payload.ink.ink)) {
       throw new Error('Die leeren PDF-Seiten sind ungültig.')
     }
+    // Side pages without a frame of the PDF would stand for the old one. They are the PDF's also where `X.famd` is not.
+    await keepPdfFrame(notePath).catch((error) => { if (error?.code !== 'famd-owner') throw error })
     // The conversion holds the PDF while it takes its side pages along.
     return holdingNote(notePath, async () => {
       const root = await assertCurrentVaultRoot()
@@ -8378,7 +8429,7 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const loaded = await loadFamdCompanion(notePath)
-    return loaded?.noteBackups ?? []
+    return backupsWith(notePath, loaded?.noteBackups)
   })
 
   handle(IPC.readNoteBackupSummary, async (_event, relativePath) => {
@@ -8386,6 +8437,13 @@ function registerIpcHandlers() {
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
+    const summaryOf = (list) => {
+      const entries = list.map((snapshot) => ({ id: snapshot.id, createdAt: snapshot.createdAt, ...(snapshot.label ? { label: snapshot.label } : {}), chars: snapshot.content.length }))
+      return entries.length ? { notePath, entries } : null
+    }
+    if (currentVaultPath && (await localNoteBackups().read(currentVaultPath, notePath).catch(() => [])).length) {
+      return summaryOf(await backupsWith(notePath, (await loadFamdCompanion(notePath).catch(() => null))?.noteBackups))
+    }
     const famdRelative = companionNotePath(notePath, '.famd')
     let signature = null
     try {
@@ -8401,13 +8459,7 @@ function registerIpcHandlers() {
     const raw = await readNoteInkFile(notePath).catch(() => null)
     if (raw && raw.includes('noteBackups')) {
       const loaded = await loadFamdCompanion(notePath)
-      const entries = (loaded?.noteBackups ?? []).map((snapshot) => ({
-        id: snapshot.id,
-        createdAt: snapshot.createdAt,
-        ...(snapshot.label ? { label: snapshot.label } : {}),
-        chars: snapshot.content.length,
-      }))
-      summary = entries.length ? { notePath, entries } : null
+      summary = summaryOf(loaded?.noteBackups ?? [])
     }
     backupSummaryByCompanion.delete(famdRelative)
     backupSummaryByCompanion.set(famdRelative, { signature, summary })
@@ -8426,12 +8478,13 @@ function registerIpcHandlers() {
       // No payload was found: there is no such file, or it is damaged (also emptied or filled with zeros by a power cut).
       const source = await readNoteInkFile(notePath)
       const companion = path.extname(notePath).toLocaleLowerCase('en-US') !== '.famd'
-      if (typeof source === 'string' && (loaded?.damaged || famdIsDamaged(source, { parseFamd, companion }))) throw new Error('The handwriting of the note is damaged.')
+      if (typeof source === 'string' && (loaded?.damaged || newerFamd(source) || famdIsDamaged(source, { parseFamd, companion }))) throw new Error('The handwriting of the note is damaged.')
     }
     if (!loaded) {
       const localStats = currentVaultPath ? localPageStats().get(currentVaultPath, notePath) : null
-      return localStats
-        ? { ink: null, pageStats: localStats, paperStyle: null, noteLinks: [], noteBackups: [], textFields: [], annotations: [] }
+      const kept = await backupsWith(notePath, []).catch(() => [])
+      return localStats || kept.length
+        ? { ink: null, pageStats: localStats, paperStyle: null, noteLinks: [], noteBackups: kept, textFields: [], annotations: [] }
         : null
     }
     const famdRelative = companionNotePath(notePath, '.famd')
@@ -8450,7 +8503,7 @@ function registerIpcHandlers() {
       pageStats: ((await inkSideOf(notePath))?.row.writeText === 'md' ? localPageStats().get(currentVaultPath, notePath) : null) ?? loaded.pageStats ?? null,
       paperStyle: isPaperStyle(loaded.paperStyle) ? loaded.paperStyle : null,
       noteLinks: loaded.noteLinks ?? [],
-      noteBackups: loaded.noteBackups ?? [],
+      noteBackups: await backupsWith(notePath, loaded.noteBackups).catch(() => loaded.noteBackups ?? []),
       textFields: loaded.textFields ?? [],
       annotations: loaded.annotations ?? [],
     }
@@ -8463,10 +8516,25 @@ function registerIpcHandlers() {
     assertNotePath(notePath)
     const own = (list) => parseNoteBackups(list).map((snapshot) => ({ ...snapshot, notePath }))
     const backups = own(rawBackups)
-    return mutateFamdCompanion(notePath, ({ payload }) => {
-      const next = own(mergeListById(own(rawBase), backups, own(payload.noteBackups)))
+    const vault = currentVaultPath
+    const kept = own(await localNoteBackups().read(vault, notePath))
+    // A backup is text: it needs no place in a file that is, or may be, the handwriting of a PDF.
+    const asked = await inkSideOf(notePath)
+    if (asked && (asked.row.write !== 'famd' || asked.row.writeText === 'md')) {
+      return holdingNote(companionNotePath(notePath, '.famd'), async () => {
+        const loaded = await loadFamdCompanion(notePath).catch(() => null)
+        const next = own(mergeListById(own(rawBase), backups, own(await backupsWith(notePath, loaded?.noteBackups))))
+        await localNoteBackups().write(vault, notePath, next)
+        return next
+      })
+    }
+    const written = await mutateFamdCompanion(notePath, ({ payload }) => {
+      const known = new Set((payload.noteBackups ?? []).map((item) => item.id))
+      const next = own(mergeListById(own(rawBase), backups, own([...(payload.noteBackups ?? []), ...kept.filter((item) => !known.has(item.id))])))
       return { payload: { noteBackups: next }, result: next }
     })
+    if (kept.length) await localNoteBackups().write(vault, notePath, [])
+    return written
   })
 
   handle(IPC.writeNoteTextFields, async (_event, relativePath, rawFields) => {
@@ -8475,6 +8543,7 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const fields = parseNoteTextFields(rawFields)
+    await keepPdfFrame(notePath)
     return mutateFamdCompanion(notePath, () => ({ payload: { textFields: fields }, result: fields }))
   })
 
@@ -8492,6 +8561,7 @@ function registerIpcHandlers() {
       const loaded = await loadFamdCompanion(notePath)
       return loaded ? (loaded.textFields ?? []) : null
     }
+    await keepPdfFrame(notePath)
     return mutateFamdCompanion(notePath, ({ payload }) => {
       const merged = applyNoteTextFieldOps(payload.textFields, payload.textFieldTombstones, ops, Date.now())
       return { payload: { textFields: merged.fields, textFieldTombstones: merged.tombstones }, result: merged.fields }
@@ -8504,6 +8574,7 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const list = parseNoteAnnotations(rawList)
+    await keepPdfFrame(notePath)
     return mutateFamdCompanion(notePath, ({ payload }) => {
       const next = parseNoteAnnotations(mergeAnnotations(parseNoteAnnotations(rawBase), list, parseNoteAnnotations(payload.annotations)))
       return { payload: { annotations: next }, result: next }

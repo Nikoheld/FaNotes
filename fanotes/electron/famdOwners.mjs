@@ -15,8 +15,8 @@
  * and from the caller's own modules: parseFamd, stripFamdPayload, sha256(bytes) in hex. Desktop: famd-owner.cjs, web: src/lib/famdOwnerWeb.ts.
  */
 
-import { conflictFamdName, extensionOfName, famdOwner, nameKey, ownerAsked, ownPdfName, readFamdFacts, rowOf, typedText } from './famdOwner.mjs'
-import { changedName, originalName } from './windowsNames.mjs'
+import { conflictFamdName, extensionOfName, famdClosed, famdContradicts, famdOwner, saysPdf, nameKey, ownerAsked, ownPdfName, readFamdFacts, rowOf, typedText } from './famdOwner.mjs'
+import { changedName, isWindowsAlias, originalName } from './windowsNames.mjs'
 
 const TEXT = ['.md', '.markdown']
 const ASKED = [...TEXT, '.pdf', '.famd', '.fanote']
@@ -24,6 +24,8 @@ const MOST_KEPT = 400
 /** What a conversion adds to the name of the PDF of `X.md` (11.3): `X (PDF).fanote`, `X (PDF 2).fanote`, `X (2).fanote`. */
 const PDF_LABEL = /^(?: \((?:pdf(?: \d+)?|\d+)\))?$/u
 const MOST_PLAIN = 20_000
+/** What `conflictFamdName` adds to a name, as `nameKey` gives it. */
+const KEPT_COPY = /^ \(konflikt [0-9a-f]{8,64}\)$/u
 
 const partsOf = (relative) => {
   const slash = relative.lastIndexOf('/')
@@ -81,7 +83,7 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
    * and claimed by no note, it is that of the PDF, which waits to go into the archive. 'unreadable' when nobody can say now.
    */
   const ofConvertedPdf = async (dir, texts, converted, famd) => {
-    if (!famd?.marks || famd.damaged || famd.pdfFrame || typedText(famd.text)) return null
+    if (!famd?.marks || famdClosed(famd) || famd.pdfFrame || typedText(famd.text)) return null
     try {
       const notes = await Promise.all(texts.map(async (file) => ({ file, text: stripFamdPayload(await readText(join(dir, file))) })))
       if (notes.length && famdOwner({ notes, famd, pdf: null }).step === 3) return null
@@ -93,7 +95,7 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
   const look = async (relative, operation = false) => {
     const { dir, name } = partsOf(relative)
     const key = nameKey(name)
-    const pending = pendingIn(dir).filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other)))
+    let pending = pendingIn(dir).filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other)))
     let files
     try {
       files = await filesOf(relative)
@@ -107,6 +109,8 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
       return { dir, entry: { notes: isPdf ? [] : [{ file: name, text: '' }], famd: null, pdf: isPdf ? `${stem}.pdf` : null, unreadable: ['.'] } }
     }
     const { pdf, famd, texts, archives, converted } = files
+    // Announced by a sync that broke off, and here by now (somebody copied it): nothing is missing.
+    if (pdf !== null) pending = pending.filter((other) => extensionOfName(other) !== '.pdf')
     // Nothing of a second kind: no question, no file is read.
     const mayPdf = pdf !== null || pending.some((other) => extensionOfName(other) === '.pdf')
     if ((!texts.length && !archives.length) || (!mayPdf && !famd)) return null
@@ -128,7 +132,7 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
       const ofPdf = !mayPdf && texts.length && converted.length ? (entry.famd ? await ofConvertedPdf(dir, texts, converted, entry.famd) : 'unreadable') : null
       if (ofPdf === 'pdf') entry.famd = { ...entry.famd, pdfFrame: true }
       if (ofPdf === 'unreadable') unreadable.push('.')
-      if (!mayPdf && !unreadable.includes('.') && !entry.famd?.pdfFrame && !entry.famd?.damaged && (entry.famd || !operation)) {
+      if (!mayPdf && !unreadable.includes('.') && !saysPdf(entry.famd) && !famdClosed(entry.famd) && (entry.famd || !operation)) {
         const known = facts.get(famdPath)
         facts.delete(famdPath)
         if (known && entry.famd && !converted.length) plain.set(famdPath, known.signature)
@@ -172,15 +176,43 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     return { answer, entry, row, dir, file, archive: Boolean(typedArchive), pdfPath: at(entry.pdf), famdPath: at(entry.famd?.file) }
   }
 
-  /** The bytes of `X.famd` under their own name, on the disk and read back, before somebody changes or renames something. */
-  const keepCopy = async (asked) => {
+  /**
+   * The `.famd` of a note or PDF. Windows keeps `Heft.pdf` and `heft.famd` of another device apart: the PDF is `.fnw1-Heft.pdf`
+   * there, and its handwriting has another name than the usual one. Everywhere else it is always the usual one.
+   */
+  const famdFor = async (relative) => {
+    const { dir, name } = partsOf(relative)
+    const usual = `${relative.slice(0, relative.length - extensionOfName(name).length)}.famd`
+    if (extensionOfName(name) === '.famd') return relative
+    try {
+      if (await statOf(usual)) return usual
+      const others = (await namesIn(dir)).filter((other) => extensionOfName(other) === '.famd' && nameKey(other) === nameKey(name))
+      return others.length === 1 && (isWindowsAlias(name) || isWindowsAlias(others[0])) ? join(dir, others[0]) : usual
+    } catch { return usual }
+  }
+
+  /** Whether a conflict copy of `X.famd` lies beside it. */
+  const copyBeside = async (dir, famdName) => {
+    const stem = nameKey(originalName(famdName))
+    return (await namesIn(dir)).some((other) => {
+      const key = nameKey(originalName(other))
+      return extensionOfName(other) === '.famd' && key.startsWith(stem) && KEPT_COPY.test(key.slice(stem.length))
+    })
+  }
+
+  /**
+   * The bytes of `X.famd` under their own name, on the disk and read back, before somebody changes or renames something.
+   * `writing`: the note that claims the file and has such a copy already goes on writing without another one (11.6).
+   */
+  const keepCopy = async (asked, { writing = false } = {}) => {
     const { entry, famdPath, dir } = asked
-    const pdfComes = entry.pdf !== null || (entry.pending ?? []).some((name) => extensionOfName(name) === '.pdf')
+    const pdfComes = entry.pdf !== null || (entry.pending ?? []).some((name) => extensionOfName(name) === '.pdf') || saysPdf(entry.famd)
     if (!famdPath || !entry.famd?.marks || !pdfComes) return null
     const bytes = await readBytes(famdPath)
     const hash = await sha256(bytes)
     if (own.get(famdPath) === hash) return null
     const { name } = partsOf(famdPath)
+    if (writing && famdContradicts(entry) && await copyBeside(dir, name)) return null
     for (const whole of [false, true]) {
       const copy = join(dir, changedName(name, (original) => conflictFamdName(original.slice(0, -'.famd'.length), hash, whole)))
       await writeNew(copy, bytes).catch((error) => { if (error?.code !== 'EEXIST') throw error })
@@ -212,6 +244,8 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     const asked = await ask(relative, { operation: true })
     if (!asked) return null
     const rule = asked.row[operation]
+    if (rule === 'refused' && asked.answer.outcome === 'contradiction') throw famdRefusal('Es ist nicht sicher, ob die Handschrift zu dieser Notiz oder zum PDF mit demselben Namen gehört. Darum wird nichts geteilt.', 'contradiction')
+    if (rule === 'refused' && asked.answer.outcome === 'damaged') throw famdRefusal('Die Handschrift unter diesem Namen lässt sich hier nicht lesen. Darum wird nichts geteilt.', 'damaged')
     if (rule === 'refused') throw famdRefusal('Eine Datei mit diesem Namen ist gerade nicht lesbar. Nichts wurde geändert. Versuche es gleich noch einmal.', 'unreadable')
     if (rule.startsWith('copy-then')) await keepCopy(asked)
     return { follow: rule.endsWith('with-famd'), asked }
@@ -226,5 +260,5 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     return free === null ? null : changedName(name, () => free)
   }
 
-  return { ask, before, isPlain, keepCopy, pdfNameFor, saved, wrote }
+  return { ask, before, famdFor, isPlain, keepCopy, pdfNameFor, saved, wrote }
 }

@@ -4,6 +4,8 @@
 //      history, statistics, search
 //   2. with the pen: write in the PDF and in the note, the refused stroke with its sentence and button, rename, delete,
 //      the conflict copy before the first stroke where nobody can say whose the file is
+//   3. backups and versions of such a note, clicked through: its text comes back, the file of the handwriting keeps every byte
+//   4. the PDF and its ink arrive while a stroke or inserted handwriting in the note is not saved yet: it says so, and the button saves it
 // Real Electron under Xvfb, temp profile, made-up files. Needs `vite build` (dist/), xvfb-run, playwright-core.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -43,18 +45,26 @@ const make = (name, whose) => {
 }
 // Without a window: one name per question, so no answer is made by the step before.
 for (const kind of ['zeigen', 'schreiben', 'umbenennen', 'verschieben', 'loeschen']) for (const whose of ['pdf', 'note', 'unclear']) make(`${kind}-${whose}`, whose)
-// Read, but damaged: the text in front still is the note's, the payload is cut off. `kaputt`: a PDF is here, `allein`: none.
-for (const kind of ['kaputt', 'allein']) for (const what of ['schreiben', 'umbenennen', 'verschieben', 'loeschen', 'doppelt']) {
+// Read, but damaged: the text in front still is the note's, the payload is cut off. Or written by a later version (`v3`, a header
+// no version knows yet). `kaputt` and `v3`: a PDF is here, else none.
+const CLOSED = ['kaputt', 'allein', 'v3', 'v3allein']
+const withPdf = (kind) => !kind.endsWith('allein')
+for (const kind of CLOSED) for (const what of ['schreiben', 'umbenennen', 'verschieben', 'loeschen', 'doppelt']) {
   const name = `${kind}-${what}`
   make(name, 'note')
-  fs.writeFileSync(inVault(`${name}.famd`), fs.readFileSync(inVault(`${name}.famd`)).subarray(0, -60))
-  if (kind === 'allein') fs.rmSync(inVault(`${name}.pdf`))
+  const whole = fs.readFileSync(inVault(`${name}.famd`))
+  fs.writeFileSync(inVault(`${name}.famd`), kind.startsWith('v3') ? whole.toString().replace(/fanotes-famd:v\d/u, 'fanotes-famd:v3') : whole.subarray(0, -60))
+  if (!withPdf(kind)) fs.rmSync(inVault(`${name}.pdf`))
 }
 // With the pen.
 make('Papier', 'pdf')
 make('Heft', 'note')
 make('Weg', 'note')
 make('Offen', 'unclear')
+const RESTORED = { VerlaufPdf: 'pdf', VerlaufOffen: 'unclear' }
+for (const [name, whose] of Object.entries(RESTORED)) make(name, whose)
+for (const whose of ['pdf', 'note', 'unclear']) make(`sichern-${whose}`, whose)
+const LATE = Object.fromEntries(['Spaet', 'Druck'].map((name) => { make(name, 'pdf'); return [name, Object.fromEntries(['pdf', 'famd'].map((kind) => { const file = inVault(`${name}.${kind}`); const data = fs.readFileSync(file); fs.rmSync(file); return [kind, data] }))] }))
 fs.mkdirSync(inVault('Ordner'))
 // A `.famd` that cannot be read now, with and without a PDF of the name.
 for (const name of ['Zu', 'ZuAllein']) { make(name, 'note'); fs.chmodSync(inVault(`${name}.famd`), 0o000) }
@@ -134,9 +144,23 @@ try {
     }
   }
 
+  // A backup is text: it is kept, also where the handwriting of the name is (or may be) the PDF's, and that file is not touched.
+  for (const whose of ['pdf', 'note', 'unclear']) {
+    const name = `sichern-${whose}`
+    const backup = (id) => ({ id, notePath: `${name}.md`, createdAt: AT, content: `${textOf(name)}${id}\n` })
+    const first = await call('writeNoteBackups', `${name}.md`, [backup('nb-1')], [])
+    const both = await call('writeNoteBackups', `${name}.md`, [backup('nb-1'), backup('nb-2')], [backup('nb-1')])
+    const read = async (file) => ((await call('readNoteBackups', file)).value ?? []).map((item) => item.id).join()
+    ok(`backup, ${whose}: kept and read again`, !first.error && !both.error && await read(`${name}.md`) === 'nb-1,nb-2' && (await call('readNoteBackupSummary', `${name}.md`)).value?.entries?.length === 2, first.error ?? both.error ?? JSON.stringify((await call('readNoteBackupSummary', `${name}.md`)).value))
+    ok(`backup, ${whose}: the PDF shows none of them`, await read(`${name}.pdf`) === '')
+    ok(`backup, ${whose}: in the .famd only when it is the note's`, whose === 'note' ? famdOf(`${name}.famd`).payload.noteBackups.length === 2 : untouched(`${name}.famd`) && copies(name).length === 0, copies(name).join())
+    const renamed = await call('renameEntry', `${name}.md`, `${name}-neu.md`)
+    ok(`backup, ${whose}: they go along with a rename`, !renamed.error && await read(`${name}-neu.md`) === 'nb-1,nb-2' && await read(`${name}.md`) === '', renamed.error)
+  }
+
   // Read, but damaged: it goes along byte for byte, and nobody writes into it.
-  for (const kind of ['kaputt', 'allein']) {
-    const kept = (name) => (kind === 'kaputt' ? copies(name).length === 1 && hash(bytes(copies(name)[0])) === hash(originals[`${name}.famd`]) : copies(name).length === 0)
+  for (const kind of CLOSED) {
+    const kept = (name) => (withPdf(kind) ? copies(name).length === 1 && hash(bytes(copies(name)[0])) === hash(originals[`${name}.famd`]) : copies(name).length === 0)
     const text = `${kind}-schreiben`
     const saved = await call('writeFile', `${text}.md`, `${textOf(text)}\nMehr.\n`)
     ok(`damaged, ${kind}: the text is saved, the .famd stays`, !saved.error && bytes(`${text}.md`).toString().includes('Mehr.') && untouched(`${text}.famd`), saved.error)
@@ -252,7 +276,7 @@ try {
   ok('and the note shows it', await strokesShown('Weg.md') === OLD)
 
   // Duplicated in the window: the damaged file goes into the copy byte for byte.
-  for (const kind of ['kaputt', 'allein']) {
+  for (const kind of CLOSED) {
     const name = `${kind}-doppelt`
     await row(`${name}.md`).click()
     await page.waitForFunction((title) => document.querySelector('.note-tab.active')?.textContent?.includes(title), name, { timeout: 20_000 })
@@ -262,7 +286,7 @@ try {
     const made = () => fs.readdirSync(profile.vault).filter((file) => !before.has(file) && file.endsWith('.famd') && !file.includes('(Konflikt'))
     await until(() => made().length === 1, 'the duplicate', 15_000).catch(() => {})
     await sleep(1500)
-    ok(`damaged, ${kind}: duplicated byte for byte`, made().length === 1 && untouched(`${name}.famd`, made()[0]) && untouched(`${name}.famd`) && copies(name).length === (kind === 'kaputt' ? 1 : 0), `${made().join()}; ${copies(name).join()}; ${(await toasts()).slice(0, 160)}`)
+    ok(`damaged, ${kind}: duplicated byte for byte`, made().length === 1 && untouched(`${name}.famd`, made()[0]) && untouched(`${name}.famd`) && copies(name).length === (withPdf(kind) ? 1 : 0), `${made().join()}; ${copies(name).join()}; ${(await toasts()).slice(0, 160)}`)
   }
 
   // Nobody can say.
@@ -274,6 +298,82 @@ try {
   const kept = copies('Offen')
   ok('what was there before is kept once, byte for byte', kept.length === 1 && hash(bytes(kept[0])) === hash(originals['Offen.famd']), kept.join())
   ok('no stroke is lost', old('Offen.famd', 'Offen') === OLD && drawn('Offen.famd') === 2, `${old('Offen.famd', 'Offen')}+${drawn('Offen.famd')}`)
+
+  // ---- 3. backup and version, clicked through ------------------------------------------------------------------------
+  for (const [name, whose] of Object.entries(RESTORED)) {
+    await row(`${name}.md`).click()
+    await page.waitForFunction((title) => document.querySelector('.note-tab.active')?.textContent?.includes(title), name, { timeout: 20_000 })
+    await sleep(1000)
+    if (await page.locator('.lw-drawing-board.is-input-active').count()) await page.keyboard.press('Escape')
+    const browse = async () => {
+      await page.keyboard.press('Control+Shift+P')
+      await page.locator('.command-palette input').first().fill('Versionsverlauf')
+      await page.locator('.command-palette .palette-results button', { hasText: 'Versionsverlauf' }).first().click()
+      await page.locator('.backup-browser').first().waitFor({ timeout: 10_000 })
+      await sleep(800)
+    }
+    const bring = async (pill, text) => {
+      await page.locator('.bb-chip', { hasText: pill === 'Backup' ? 'Backups' : 'Automatisch' }).click()
+      for (const entry of await page.locator('.bb-entry').all()) {
+        await entry.click()
+        if (await page.waitForFunction((wanted) => document.querySelector('.bb-text')?.textContent?.trim() === wanted, text.trim(), { timeout: 3000 }).then(() => true, () => false)) break
+      }
+      if (whose === 'pdf') ok(`${name}: the ${pill} says nothing of handwriting it cannot bring back`, await page.locator('.bb-ink').count() === 0)
+      await page.locator('.bb-actions button', { hasText: 'Wiederherstellen' }).click()
+      await page.locator('.backup-inline-confirm button', { hasText: 'Ja, wiederherstellen' }).click()
+      const back = await until(() => bytes(`${name}.md`).toString().trim() === text.trim(), 'the text is back', 15_000).then(() => true, () => false)
+      await shot(`restore-${name}-${pill}`)
+      // Unclear: the note shows the ink as its own, so a version may bring it back; what the file held is kept first (looked at below).
+      ok(`${name}: the text of the ${pill} is back, ${whose === 'pdf' ? 'the handwriting keeps every byte' : 'every stroke is there'}`, back && (whose === 'pdf' ? untouched(`${name}.famd`) : old(`${name}.famd`, name) === OLD), `${bytes(`${name}.md`).toString().slice(-60)} | ${await page.locator('.backup-notice.is-error').allTextContents()}`)
+      await page.keyboard.press('Escape')
+      await page.locator('.backup-browser').first().waitFor({ state: 'detached', timeout: 10_000 })
+    }
+    const write = async (text) => {
+      await page.locator('.cm-content').first().click()
+      await page.keyboard.press('Control+End')
+      await page.keyboard.insertText(text)
+      await until(() => bytes(`${name}.md`).toString().includes(text), `${text} is saved`, 15_000)
+    }
+    await browse()
+    await page.locator('.backup-browser button', { hasText: 'Jetzt sichern' }).click()
+    await shot(`backup-${name}`)
+    // The window opens on the versions; the new backup stands under its own button.
+    await page.locator('.bb-chip', { hasText: 'Backups' }).click()
+    await page.locator('.bb-entry').first().waitFor({ timeout: 10_000 })
+    await page.keyboard.press('Escape')
+    await write('Erster Zusatz.')
+    const second = bytes(`${name}.md`).toString()
+    await call('keepNoteHistoryPoint', `${name}.md`)
+    await write('Zweiter Zusatz.')
+    await browse()
+    await bring('Backup', textOf(name))
+    await browse()
+    await bring('Version', second)
+    ok(`${name}: ${whose === 'pdf' ? 'no copy of the handwriting was needed' : 'where the file changed, one copy has what was there'}`, copies(name).length === (untouched(`${name}.famd`) ? 0 : 1) && copies(name).every((copy) => untouched(`${name}.famd`, copy)), copies(name).join())
+    ok(`${name}: ${whose === 'pdf' ? 'the PDF' : 'the note'} still shows all of it`, await strokesShown(`${name}.${whose === 'pdf' ? 'pdf' : 'md'}`) === OLD)
+  }
+
+  // ---- 4. the PDF arrives before the page is saved ----------------------------------------------------------------------
+  const unsaved = 'Was du zuletzt geschrieben hast, ist noch nicht gespeichert'
+  for (const [name, what] of [['Spaet', 'a stroke'], ['Druck', 'handwriting made of typed text']]) {
+    await open(`${name}.md`)
+    if (name === 'Spaet') await stroke()
+    else {
+      await page.locator('button[title^="Getippten Text"]').first().evaluate((button) => button.click())
+      await page.locator('.lw-tth-dialog [data-tth-control="text"]').fill('Hallo Welt')
+      await page.waitForFunction(() => document.querySelector('.lw-tth-insert')?.disabled === false, null, { timeout: 20_000 })
+      await page.locator('.lw-tth-insert').click()
+      await page.locator('.lw-tth-dialog').waitFor({ state: 'detached', timeout: 10_000 })
+    }
+    for (const kind of ['pdf', 'famd']) fs.writeFileSync(inVault(`${name}.${kind}`), LATE[name][kind])
+    ok(`the PDF arrives before ${what} is saved: it says that it is not saved yet, and why`, await until(async () => { const said = await toasts(); return said.includes(unsaved) && said.includes('gehört zu ihm') }, 'the sentence', 15_000).then(() => true, () => false), (await toasts()).slice(0, 300))
+    await shot(`unsaved-${name}`)
+    await sleep(6000)
+    ok(`${what}: and once, not at every new try; the ink of the PDF keeps every byte`, await page.locator('.toast', { hasText: unsaved }).count() === 1 && hash(bytes(`${name}.famd`)) === hash(LATE[name].famd), `${await page.locator('.toast', { hasText: unsaved }).count()} times`)
+    await page.locator('.toast', { hasText: unsaved }).locator('button', { hasText: BUTTON }).click()
+    await until(() => bytes(`${name} (PDF).pdf`), 'own name', 8000).catch(() => {})
+    ok(`${what}: the button gives the PDF its own name with its ink, and what was written is saved with the note`, await until(() => drawn(`${name}.famd`) >= 1 && old(`${name}.famd`, name) === 0, 'the ink', 30_000).then(() => true, () => false) && hash(bytes(`${name} (PDF).famd`)) === hash(LATE[name].famd), `${fs.readdirSync(profile.vault).filter((file) => file.startsWith(name)).join()}; ${drawn(`${name}.famd`)} strokes`)
+  }
 
   const before = Object.fromEntries(['Papier.famd', 'Blatt.famd', 'Heft.famd', 'Weg.famd', 'Offen.famd'].map((name) => [name, ids(name).join()]))
   await quit(app, page)

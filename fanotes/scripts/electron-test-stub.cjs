@@ -8,6 +8,8 @@
 // With FANOTES_TEST_UPDATER=<file> an update is always staged, and the install it would start is written to that file.
 // With FANOTES_TEST_HOLD_NEW=<path> the first file that is about to get this name (by a link or a rename) is held:
 // `<name>.held` in the folder of FANOTES_TEST_DIALOGS says so, and it goes on once `<name>.go` is there.
+// With FANOTES_TEST_HOLD_FROM=<before|after><tab><path> the first time this file goes (renamed or deleted) is held, before or after
+// it is done: `<name>.from.held` says so, and it goes on once `<name>.from.go` is there.
 // A file `<FANOTES_TEST_DIALOGS>.hold-pack` with a folder in it holds the next save of a .fanote there: after the app read the
 // archive, before it writes the new one. The file is then called `.held-pack`; the save goes on once that is removed.
 // `.hold-compose` (any text) and `.held-compose` do the same for the next rewrite of a big .famd: read and composed, not written.
@@ -127,6 +129,24 @@ if (process.env.FANOTES_TEST_HOLD_NEW) {
         while (!fs.existsSync(`${sign}.go`)) await new Promise((resolve) => { setTimeout(resolve, 50) })
       }
       return original(from, target)
+    }
+  }
+}
+
+if (process.env.FANOTES_TEST_HOLD_FROM) {
+  const [when, held] = process.env.FANOTES_TEST_HOLD_FROM.split('\t')
+  const sign = path.join(path.dirname(process.env.FANOTES_TEST_DIALOGS), `${path.basename(held)}.from`)
+  let waited = false
+  const hold = async () => { fs.writeFileSync(`${sign}.held`, when); while (!fs.existsSync(`${sign}.go`)) await new Promise((resolve) => { setTimeout(resolve, 20) }) }
+  for (const way of ['rename', 'unlink']) {
+    const original = fs.promises[way]
+    fs.promises[way] = async (from, ...rest) => {
+      const mine = !waited && from === held
+      if (mine) waited = true
+      if (mine && when === 'before') await hold()
+      const result = await original(from, ...rest)
+      if (mine && when === 'after') await hold()
+      return result
     }
   }
 }

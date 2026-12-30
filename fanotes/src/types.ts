@@ -1150,7 +1150,7 @@ export type FaNotesApi = {
   /** Text of the PDF note's side-page companion (`.fanotes/pdf-side/<pdf>.famd`), null when there is none. Desktop only. */
   readPdfSidePages?: (relativePath: string) => Promise<string | null>
   /** Ink frame of a PDF note: 'legacy' (pages shown without their own /Rotate) or 'page'. `record` writes the frame into the note when it has none yet. */
-  resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
+  resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page', later?: boolean) => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
   /** `known`: the text of the file these pages come from, null for none; what the file has gained since stays. The answer is the text of the file when that is not `source`. */
   writePdfSidePages?: (relativePath: string, source: string, known?: string | null) => Promise<boolean | string>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
@@ -1592,8 +1592,8 @@ export type FanoteConvertHostApi = {
 
 /** What a note or PDF may do with the `.famd` of its name. `says`: why nothing can be written there, null when it can. */
 export type FamdOwnerInfo = {
-  outcome: 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'pending-claimed' | 'damaged' | 'unreadable'
-  says: 'maybe-hidden' | 'name-taken' | 'pdf-has-name' | 'note-has-name' | 'pdf-not-here' | 'damaged' | 'unreadable' | null
+  outcome: 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'contradiction' | 'pending-claimed' | 'damaged' | 'unreadable'
+  says: 'maybe-hidden' | 'name-taken' | 'pdf-has-name' | 'note-has-name' | 'pdf-not-here' | 'damaged' | 'newer' | 'unreadable' | null
   /** The handwriting goes along with this note or PDF (sharing, duplicating). */
   withFamd: boolean
   /** The PDF of the name, when it is here: the one the button gives its own name. */

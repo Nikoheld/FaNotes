@@ -3,7 +3,8 @@
 /**
  * The files of one name (a PDF, a text note, handwriting) that the sync is still bringing: until they are all here, nobody
  * can say whose `X.famd` is (docs/FANOTE_FORMAT.md 11.3). The engine names them before it writes the first of them, and again
- * without the ones that came. Kept beside the sync state, so an app that ended in between still knows at its next start.
+ * without the ones that came. Kept beside the sync state: an app that ended in between still knows at its next start which PDFs
+ * are missing. Nothing else holds anything up then, or a device that stays offline would wait for ever.
  */
 
 const crypto = require('node:crypto')
@@ -22,7 +23,7 @@ function createArrivingFiles({ directory }) {
   const read = (vaultId) => {
     if (!lists.has(vaultId)) {
       let list = []
-      try { const kept = JSON.parse(fs.readFileSync(fileOf(vaultId), 'utf8')); if (isList(kept)) list = kept } catch { /* nothing was on its way */ }
+      try { const kept = JSON.parse(fs.readFileSync(fileOf(vaultId), 'utf8')); if (isList(kept)) list = kept.filter((name) => /\.pdf$/iu.test(name)) } catch { /* nothing was on its way */ }
       lists.set(vaultId, list)
     }
     return lists.get(vaultId)

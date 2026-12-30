@@ -6448,7 +6448,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const companion = typeof snapshot.companion === 'string' ? snapshot.companion : ''
     // A markdown snapshot stores the text. Its .famd companion, or a PDF
     // snapshot that is the .famd file itself, carries the handwriting.
-    const ink = parseFamd(companion || raw).payload?.ink
+    // The handwriting of this name belongs to the PDF or another note: only the text can come back into this one.
+    const owner = await window.fanotes.famdOwner?.(path)
+    const ink = owner?.says ? null : parseFamd(companion || raw).payload?.ink
     return { text: stripFamdPayload(raw), ink: ink && typeof ink === 'object' && !Array.isArray(ink) ? ink as Record<string, unknown> : null }
   }, [])
 

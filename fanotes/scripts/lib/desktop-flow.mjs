@@ -322,6 +322,7 @@ export const routeSyncTo = async (page, site) => {
  * push channel (GET /events) works as in production. routeSyncTo cannot do that: it answers a request only once its body
  * is complete, which an event stream never is, so behind it the app polls every 90 s. Use one front per app; pass
  * `front.args` to launch(). `setOnline(false)` cuts the app's connections and refuses new ones until it is switched on.
+ * `refuseLarger(bytes)` breaks off uploads above that size, as a line too slow for them would; 0 lets all through.
  * `uploads` lists what the app sent of files (whole, or the chunks of a big one): when its answer came, the status and
  * the size; `id` names the file, `file` is true for the request that completes it.
  */
@@ -334,6 +335,7 @@ export const startSyncFront = async (site, directory) => {
   const sockets = new Set()
   const uploads = []
   let online = true
+  let largest = 0
   // An artificial delay for the live-note requests (joining a shared note), so a test hits that moment every time.
   let liveDelayMs = 0
   // The same for the request a join starts with (its room), which no timeout of the join cuts short: the note stays locked.
@@ -344,6 +346,7 @@ export const startSyncFront = async (site, directory) => {
     forward(request, response)
   })
   const forward = (request, response) => {
+    if (largest > 0 && Number(request.headers['content-length']) > largest) { request.socket.destroy(); return }
     const upstream = httpRequest({ host: target.hostname, port: target.port, method: request.method, path: request.url, headers: request.headers }, (answer) => {
       if (['PUT', 'PATCH', 'POST'].includes(request.method) && /\/files\//u.test(request.url)) uploads.push({ at: Date.now(), status: answer.statusCode, bytes: Number(request.headers['content-length']) || 0, id: /\/files\/([^/?]+)/u.exec(request.url)[1], file: request.method === 'PUT' || request.url.endsWith('/complete') })
       response.writeHead(answer.statusCode, answer.headers)
@@ -366,6 +369,7 @@ export const startSyncFront = async (site, directory) => {
     args: [`--host-resolver-rules=MAP ${SYNC_HOST} 127.0.0.1:${server.address().port}`, '--ignore-certificate-errors'],
     uploads,
     setLiveDelay: (ms) => { liveDelayMs = ms },
+    refuseLarger: (bytes) => { largest = bytes },
     setRoomDelay: (ms) => { roomDelayMs = ms },
     setOnline: (value) => { online = value; if (!value) for (const socket of [...sockets]) socket.destroy() },
     stop: () => new Promise((resolve) => { online = false; for (const socket of [...sockets]) socket.destroy(); server.close(resolve) }),

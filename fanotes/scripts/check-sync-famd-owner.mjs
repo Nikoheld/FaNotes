@@ -1,7 +1,8 @@
 // The sync brings a PDF, a note and their `X.famd` one after the other. Until all of them are here nobody can say whose the
 // handwriting is (docs/FANOTE_FORMAT.md 11.3, `pending`): the engine tells the host which files of such a name are still on
-// their way, before it writes the first of them, and takes one off the list only when it is done with it. Real server module
-// and engine, in-memory vaults, the app's own list on the disk (electron/sync-arriving.cjs). Made-up files only.
+// their way, before it writes the first of them, and takes one off the list when it is done with it or gives it up: nothing
+// waits for a file that does not come. Real server module and engine, in-memory vaults, the app's own list on the disk
+// (electron/sync-arriving.cjs) and its own rule (electron/famdOwners.mjs). Made-up files only.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -13,6 +14,8 @@ import { createServer } from 'vite'
 import { listenLocal } from './lib/local-http.mjs'
 
 const { createArrivingFiles } = createRequire(import.meta.url)('../electron/sync-arriving.cjs')
+const { emptyFamdPayload, parseFamd, serializeFamd, stripFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
+const { createFamdOwners } = await import('../electron/famdOwners.mjs')
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 globalThis.window = Object.assign(Object.create(null), {
   setTimeout: (...args) => setTimeout(...args),
@@ -53,6 +56,8 @@ const createHost = (id) => {
     onRefuse: () => undefined,
     /** What the app would be told about the folder at each write. */
     seen: [],
+    /** Every list the app was told. */
+    told: [],
     refuse: null,
     full: false,
     text: (path) => (files.has(path) ? Buffer.from(files.get(path).bytes).toString() : null),
@@ -69,19 +74,44 @@ const createHost = (id) => {
     },
     remove: async (path) => { files.delete(path) },
     // An older, longer list takes longer: it must not be the one that is kept in the end.
-    arriving: async (paths, vault) => { if (host.full) throw new Error('ENOSPC'); if (paths.length) await new Promise((resolve) => setTimeout(resolve, 40)); await list.set(vault, paths) },
+    arriving: async (paths, vault) => { if (host.full) throw new Error('ENOSPC'); if (paths.length) await new Promise((resolve) => setTimeout(resolve, 40)); host.told.push(paths); await list.set(vault, paths) },
     readState: async (vault) => state.get(vault) ?? null,
     writeState: async (vault, json) => { if (json === null) state.delete(vault); else state.set(vault, json) },
     readSecrets: async () => secrets,
     writeSecrets: async (json) => { secrets = json },
     waiting: () => list.namesIn(directory, folder()).sort(),
     afterRestart: () => createArrivingFiles({ directory: () => directory }).namesIn(directory, folder()).sort(),
+    /** What the app does with the handwriting of this note or PDF now: null is "as ever". */
+    ask: async (path, restarted = false) => {
+      const names = restarted ? createArrivingFiles({ directory: () => directory }) : list
+      const owners = createFamdOwners({
+        namesIn: async (dir) => [...files.keys()].filter((file) => file.startsWith(`${dir}/`)).map((file) => file.slice(dir.length + 1)),
+        statOf: async (file) => (files.has(file) ? { mtimeMs: files.get(file).mtimeMs, size: files.get(file).bytes.byteLength } : null),
+        readText: async (file) => host.text(file),
+        readBytes: async (file) => files.get(file).bytes,
+        writeNew: async () => assert.fail('nothing is copied by looking'),
+        pendingIn: (dir) => names.namesIn(directory, dir),
+        parseFamd, stripFamdPayload, sha256: async (bytes) => createHash('sha256').update(bytes).digest('hex'),
+      })
+      return owners.ask(path)
+    },
   }
   return host
 }
 const createEngine = (host, name, platform = 'linux') => {
-  const engine = new SyncEngine(new SyncApi(origin))
-  engine.attach(host, { platform, deviceName: () => name, automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onRemoteNotice: () => undefined, vaultSync: () => true, setVaultSync: () => undefined })
+  // `hold(method, route, size)`: a promise the request waits for, or an error; `spoil`: files come broken from the server.
+  host.net = { hold: null, spoil: false, automatic: false }
+  const wire = async (url, init = {}) => {
+    const route = new URL(url).pathname.replace('/api/v1/sync', ''), method = init.method ?? 'GET'
+    await host.net.hold?.(method, route, init.body?.size ?? init.body?.byteLength ?? init.body?.length ?? 0)
+    const response = await fetch(url, init)
+    if (!host.net.spoil || method !== 'GET' || !route.startsWith('/files/')) return response
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    bytes[bytes.length - 1] ^= 1
+    return new Response(bytes, { status: response.status, headers: response.headers })
+  }
+  const engine = new SyncEngine(new SyncApi(origin, wire))
+  engine.attach(host, { platform, deviceName: () => name, automatic: () => host.net.automatic, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onRemoteNotice: () => undefined, vaultSync: () => true, setVaultSync: () => undefined })
   return engine
 }
 
@@ -108,14 +138,15 @@ try {
   await B.login('owner@example.com', 'korrektes pferd batterie')
   await B.syncNow().catch(() => undefined)
   assert.ok(hostB.seen.length >= 3, 'the files were tried')
-  for (const { path, waits } of hostB.seen) {
+  const firstTries = hostB.seen.filter(({ path }, at) => hostB.seen.findIndex((other) => other.path === path) === at)
+  for (const { path, waits } of firstTries) {
     assert.ok(waits.includes('X.famd'), `${path}: the handwriting is known to be on its way`)
     assert.ok(path === 'S/Allein.md' || waits.includes(path.slice(2)), `${path} is on the list while it is written`)
     assert.ok(!waits.includes('Allein.md'), 'a name nobody shares is not on it')
   }
   assert.equal(hostB.text('S/X.famd'), null)
-  assert.ok(hostB.waiting().includes('X.famd'), 'a file that did not arrive stays on the list')
-  assert.deepEqual(hostB.afterRestart(), hostB.waiting(), 'also after the app was closed')
+  assert.deepEqual(hostB.waiting(), [], 'a file the sync gives up holds nothing up')
+  assert.deepEqual(hostB.afterRestart(), [], 'also after the app was closed')
   hostB.refuse = null
   await B.syncNow()
   await B.syncNow()
@@ -123,19 +154,26 @@ try {
   assert.deepEqual(hostB.waiting(), [], 'everything is here: nothing waits any more')
   assert.deepEqual(hostB.afterRestart(), [])
 
-  // A list that cannot be kept: nothing of such a name is written.
+  // A newer version of what is here: whose it is stands, and nothing waits.
+  hostB.told.length = 0
   hostA.put('S/X.famd', 'Handschrift, weiter geschrieben')
   hostA.put('S/X.md', '# X\n\nText der Notiz, laenger.\n')
+  await A.syncNow()
+  await B.syncNow()
+  assert.equal(hostB.text('S/X.famd'), 'Handschrift, weiter geschrieben')
+  assert.deepEqual(hostB.told.flat(), [])
+
+  // A list that cannot be kept: nothing of such a name is written.
+  for (const extension of ['md', 'pdf', 'famd']) hostA.put(`S/Voll.${extension}`, `Voll ${extension}`)
   await A.syncNow()
   hostB.full = true
   hostB.seen.length = 0
   await B.syncNow().catch(() => undefined)
   assert.deepEqual(hostB.seen, [], 'nothing is written without the list')
-  assert.equal(hostB.text('S/X.famd'), 'Handschrift')
   hostB.full = false
   await B.syncNow()
   await B.syncNow()
-  assert.equal(hostB.text('S/X.famd'), 'Handschrift, weiter geschrieben')
+  assert.equal(hostB.text('S/Voll.famd'), 'Voll famd')
   assert.deepEqual(hostB.waiting(), [])
 
   // Windows cannot hold "Wer?": the engine writes the three under a name of this disk, and the list has exactly that one.
@@ -149,11 +187,11 @@ try {
   await W.syncNow().catch(() => undefined)
   const mapped = hostW.seen.filter(({ path }) => path.includes('Wer'))
   assert.deepEqual([...new Set(mapped.map(({ path }) => path))].sort(), ['S/.fnw-Wer？.famd', 'S/.fnw-Wer？.md', 'S/.fnw-Wer？.pdf'])
-  for (const { path, waits } of mapped) {
+  for (const { path, waits } of mapped.filter(({ path }, at) => mapped.findIndex((other) => other.path === path) === at)) {
     assert.ok(waits.includes('.fnw-Wer？.famd') && waits.includes(path.slice(2)), `${path}: on the list by its name on this disk`)
     assert.ok(!waits.some((name) => name.includes('?')), 'not by the name on the server')
   }
-  assert.ok(hostW.waiting().includes('.fnw-Wer？.famd'))
+  assert.deepEqual(hostW.waiting(), [])
   hostW.refuse = null
   await W.syncNow()
   await W.syncNow()
@@ -164,11 +202,11 @@ try {
   await A.syncNow()
   hostW.seen.length = 0
   await W.syncNow()
-  assert.deepEqual(hostW.seen, [{ path: 'S/.fnw-Wer？.famd', waits: ['.fnw-Wer？.famd'] }])
+  assert.deepEqual(hostW.seen, [{ path: 'S/.fnw-Wer？.famd', waits: [] }])
   assert.deepEqual(hostW.waiting(), [])
 
-  // The other Unicode form: the record follows the file during the pull, and the list names the file that is here. The folder
-  // is found in both forms.
+  // The other Unicode form: the record follows the file during the pull, and the list is asked for the folder
+  // in both forms.
   const nfc = (name) => name.normalize('NFC'), nfd = (name) => name.normalize('NFD')
   for (const extension of ['md', 'pdf', 'famd']) hostA.put(nfc(`Fächer/Prüfung.${extension}`), `Prüfung ${extension}`)
   await A.syncNow()
@@ -181,15 +219,18 @@ try {
   hostB.seen.length = 0
   await B.syncNow().catch(() => undefined)
   assert.ok(hostB.seen.length, 'the file was tried')
-  for (const seen of hostB.seen) assert.deepEqual(seen, { path: nfd('Fächer/Prüfung.famd'), waits: [nfd('Prüfung.famd')] })
-  assert.deepEqual(hostB.waiting(), [nfd('Prüfung.famd')])
+  for (const seen of hostB.seen) assert.deepEqual(seen, { path: nfd('Fächer/Prüfung.famd'), waits: [] })
+  assert.deepEqual(hostB.waiting(), [])
+  await hostB.list.set(await hostB.vaultId(), [nfd('Fächer/Prüfung.famd')])
+  assert.deepEqual(hostB.waiting(), [nfd('Prüfung.famd')], 'the folder in one form')
   hostB.folder = nfd('Fächer')
   assert.deepEqual(hostB.waiting(), [nfd('Prüfung.famd')], 'the folder in its other form')
-  // Its name changes back after the pull looked: the push finds it, and the list follows.
+  await hostB.list.set(await hostB.vaultId(), [])
+  // Its name changes back after the pull looked: the push finds it.
   hostB.onRefuse = () => hostB.respell('NFC')
   await B.syncNow().catch(() => undefined)
   assert.equal(hostB.text(nfc('Fächer/Prüfung.famd')), 'Prüfung famd')
-  assert.deepEqual(hostB.waiting(), [nfc('Prüfung.famd')], 'the list follows the record')
+  assert.deepEqual(hostB.waiting(), [])
   hostB.refuse = null
   await B.syncNow()
   await B.syncNow()
@@ -198,6 +239,211 @@ try {
   assert.deepEqual(hostB.waiting(), [])
   // A new file from elsewhere for a folder that is here in the other form counts with the PDF and the note there.
   assert.deepEqual(openNames([nfc('Fächer/Prüfung.famd')], [nfd('Fächer/Prüfung.pdf'), nfd('Fächer/Prüfung.md')]), [nfc('Fächer/Prüfung.famd')])
+
+  // From here on real handwriting, and the app's own rule asked on each device.
+  const AT = '2026-11-01T08:00:00.000Z', LAYOUT = { pageWidth: 900, pageHeights: [1273] }
+  const points = Array.from({ length: 12 }, (_, k) => ({ x: 0.2 + k * 0.01, y: 0.1, t: k * 8, pressure: 0.5 }))
+  const inkOf = (id, text = `<!-- fanotes-ink:${id} -->\n`, layout = true) => serializeFamd(text, { ...emptyFamdPayload(AT), ink: { schemaVersion: 1, id, title: id, paperStyle: 'blank', sourceWidth: 900, sourceHeight: 1273, createdAt: AT, updatedAt: AT, ...(layout ? { pdfLayout: LAYOUT } : {}), strokes: [{ color: '#2457d6', baseWidth: 3, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting', points }] } })
+  const words = (name) => `# ${name}\n\nDie Zelle hat einen Kern.\n`
+  const BIG = 9 * 1024 * 1024
+  const bigFile = (seed) => { const bytes = new Uint8Array(BIG); for (let at = 0; at < BIG; at += 1) bytes[at] = (Math.imul(at, 2654435761) + seed * 977 + (at >> 9)) & 255; bytes.set(new TextEncoder().encode('%PDF-1.4 ')); return bytes }
+  const putBig = (host, path, seed) => { host.put(path, ''); host.files.get(path).bytes = bigFile(seed) }
+  const until = async (check, what) => { for (const end = Date.now() + 15_000; !await check();) { if (Date.now() > end) assert.fail(`timed out: ${what}`); await new Promise((resolve) => setTimeout(resolve, 10)) } }
+  const gate = () => { let open; const shut = new Promise((resolve) => { open = resolve }); return { shut, open } }
+  const usual = async (host, path, why) => { const asked = await host.ask(path); assert.ok(!asked || (asked.row.show === 'famd' && asked.row.write === 'famd'), `${why}: ${JSON.stringify(asked && [asked.answer.outcome, asked.row.show, asked.row.write])}`) }
+  const untouched = async (host, note, why) => { const asked = await host.ask(note); assert.ok(asked, `${why}: the question is asked`); assert.equal(asked.row.writeText, 'md', `${why}: a word typed in the note stays out of the handwriting`) }
+  const again = async (engine, times = 5) => { for (let time = 0; time < times; time += 1) await engine.syncNow() }
+
+  hostB.folder = 'S'
+  // The express lane: small files come in beside a big transfer. It names all that is new before its first write, also the big
+  // PDF that it leaves for the next pull, and the end of a pull that did not list that PDF does not forget it.
+  for (const way of ['up', 'down']) {
+    const film = gate(), name = `Eil${way}`
+    let moving = false
+    if (way === 'up') putBig(hostB, 'S/Film-up.mp4', 1)
+    else { putBig(hostA, 'S/Film-down.mp4', 2); await A.syncNow() }
+    hostB.net.hold = (method, route, size) => { if (route.startsWith('/files/') && (way === 'up' ? size > 1024 * 1024 : method === 'GET') && !moving) { moving = true; return film.shut } if (way === 'up' && /PATCH|PUT/u.test(method) && size > 1024 * 1024) { moving = true; return film.shut } return null }
+    const cycle = B.syncNow()
+    await until(() => moving, `the film moves ${way}`)
+    hostA.put(`S/${name}.md`, words(name))
+    hostA.put(`S/${name}.famd`, inkOf(`ink-${name}`, undefined, false))
+    putBig(hostA, `S/${name}.pdf`, 3)
+    await A.syncNow()
+    hostB.seen.length = 0
+    hostB.net.automatic = true
+    B.remoteChanged(null)
+    hostB.net.automatic = false
+    await until(() => hostB.files.has(`S/${name}.famd`) && hostB.files.has(`S/${name}.md`), 'the small files pass the film')
+    const came = hostB.seen.filter(({ path }) => path.startsWith(`S/${name}.`))
+    assert.ok(came.length >= 2)
+    for (const { path, waits } of came) assert.ok(waits.includes(`${name}.pdf`) && waits.includes(path.slice(2)), `${way} ${path}: ${waits}`)
+    if (!hostB.files.has(`S/${name}.pdf`)) {
+      await until(() => hostB.waiting().length < 2 || hostB.files.has(`S/${name}.pdf`), 'what is here is off the list')
+      assert.deepEqual(hostB.waiting(), [`${name}.pdf`], `${way}: only the PDF is missing`)
+      await untouched(hostB, `S/${name}.md`, `${way}, beside the film`)
+    }
+    film.open()
+    await cycle
+    if (!hostB.files.has(`S/${name}.pdf`)) assert.deepEqual(hostB.waiting(), [`${name}.pdf`], `${way}: the pull that did not list it leaves it on the list`)
+    hostB.net.hold = null
+    await again(B, 2)
+    assert.equal(hostB.files.get(`S/${name}.pdf`).bytes.byteLength, BIG)
+    assert.deepEqual(hostB.waiting(), [])
+  }
+
+  // The server does not know the PDF yet: the other device still sends it. The file says it was made on a PDF, and that is enough.
+  {
+    const sending = gate()
+    let big = false
+    hostA.put('S/Spaet.md', words('Spaet'))
+    hostA.put('S/Spaet.famd', inkOf('ink-spaet'))
+    putBig(hostA, 'S/Spaet.pdf', 4)
+    hostA.net.hold = (method, route, size) => { if (size > 1024 * 1024) { big = true; return sending.shut } return null }
+    const cycle = A.syncNow()
+    await until(() => big, 'the PDF is being sent')
+    hostB.told.length = 0
+    // The two small files may still be on their way to the server beside it.
+    await until(async () => { await B.syncNow(); return hostB.files.has('S/Spaet.md') && hostB.files.has('S/Spaet.famd') }, 'the small files are here')
+    assert.deepEqual(['md', 'famd', 'pdf'].map((extension) => hostB.files.has(`S/Spaet.${extension}`)), [true, true, false], 'the case is the one meant')
+    assert.deepEqual(hostB.told.flat().filter((path) => path.includes('Spaet.pdf')), [], 'nobody could name it')
+    const held = await hostB.ask('S/Spaet.md')
+    assert.deepEqual([held.answer.owner, held.row.writeText, held.row.write], ['pdf', 'md', 'refused'])
+    // A word typed there while this device is offline: the note alone changes.
+    const before = hostB.text('S/Spaet.famd')
+    hostB.net.hold = () => { throw new TypeError('fetch failed') }
+    hostB.put('S/Spaet.md', `${words('Spaet')}\nEin Wort.\n`)
+    await B.syncNow().catch(() => undefined)
+    await untouched(hostB, 'S/Spaet.md', 'offline')
+    hostB.net.hold = null
+    sending.open()
+    await cycle
+    hostA.net.hold = null
+    await again(B, 2)
+    await again(A, 2)
+    for (const host of [hostA, hostB]) {
+      assert.equal(host.text('S/Spaet.famd'), before)
+      assert.ok(host.text('S/Spaet.md').includes('Ein Wort.'))
+      await usual(host, 'S/Spaet.pdf', 'the PDF has its ink')
+    }
+  }
+
+  // Entries the sync never takes. The PDF's ink was shown, and stays so, during those syncs and after them.
+  const never = async (host, engine, pdf, why, times = 6) => {
+    for (let time = 0; time < times; time += 1) {
+      host.told.length = 0
+      await engine.syncNow()
+      assert.deepEqual(host.told.flat(), [], `${why}, sync ${time + 1}: nothing waits`)
+      assert.deepEqual([host.waiting(), host.afterRestart()], [[], []], why)
+      await usual(host, pdf, `${why}, sync ${time + 1}`)
+    }
+  }
+  const hostM = createHost('m')
+  const M = createEngine(hostM, 'M', 'darwin')
+  for (const [extension, content] of [['md', words('Biologie')], ['famd', inkOf('ink-bio')], ['pdf', '%PDF-1.4 made up']]) hostA.put(`S/Biologie.${extension}`, content)
+  await A.syncNow()
+  await M.start()
+  await M.login('owner@example.com', 'korrektes pferd batterie')
+  await again(M, 2)
+  await usual(hostM, 'S/Biologie.pdf', 'before')
+  hostA.put('S/biologie.md', '# klein geschrieben\n')
+  await A.syncNow()
+  await never(hostM, M, 'S/Biologie.pdf', 'a second spelling this disk cannot hold')
+  assert.equal(hostM.text('S/biologie.md'), null, 'it was put off, the case is the one meant')
+  // A new version of the note comes broken from the server, again and again.
+  hostA.put('S/Biologie.md', `${words('Biologie')}\nWeiter.\n`)
+  await A.syncNow()
+  hostM.net.spoil = true
+  await never(hostM, M, 'S/Biologie.pdf', 'a version that arrives broken')
+  assert.equal(hostM.text('S/Biologie.md'), words('Biologie'))
+  // A note that was never here comes broken: the PDF and its ink are alone, as they were.
+  hostM.net.spoil = false
+  hostA.put('S/Kaputt.pdf', '%PDF-1.4 made up, too')
+  hostA.put('S/Kaputt.famd', inkOf('ink-kaputt'))
+  await A.syncNow()
+  await again(M, 2)
+  hostA.put('S/Kaputt.md', words('Kaputt'))
+  await A.syncNow()
+  hostM.net.spoil = true
+  await M.syncNow()
+  await never(hostM, M, 'S/Kaputt.pdf', 'a new note that arrives broken')
+  assert.equal(hostM.text('S/Kaputt.md'), null)
+  hostM.net.spoil = false
+  await again(M, 2)
+  assert.ok(hostM.text('S/Biologie.md').includes('Weiter.') && hostM.text('S/Kaputt.md') === words('Kaputt'), 'whole again: both come')
+  await never(hostM, M, 'S/Kaputt.pdf', 'and after that', 2)
+
+  // Broken off in the middle, at each of the three files, and closed there: what is here decides, and only a PDF that is missing
+  // is remembered. Copied in by hand meanwhile, it has its ink.
+  for (const missing of ['md', 'famd', 'pdf']) {
+    const name = `Ab${missing}`
+    for (const [extension, content] of [['md', words(name)], ['famd', inkOf(`ink-${name}`)], ['pdf', '%PDF-1.4 made up']]) if (extension !== missing) hostA.put(`S/${name}.${extension}`, content)
+    await A.syncNow()
+    hostA.put(`S/${name}.${missing}`, { md: words(name), famd: inkOf(`ink-${name}`), pdf: `%PDF-1.4 ${name}` }[missing])
+    // Both parts are listed in one pull; the file that comes last here never does.
+    const listed = new Set()
+    hostM.net.hold = (method, route) => { if (method !== 'GET' || !route.startsWith('/files/')) return null; listed.add(route); if (listed.size < 3) return null; throw new TypeError('fetch failed') }
+    await A.syncNow()
+    await M.syncNow().catch(() => undefined)
+    const lacks = ['md', 'famd', 'pdf'].filter((extension) => !hostM.files.has(`S/${name}.${extension}`))
+    assert.equal(lacks.length, 1, `${name}: broken off with one missing (${lacks})`)
+    for (const restarted of [false, true]) {
+      const waits = restarted ? hostM.afterRestart() : hostM.waiting()
+      assert.deepEqual(waits, lacks[0] === 'pdf' ? [`${name}.pdf`] : [], `${name}, restarted ${restarted}`)
+      if (lacks[0] === 'pdf') await untouched(hostM, `S/${name}.md`, name)
+      else assert.equal((await hostM.ask(`S/${name}.pdf`, restarted))?.entry.pending, undefined, `${name}: the rule goes by the files that are here, restarted ${restarted}`)
+    }
+    // Offline for good.
+    hostM.net.hold = () => { throw new TypeError('fetch failed') }
+    for (let time = 0; time < 3; time += 1) await M.syncNow().catch(() => undefined)
+    if (lacks[0] === 'pdf') {
+      hostM.put(`S/${name}.pdf`, hostA.text(`S/${name}.pdf`))
+      for (const restarted of [false, true]) { const asked = await hostM.ask(`S/${name}.pdf`, restarted); assert.deepEqual([asked.row.show, asked.row.write], ['famd', 'famd'], `${name}: copied in by hand, restarted ${restarted}`) }
+    }
+    hostM.net.hold = null
+    await again(M, 3)
+    assert.deepEqual(['md', 'famd', 'pdf'].filter((extension) => !hostM.files.has(`S/${name}.${extension}`)), [])
+    assert.deepEqual(hostM.waiting(), [])
+    await usual(hostM, `S/${name}.pdf`, `${name}: all here`)
+  }
+
+  // An older version trashes the note and takes the PDF's handwriting along: here it stays with the PDF, and goes back.
+  const trash = (host, engine, path, along) => { for (const file of [path, ...along]) host.files.delete(file); engine.markGone(path, along) }
+  const kept = inkOf('ink-alt')
+  for (const [name, famd] of [['AltNotiz', kept], ['AltPdf', inkOf('ink-altpdf')], ['AltNach', inkOf('ink-altnach')], ['AltEigen', inkOf('ink-alteigen', words('AltEigen'), false)], ['AltAllein', inkOf('ink-altallein', undefined, false)]]) {
+    hostA.put(`S/${name}.md`, words(name)); hostA.put(`S/${name}.famd`, famd)
+    if (name !== 'AltAllein') hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`)
+  }
+  await A.syncNow()
+  B.inkDeleteWaitMs = 1500
+  await again(B, 2)
+  trash(hostA, A, 'S/AltNotiz.md', ['S/AltNotiz.famd'])
+  trash(hostA, A, 'S/AltPdf.pdf', ['S/AltPdf.famd'])
+  trash(hostA, A, 'S/AltNach.md', ['S/AltNach.famd'])
+  trash(hostA, A, 'S/AltEigen.md', ['S/AltEigen.famd'])
+  trash(hostA, A, 'S/AltAllein.md', ['S/AltAllein.famd'])
+  await A.syncNow()
+  await B.syncNow()
+  const here = (host, name) => ['md', 'famd', 'pdf'].filter((extension) => host.files.has(`S/${name}.${extension}`)).join()
+  assert.equal(here(hostB, 'AltNotiz'), 'famd,pdf', 'the handwriting stays with the PDF')
+  assert.equal(here(hostB, 'AltPdf'), 'md', 'the PDF itself was trashed: its handwriting goes with it')
+  assert.equal(here(hostB, 'AltEigen'), 'pdf', 'what is certainly the note\'s goes with the note')
+  assert.equal(here(hostB, 'AltAllein'), '', 'a note without a PDF is as ever')
+  assert.equal(here(hostA, 'AltNotiz'), 'pdf', 'not sent back while the delete of the PDF may still come')
+  await usual(hostB, 'S/AltNotiz.pdf', 'shown and writable meanwhile')
+  // Of the third one the PDF goes a moment later.
+  trash(hostA, A, 'S/AltNach.pdf', [])
+  await A.syncNow()
+  await again(B, 2)
+  assert.equal(here(hostB, 'AltNach'), '', 'the PDF went after its handwriting: both are gone')
+  await new Promise((resolve) => setTimeout(resolve, 1600))
+  await again(B, 2)
+  await again(A, 2)
+  await again(B, 3)
+  for (const host of [hostA, hostB]) {
+    assert.equal(here(host, 'AltNotiz'), 'famd,pdf', 'back on both')
+    assert.equal(host.text('S/AltNotiz.famd'), kept, 'every byte')
+    assert.deepEqual([here(host, 'AltPdf'), here(host, 'AltNach'), here(host, 'AltEigen'), here(host, 'AltAllein')], ['md', '', 'pdf', ''])
+  }
   console.log('check-sync-famd-owner: ok')
 } finally {
   await vite.close()

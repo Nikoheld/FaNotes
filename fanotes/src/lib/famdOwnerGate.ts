@@ -1,7 +1,7 @@
 // A PDF and a note of one name: whose the handwriting is says electron/famdOwner.mjs, and main refuses what may not be written.
 // Here the first stroke, box or mark that may not be written is not even started, with one sentence and the button that helps
 // (docs/FANOTE_FORMAT.md 11.6).
-import { uiFormat } from '../i18n'
+import { uiFormat, uiText } from '../i18n'
 import type { FamdOwnerInfo } from '../types'
 
 const known = new Map<string, FamdOwnerInfo | null>()
@@ -43,6 +43,7 @@ const sentenceFor = (says: NonNullable<FamdOwnerInfo['says']>, path: string) => 
     case 'name-taken': return uiFormat('Es gibt auch eine Notiz mit dem Namen „{p1}“. Darum lässt sich auf diesem PDF nicht schreiben.', 'A note is also called “{p1}”, so you cannot write on this PDF.', { p1 })
     case 'pdf-has-name': return uiFormat('Es gibt auch ein PDF mit dem Namen „{p1}“, und die Handschrift unter diesem Namen gehört zu ihm. Darum lässt sich in dieser Notiz nicht von Hand schreiben.', 'A PDF is also called “{p1}”, and the handwriting saved under this name belongs to it. So you cannot write by hand in this note.', { p1 })
     case 'pdf-not-here': return uiFormat('Unter dem Namen „{p1}“ liegt Handschrift eines PDFs, das hier fehlt. Darum lässt sich in dieser Notiz nicht von Hand schreiben. Unter einem anderen Namen geht es.', 'The handwriting saved as “{p1}” belongs to a PDF that is not here, so you cannot write by hand in this note. It works under another name.', { p1 })
+    case 'newer': return uiFormat('Die Handschrift unter dem Namen „{p1}“ braucht eine neuere FaNotes-Version. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.', 'The handwriting saved as “{p1}” needs a newer version of FaNotes. It stays as it is, so you cannot write by hand here.', { p1 })
     case 'damaged': return uiFormat('Die Handschrift unter dem Namen „{p1}“ ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.', 'The handwriting saved as “{p1}” is damaged. It stays as it is, so you cannot write by hand here.', { p1 })
     case 'note-has-name': return uiFormat('Es gibt noch eine andere Notiz mit dem Namen „{p1}“. Darum lässt sich in dieser Notiz nicht von Hand schreiben. Unter einem anderen Namen geht es.', 'Another note is also called “{p1}”, so you cannot write by hand in this note. It works under another name.', { p1 })
     default: return uiFormat('Eine Datei mit dem Namen „{p1}“ ist gerade nicht lesbar. Darum lässt sich hier noch nicht von Hand schreiben.', 'A file called “{p1}” cannot be read right now, so you cannot write by hand here yet.', { p1 })
@@ -55,7 +56,22 @@ export function famdRefusalOf(path: string | null | undefined): FamdRefusal | nu
   if (!path || !info) return null
   // The name can be free by now, and typing into an empty note changes the answer.
   void refreshFamdOwner(path)
-  return info.says ? { text: sentenceFor(info.says, path), pdfPath: info.says === 'note-has-name' || info.says === 'damaged' || info.says === 'unreadable' ? null : info.pdfPath } : null
+  return info.says ? { text: sentenceFor(info.says, path), pdfPath: info.says === 'note-has-name' || info.says === 'damaged' || info.says === 'newer' || info.says === 'unreadable' ? null : info.pdfPath } : null
+}
+
+/**
+ * A stroke that was drawn before the answer changed (the note or PDF of the name, or its claim, just came from another device)
+ * cannot be saved: says that, and what to do, with the button. False when that is not why.
+ */
+export async function tellUnsavedInk(path: string | null | undefined): Promise<boolean> {
+  await refreshFamdOwner(path)
+  const refusal = famdRefusalOf(path)
+  if (!refusal) return false
+  const unsaved = refusal.pdfPath
+    ? uiText('Was du zuletzt geschrieben hast, ist noch nicht gespeichert. Lass diese Seite offen und gib dem PDF einen eigenen Namen, dann wird es gespeichert.', 'What you wrote last is not saved yet. Keep this page open and give the PDF its own name, then it is saved.')
+    : uiText('Was du zuletzt geschrieben hast, ist noch nicht gespeichert. Lass diese Seite offen.', 'What you wrote last is not saved yet. Keep this page open.')
+  present?.({ ...refusal, text: `${unsaved} ${refusal.text}` })
+  return true
 }
 
 /** True when it is refused; the sentence is shown then. */

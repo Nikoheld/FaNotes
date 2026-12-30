@@ -146,7 +146,8 @@ export const FAMD_OWNERS = (() => {
   const onPdf = { pdfLayout: PDF_LAYOUT }
   return [
     [{ ...md, ...markdown, ...pdf }, '# Eins\n', '.md'], [{ ...md, ...markdown, ...pdf }, '# Zwei\n', '.markdown'],
-    [{ ...md, ...markdown, ...pdf }, '# Eins\n', '.md', onPdf],
+    // The text of a note, and the page layout of the PDF: older versions wrote that, so nobody can say.
+    [{ ...md, ...markdown, ...pdf }, '# Eins\n', null, onPdf],
     [{ ...md, ...markdown, ...pdf }, '# Drei\n', null], [{ ...md, ...markdown, ...pdf }, '# Drei\n', null, onPdf],
     [{ ...md, ...markdown, ...pdf }, '', '.pdf', onPdf], [{ ...md, ...markdown, ...pdf }, '', null],
     [{ ...md, ...markdown }, '# Zwei\n', '.markdown'], [{ ...md, ...markdown }, '', '.md'],

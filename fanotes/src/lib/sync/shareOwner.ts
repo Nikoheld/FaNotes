@@ -11,6 +11,8 @@ export const inkIsOfAnother = async (path: string, operation?: 'share'): Promise
   const info = await window.fanotes?.famdOwner?.(path, operation)
   if (!info || info.withFamd) return false
   if (info.outcome === 'unreadable') throw new Error('A file with the name of the note cannot be read now.')
+  if (info.outcome === 'damaged') throw new Error('The handwriting of this name cannot be read here.')
+  if (info.outcome === 'contradiction') throw new Error('Nobody can say whose handwriting this is.')
   return info.outcome === 'note' || info.outcome === 'pdf' || info.outcome === 'pdf-not-here'
 }
 
