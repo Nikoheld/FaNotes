@@ -2310,6 +2310,7 @@
   "Der Sync-Zustand ist ungültig.": "L’état de synchronisation n’est pas valide.",
   "Der Term behält denselben Wert.": "Le terme garde la même valeur.",
   "Der Termin ist vorbei.": "Le rendez-vous est passé.",
+  "Der Termin konnte nicht geändert werden. Prüfe den aktuellen Kalender und versuche es erneut.": "Impossible de modifier le rendez-vous. Vérifiez le calendrier actuel et réessayez.",
   "Der Text bleibt in diesem Tab erhalten. Automatisches Speichern ist pausiert, bis du die Datei wiederherstellst oder den Text in FaNotes übernimmst.": "Le texte reste dans cet onglet. L’enregistrement automatique est en pause jusqu’à ce que tu restaures le fichier ou reprennes le texte dans FaNotes.",
   "Der Text bleibt in diesem Tab erhalten. Automatisches Speichern ist pausiert, bis du die Notiz wiederherstellst oder unter einem neuen Namen speicherst.": "Le texte est conservé dans cet onglet. L’enregistrement automatique est en pause jusqu’à ce que tu restaures la note ou l’enregistres sous un nouveau nom.",
   "Der Text der Notiz. Hat sie Bilder, kommen sie in einem ZIP-Ordner daneben.": "Le texte de la note. Si elle contient des images, elles sont placées à côté dans un dossier ZIP.",
