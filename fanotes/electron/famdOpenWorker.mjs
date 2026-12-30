@@ -5,9 +5,10 @@
 import { parentPort } from 'node:worker_threads'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import { readFamdFacts } from './famdOwner.mjs'
 
 const require = createRequire(import.meta.url)
-const { composeFamdCompanion, openFamdFile, rewriteFamdText } = require('./famd.cjs')
+const { composeFamdCompanion, openFamdFile, parseFamd, rewriteFamdText, stripFamdPayload } = require('./famd.cjs')
 const { composeMarkdownSave } = require('./markdown-save.cjs')
 const { composeInkSave } = require('./ink-arrival.cjs')
 const { assertHeldVersion } = require('./note-save-guard.cjs')
@@ -32,6 +33,10 @@ parentPort.on('message', (message) => {
       const result = openFamdFile(source)
       const buffer = result.packedInk?.columns?.buffer
       parentPort.postMessage({ id, ok: true, result }, buffer ? [buffer] : [])
+      return
+    }
+    if (message?.op === 'ownerFacts') {
+      parentPort.postMessage({ id, ok: true, result: readFamdFacts(fs.readFileSync(message.filePath, 'utf8'), { parseFamd, stripFamdPayload }) })
       return
     }
     if (message?.op === 'compose') {
