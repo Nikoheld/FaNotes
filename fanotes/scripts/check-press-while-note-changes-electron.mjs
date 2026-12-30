@@ -44,7 +44,8 @@
 //   open-textonly, open-bare, textonly-gap, textonly-open, name-late, name-missing, name-missing-text   nobody can say (yet) whether it is the same note: nothing is written into it
 //   book-plain, book-replaced, book-bare, the same as pane-book-…, book-hung   the subject book in its window and beside the note
 //   owner-gap, owner-quit, owner-press, owner-other, owner-unclear, owner-frame, owner-frame-side, owner-copy, owner-copy-both, owner-lock, owner-unread, owner-unread-other,
-//   pdf-only-gap, pdf-only-open, pdf-only-edit, pdf-only-shown, pdf-only-reopened, pdf-only-wait
+//   pdf-only-gap, pdf-only-open, pdf-only-edit, pdf-only-shown, pdf-only-reopened, pdf-only-wait,
+//   pdf-only-touch, pdf-only-rewrite
 //              a PDF and the note have one name, and the handwriting file is not (certainly) the one's (docs/FANOTE_FORMAT.md 11.6)
 //   real-sync  the real sync server and a second device
 // CASE=md,half runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
@@ -1511,8 +1512,9 @@ await run('owner-lock', async (at) => {
  * Only the PDF is replaced, while a save of a stroke on it hangs: its handwriting file is still the old one. `edit`: a new version of
  * the same PDF. `shown`: nothing hangs, the window
  * still shows the old PDF. `reopened`: it shows the other one. `wait`: a stroke waits for its next try, and the other PDF is opened.
+ * `touch`, `rewrite`: the handwriting file got another date, or was written anew with the same page, while the save hangs.
  */
-for (const how of ['pdf-only-gap', 'pdf-only-open', 'pdf-only-edit', 'pdf-only-shown', 'pdf-only-reopened', 'pdf-only-wait']) await run(how, async (at) => {
+for (const how of ['pdf-only-gap', 'pdf-only-open', 'pdf-only-edit', 'pdf-only-shown', 'pdf-only-reopened', 'pdf-only-wait', 'pdf-only-touch', 'pdf-only-rewrite']) await run(how, async (at) => {
   const named = (bytes) => Buffer.from(bytes.toString('latin1').replace('/Root 1 0 R', '/Root 1 0 R /ID [<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>]'), 'latin1')
   if (how === 'pdf-only-edit') fs.writeFileSync(at.inVault('Blatt.pdf'), named(makePdf(['[0 0 595 842]'], 'Blatt')))
   const number = await at.begin('Blatt')
@@ -1530,10 +1532,15 @@ for (const how of ['pdf-only-gap', 'pdf-only-open', 'pdf-only-edit', 'pdf-only-s
   else if (how !== 'pdf-only-shown') at.disk({ delay: true, only: 'record' })
   if (how === 'pdf-only-wait') { arrives(at, 'Blatt.pdf', other); await goTo(at, 'Blatt'); await sleep(2000) }
   else if (how === 'pdf-only-shown') { arrives(at, 'Blatt.pdf', other); await sleep(3000); await at.draw(4) }
-  else if (how === 'pdf-only-gap') await at.during(at.choose, 'Feder', { when: 'late', row: 3 })
+  else if (how === 'pdf-only-gap' || how === 'pdf-only-touch') await at.during(at.choose, 'Feder', { when: 'late', row: 3 })
   else await at.draw(3)
   if (!/wait|shown/u.test(how)) await until(() => { try { return /\.json/u.test(fs.readFileSync(path.join(at.profile.configHome, 'ink-held.log'), 'utf8')) } catch { return false } }, 'the save hangs', 10_000)
   if (!/wait|shown/u.test(how)) arrives(at, 'Blatt.pdf', how === 'pdf-only-edit' ? named(makePdf(['[0 0 595 842]'], 'Blatt, verbessert')) : other)
+  if (how === 'pdf-only-touch') fs.utimesSync(at.inVault('Blatt.famd'), new Date(), new Date())
+  if (how === 'pdf-only-rewrite') {
+    const { markdown, payload } = parseFamd(fs.readFileSync(at.inVault('Blatt.famd'), 'utf8'))
+    arrives(at, 'Blatt.famd', serializeFamd(markdown, { ...payload, updatedAt: NEWER }))
+  }
   at.disk(null)
   if (how === 'pdf-only-edit') {
     ok('pdf-only-edit: a new version of the same PDF gets the stroke, and nothing is said', await at.comes('Blatt', number + 1, 10_000) && await quiet(), text([await found(at), await at.said()]))

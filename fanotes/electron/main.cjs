@@ -4429,8 +4429,8 @@ async function pdfFileChanged(notePath, base) {
 }
 
 /**
- * A PDF can be replaced while its handwriting file stays as this window left it: that file says nothing about the PDF then, not
- * even by the moment its page was begun. Only when the file of the PDF is another one its two ends are read (`pdfFacts`), never
+ * A PDF can be replaced while its handwriting file stays the old one, also when that was touched or written anew: it says nothing
+ * about the PDF then, not even by the moment its page was begun. So this is asked whatever `assertInkNote` says. Only when the file of the PDF is another one its two ends are read (`pdfFacts`), never
  * the whole of it. A new version of the same PDF (`editOf`) takes the strokes.
  */
 async function assertSamePdf(notePath, base) {
@@ -4446,7 +4446,7 @@ async function assertInkPage(notePath, { inkBase, late, pageKey }) {
   const { target } = await noteInkFile(notePath)
   const known = target && inkVersions.get(inkBase, target)
   if (known && !(known.identity && sameFileIdentity(known.identity, await famdFileState(target)))) await assertInkNote(notePath, inkBase, late, typeof pageKey === 'string')
-  else await assertSamePdf(notePath, inkBase)
+  await assertSamePdf(notePath, inkBase)
 }
 
 /** File and content of a version that was kept -> its copy. */
@@ -4572,7 +4572,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     return rewriteAsRead((withBytes) => famdFileState(target, withBytes), async (since) => {
       const compare = known && !(known.identity && sameFileIdentity(known.identity, since))
       if (compare) await assertInkNote(markdownRelativePath, inkBase, late, board)
-      else await assertSamePdf(markdownRelativePath, inkBase)
+      await assertSamePdf(markdownRelativePath, inkBase)
       if (!known) known = { source: (await readNoteInkFile(markdownRelativePath)) ?? '', identity: null }
       const text = typeof markdown === 'function' ? await markdown() : markdown
       const base = compare ? known.source : undefined

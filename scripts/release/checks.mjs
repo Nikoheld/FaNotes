@@ -42,7 +42,7 @@ const server = [
 
 /** jobs: every one must have succeeded in the run (a skipped job is not a pass). */
 export const CHECKS = Object.freeze({
-  flows: { workflow: 'desktop-flows.yml', jobs: Array.from({ length: 9 }, (_, index) => `flows (${index + 1})`), paths: desktop },
+  flows: { workflow: 'desktop-flows.yml', jobs: Array.from({ length: 11 }, (_, index) => `flows (${index + 1})`), paths: desktop },
   updater: { workflow: 'desktop-updater.yml', jobs: ['linux', 'windows'], paths: desktop },
   windows: { workflow: 'desktop-windows.yml', jobs: ['windows'], paths: desktop },
   core: { workflow: 'android-app.yml', jobs: ['Core tests (lists)', 'Core tests (sync)', 'Core tests (vault)', 'Core tests (rest)', 'Core and sync tests (both apps)'], paths: [...desktop, ...core] },
