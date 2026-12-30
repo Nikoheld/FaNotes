@@ -578,6 +578,8 @@ export type DrawingLibraryDocument = DrawingLibraryItem & {
   packedInk?: PackedInk | null
   /** Names this version of the page; the board gives it back with its saves (`inkBase`). */
   inkVersion?: string
+  /** Not from the file: a page that waits to be saved (lib/unsavedInk.ts). The board that takes it has it from then on. */
+  pageKey?: string
 }
 
 export type WorksheetTextBox = {
@@ -874,9 +876,11 @@ export type PdfiumRasterResult = {
 /** Why the main process asks a window to close. `quiet`: save and answer, but ask nothing (the main window does). */
 export type CloseRequest = { sessionEnding?: boolean; quiet?: boolean }
 
-export type UnsavedReason = 'vault-missing' | 'read-only' | 'disk-full' | 'offline' | 'missing' | 'changed' | 'slow' | 'other'
+export type UnsavedReason = 'vault-missing' | 'read-only' | 'disk-full' | 'offline' | 'missing' | 'changed' | 'slow' | 'replaced' | 'gone' | 'unclear' | 'unread' | 'beside' | 'other'
 
 /** What a closing window could not save. Ink, text boxes and worksheets are known to the main process from their failed writes. */
+export type UnsavedSidePages = { path: string; source: string; known: string | null; pageKey?: string; apart?: boolean; why?: string }
+
 export type UnsavedReport = {
   /** `saving`: the saves still run; a snapshot for the case that they never end. */
   stage?: 'saving' | 'failed'
@@ -887,8 +891,8 @@ export type UnsavedReport = {
   notes: Array<{ path: string; content: string; base?: string; unsaved: boolean }>
   /** Handwriting that was never sent because its note is paused. */
   ink?: Array<Record<string, unknown>>
-  /** Pages beside a PDF, oldest first; `known`: the text of the file they come from. */
-  sidePages?: Array<{ path: string; source: string; known: string | null }>
+  /** Pages beside a PDF, oldest first; `known`: the text of the file they come from. `apart`: another PDF has the name. */
+  sidePages?: UnsavedSidePages[]
   stories?: Array<{ path: string; content: string }>
   /** Parts that failed, with the message of the error. */
   failed?: Array<{ path: string; message: string }>
@@ -1145,6 +1149,12 @@ export type FaNotesApi = {
   listDrawings: () => Promise<DrawingLibraryItem[]>
   readDrawing: (id: string) => Promise<DrawingLibraryDocument>
   readFamdInk: (relativePath: string) => Promise<DrawingLibraryDocument | null>
+  /** Desktop only: names the version of a note without handwriting; null when it has some. */
+  readBareInk?: (relativePath: string, unread?: boolean) => Promise<string | null>
+  /** Desktop only: whether the note at this path is the one the version `base` belongs to. */
+  readInkJudgement?: (relativePath: string, base: string) => Promise<'same' | 'other' | 'unsure'>
+  /** The open tab shows the text of this file now (`shown`: its fingerprint, null for a PDF). `seen`: the versions of its pages without unsaved strokes. */
+  inkNoteTaken?: (relativePath: string, shown: string | null, seen: string[]) => Promise<void>
   /** The search's readings of handwritten pages on this device, named by their ink (`inkReadingKey`). Desktop only. */
   hasInkReading?: (key: string) => Promise<boolean>
   saveInkReading?: (key: string, text: string) => Promise<void>
@@ -1155,7 +1165,7 @@ export type FaNotesApi = {
   /** Ink frame of a PDF note: 'legacy' (pages shown without their own /Rotate) or 'page'. `record` writes the frame into the note when it has none yet. */
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page', later?: boolean) => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
   /** `known`: the text of the file these pages come from, null for none; what the file has gained since stays. The answer is the text of the file when that is not `source`. */
-  writePdfSidePages?: (relativePath: string, source: string, known?: string | null) => Promise<boolean | string>
+  writePdfSidePages?: (relativePath: string, source: string, known?: string | null, of?: { inkBase?: string; late?: boolean }) => Promise<boolean | string>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
   /** Which file a PDF note has now; other words once that file was replaced or rewritten. */
   notePdfFile?: (relativePath: string) => Promise<string>
@@ -1390,6 +1400,8 @@ export type FaNotesApi = {
     check: () => Promise<UnsavedSummary | null>
     /** Stores what could not be saved and describes it for the dialog; null when nobody is to be asked. */
     report: (report: UnsavedReport) => Promise<UnsavedSummary | null>
+    /** Stores one page of handwriting now (null: it is saved). True: it is on this device and comes back at the next start. */
+    keep: (key: string, page: Record<string, unknown> | { side: UnsavedSidePages } | null) => Promise<boolean>
     /** Writes the work as files into a folder the user picks (`ids`: stored batches); null when cancelled. */
     exportCopy: (ids?: string[]) => Promise<{ directory: string } | null>
     list: () => Promise<UnsavedBatch[]>
