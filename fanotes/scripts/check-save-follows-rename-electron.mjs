@@ -33,7 +33,7 @@ const there = (name) => fs.existsSync(inVault(name))
 const AT = '2026-12-01T08:00:00.000Z'
 const TEXT = (name) => `# Mein Titel\n\n${name} beginnt so.\n`
 const put = (name, data) => { fs.mkdirSync(path.dirname(inVault(name)), { recursive: true }); fs.writeFileSync(inVault(name), data) }
-for (const name of ['Mathe', 'Latein', 'Fach/Physik', 'Weg', 'Bleibt', 'Haengt', 'Zuletzt', 'Merker']) put(`${name}.md`, TEXT(path.basename(name)))
+for (const name of ['Mathe', 'Latein', 'Fach/Physik', 'Weg', 'Fort', 'Hinaus', 'Bleibt', 'Haengt', 'Zuletzt', 'Merker']) put(`${name}.md`, TEXT(path.basename(name)))
 fs.mkdirSync(inVault('Sprachen'))
 put('Archiv.fanote', (await store.core.writeFanote({
   kind: 'markdown', title: 'Archiv', created: AT, modified: AT, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' },
@@ -216,26 +216,59 @@ try {
   await alarms()
 
   // ---- 3. the trash --------------------------------------------------------------------------------------------------
-  await open('Weg.md')
-  hold('write')
-  await type(' Vorletztes.')
-  await trash('Weg.md')
-  await held('write')
-  // Its text is being written, nothing is locked yet.
-  await type(' Letztes.')
-  hold('gone')
-  go('write')
-  await held('gone')
-  await cover()
-  await sleep(AUTOSAVE)
-  ok('into the trash: nothing comes back at the old place', !there('Weg.md') && !there('Weg.famd'))
-  go('gone')
-  await until(async () => !(await page.locator('.note-tab').allInnerTexts()).some((title) => title.trim() === 'Weg'), 'the tab closes', 10_000)
-  await sleep(AUTOSAVE)
-  const inTrash = fs.existsSync(trashed('Weg.md')) ? fs.readFileSync(trashed('Weg.md'), 'utf8') : ''
-  ok('into the trash: what was typed last is in the note there', inTrash.trimEnd() === `${TEXT('Weg').trimEnd()} Vorletztes. Letztes.`, JSON.stringify(inTrash))
-  ok('into the trash: and still nothing at the old place', !there('Weg.md') && !there('Weg.famd'))
-  await alarms()
+  // The save that is held can be the one the app makes by itself, begun before the trash was asked for (a slow computer). The
+  // trash then does not wait for it and locks the note, and nothing typed after that is taken. That is right, but it is not this
+  // scene: it is played again with another note, up to three tries.
+  const lock = (name) => page.evaluate((note) => {
+    const editor = document.querySelector('.cm-content')
+    const tab = document.querySelector('.note-tab.active')?.innerText.trim() ?? ''
+    const listed = [...document.querySelectorAll('.file-tree__entry-button')].some((entry) => entry.dataset.path === `${note}.md`)
+    return { open: tab.includes(note) && Boolean(editor?.isContentEditable), taken: Boolean(editor?.innerText.includes(' Letztes.')), says: `${editor?.isContentEditable ? 'open' : 'locked'}, ${listed ? 'in' : 'gone from'} the list, tab "${tab}"` }
+  }, name)
+  const tabCloses = (name) => until(async () => !(await page.locator('.note-tab').allInnerTexts()).some((title) => title.trim() === name), 'the tab closes', 10_000)
+  const textInTrash = (name) => (fs.existsSync(trashed(`${name}.md`)) ? fs.readFileSync(trashed(`${name}.md`), 'utf8') : '')
+  const locks = []
+  let away = ''
+  for (const name of ['Weg', 'Fort', 'Hinaus']) {
+    await open(`${name}.md`)
+    hold('write')
+    await type(' Vorletztes.')
+    // The trash stops before the window hears of it, whichever save is held: the tab is still there to look at.
+    hold('gone')
+    await trash(`${name}.md`)
+    await held('write')
+    // Its text is being written, nothing is locked yet.
+    const before = await lock(name)
+    if (before.open) await type(' Letztes.')
+    const after = await lock(name)
+    // Taken by the editor, or refused by a note that is open: this is the scene, and the words have to be in the trash.
+    const taken = before.open && (after.open || after.taken)
+    locks.push(`${name}: ${before.says}; then ${after.says}`)
+    if (taken) { away = name; break }
+    console.log(`     into the trash: the note was locked before the last word (try ${locks.length} of 3): ${locks.at(-1)}`)
+    go('write')
+    await held('gone')
+    go('gone')
+    await tabCloses(name)
+    await sleep(AUTOSAVE)
+    ok(`into the trash, locked early: what was typed before is in the note there (${name})`, textInTrash(name).trimEnd() === `${TEXT(name).trimEnd()} Vorletztes.` && !there(`${name}.md`) && !there(`${name}.famd`), JSON.stringify(textInTrash(name)))
+    await alarms()
+  }
+  ok('into the trash: the note can still be written in while its text is saved', away !== '', locks.join(' | '))
+  if (away) {
+    go('write')
+    await held('gone')
+    await cover()
+    await sleep(AUTOSAVE)
+    ok('into the trash: nothing comes back at the old place', !there(`${away}.md`) && !there(`${away}.famd`))
+    go('gone')
+    await tabCloses(away)
+    await sleep(AUTOSAVE)
+    const inTrash = textInTrash(away)
+    ok('into the trash: what was typed last is in the note there', inTrash.trimEnd() === `${TEXT(away).trimEnd()} Vorletztes. Letztes.`, `${JSON.stringify(inTrash)}; ${locks.at(-1)}`)
+    ok('into the trash: and still nothing at the old place', !there(`${away}.md`) && !there(`${away}.famd`))
+    await alarms()
+  }
 
   // ---- 4. a rename that fails ----------------------------------------------------------------------------------------
   await open('Bleibt.md')
