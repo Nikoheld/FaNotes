@@ -4787,7 +4787,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       indexedStrokeCountRef.current = handwritingStrokes(strokes).length
       transcriptNeedsFullRebuildRef.current = false
       inkEditedRef.current = false
-      pageEditedRef.current = false
+      pageEditedRef.current = drawnMeanwhile.length > 0
       openedInkKeyRef.current = canReadPages() ? inkReadingKey(strokes) : null
       setOpenedRevision((current) => current + 1)
       if (raw.detectedRecognitionMode === 'math' || raw.detectedRecognitionMode === 'text') {
@@ -11616,6 +11616,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     endInkRedo()
     strokesRef.current.push(tap.stroke)
     carryStroke(tap.stroke)
+    pageEditedRef.current = true
     dirtyRef.current = true
   }, [carryStroke])
 
@@ -11996,6 +11997,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const commitTransformedInk = useCallback((next: InkStroke[], settled = false) => {
     selectedStrokeIndexesRef.follow(strokesRef.current, next)
     strokesRef.current = next
+    pageEditedRef.current = true
     committedCanvasDirtyRef.current = true
     scheduleRedraw()
     setDirty(true)
