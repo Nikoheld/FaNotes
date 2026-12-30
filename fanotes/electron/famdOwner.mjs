@@ -16,6 +16,8 @@ const splitName = (path) => {
 export const extensionOfName = (path) => splitName(path).extension
 /** The name two files share: Unicode form and case do not tell notes apart. */
 export const nameKey = (path) => splitName(path).stem.normalize('NFC').toLowerCase()
+/** One folder in two spellings: a disk may list its name in the other Unicode form, or in the case it was made with. */
+export const folderKey = (dir) => dir.normalize('NFC').toLowerCase()
 
 const plain = (text) => String(text).replace(/\r\n/gu, '\n').trim()
 /** What somebody typed: the text without the app's own lines. */

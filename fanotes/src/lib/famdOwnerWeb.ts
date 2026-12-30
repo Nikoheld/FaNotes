@@ -3,7 +3,7 @@
 // over the stores. The web app keeps the strokes of a note beside its file, named by its `fanotes-ink:` line, so of `X.famd` it
 // shows and writes the boxes, highlights, links and versions of a note, and everything of a PDF.
 import { createFamdOwners, famdRefusal, type AskedOwner } from '../../electron/famdOwners.mjs'
-import { extensionOfName, nameKey } from '../../electron/famdOwner.mjs'
+import { extensionOfName, folderKey, nameKey } from '../../electron/famdOwner.mjs'
 import type { FamdOwnerInfo } from '../types'
 import { parseFamd, stripFamdPayload } from './famd'
 
@@ -79,7 +79,7 @@ export function createWebFamdOwners({ files, assets, archiveText, pdfArchive, cr
     archiveText,
     pdfArchive,
     writeNew: async (path, bytes) => createFile(path, new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes)),
-    pendingIn: (dir) => below(dir, arriving),
+    pendingIn: (dir) => arriving.filter((path) => folderKey(parentOf(path)) === folderKey(dir)).map(baseOf),
     parseFamd,
     stripFamdPayload,
     sha256: async (bytes) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource))].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
@@ -90,14 +90,14 @@ export function createWebFamdOwners({ files, assets, archiveText, pdfArchive, cr
     const key = nameKey(path)
     const dir = parentOf(path)
     const ours = extensionOfName(path)
-    const other = (candidate: string) => {
+    const other = (candidate: string, folder = (value: string) => value) => {
       const extension = extensionOfName(candidate)
       if (extension === ours || !['.md', '.markdown', '.pdf', '.famd', '.fanote'].includes(extension)) return false
-      return parentOf(candidate) === dir && nameKey(candidate) === key
+      return folder(parentOf(candidate)) === folder(dir) && nameKey(candidate) === key
     }
     for (const candidate of files.keys()) if (other(candidate)) return false
     for (const candidate of assets.keys()) if (other(candidate)) return false
-    return !arriving.some(other)
+    return !arriving.some((candidate) => other(candidate, folderKey))
   }
   const famdOf = (path: string) => `${path.slice(0, path.length - extensionOfName(path).length)}.famd`
   const ask = async (path: string) => (alone(path) ? null : await owners.ask(path))

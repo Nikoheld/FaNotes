@@ -254,6 +254,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Zeilennummern', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'markdown zeilen nummern werkzeugleiste oben seitlich vertikal' },
   { label: 'Werkzeugleisten anpassen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste toolbar symbole ausblenden anordnen profil ordner anpassen menü mehr' },
   { label: 'Markdown-Tasten ausblenden', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste fett kursiv überschrift schaltflächen tippen toolbar' },
+  { label: 'Geschichten', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'story stories schreibmodus schreiben kapitel szenen importieren' },
   { label: 'Formatierungszeichen anzeigen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'markdown zeichen absatzmarke pilcrow word sup sub quelltext formatting marks' },
   { label: 'Formularfelder in PDFs', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'pdf formular ausfüllen arbeitsblatt linie kästchen feld tabelle ankreuzen textfeld form fields fill worksheet' },
   { label: 'GlyphenWerk & Training', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-glyphenwerk', keywords: 'handschrift trainieren import zip symbole mathematik' },
@@ -1227,6 +1228,9 @@ export function SettingsModal({
                   </SettingRow>
                   <SettingRow title="Zoom-Limit" keys={['viewZoomMax']} description="Wie nah du ans Blatt heranzoomen kannst. 800 % ist Standard, 1600 % ist sehr nah.">
                     <Range value={settings.viewZoomMax ?? 800} min={50} max={1600} step={5} suffix=" %" onChange={(value) => update('viewZoomMax', value)} />
+                  </SettingRow>
+                  <SettingRow title="Geschichten" keys={['storiesEnabled']} description="Zeigt Befehle zum Erstellen und Importieren von Geschichten.">
+                    <Toggle label="Geschichten" checked={settings.storiesEnabled} onChange={(value) => update('storiesEnabled', value)} />
                   </SettingRow>
                   <SettingRow title="Zeilennummern" keys={['showLineNumbers']} description="Nummeriert die Zeilen am linken Rand des Editors."><Toggle label="Zeilennummern" checked={settings.showLineNumbers} onChange={(value) => update('showLineNumbers', value)} /></SettingRow>
                   <SettingRow title="Rechtschreibprüfung" keys={['spellcheck']} description="Unterstreicht Tippfehler lokal rot und erkennt Deutsch, Englisch und Französisch automatisch, auch gemischt in einer Notiz. Mathematik und Code bleiben unberührt."><Toggle label="Rechtschreibprüfung" checked={settings.spellcheck} onChange={(value) => update('spellcheck', value)} /></SettingRow>

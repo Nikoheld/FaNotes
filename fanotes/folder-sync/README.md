@@ -67,7 +67,7 @@ For an audit the service also keeps `rounds.jsonl` in the state directory: the t
 
 | Kind | |
 | --- | --- |
-| `name` | Windows cannot hold the name (`what?.pdf`, `CON.pdf`, a dot at the end). Rename the file. A NAS may show such a file under a short name it made up (`con.md` as `CSHOFG~F.MD`); then that name is synced. |
+| `name` | A file already in the folder has a name Windows cannot open. Rename that local file. A NAS may show such a file under a short name it made up (`con.md` as `CSHOFG~F.MD`); then that name is synced. |
 | `link` | A link, or a folder that a link or a file has replaced. Links are never followed, and what was behind one is not deleted from the account. |
 | `incomplete` | The end of the file is missing. A PDF goes up after an hour, others after ten minutes, a `.fanote` never: copy it again. |
 | `unreadable` | Input/output errors when it is read or written. `sync-now` tries again at once. |
@@ -100,7 +100,7 @@ first: old contents look like new edits.
 | `trashDays`, `keepReplaced` | 30, `true` | The trash above. |
 | `convert` | `true` | Old notes and PDFs that are copied in become `.fanote` files once the account uses that format; the originals are kept in `.fanotes/legacy-backup`. Old notes that have already synced stay as they are, unless handwriting for one of them is copied in; the app converts them. |
 | `attachments` | `true` | Sync pictures, Office files and other files too. |
-| `windowsNames` | `true` | Names that Windows cannot hold, or that differ only in case, are not written to the folder. |
+| `windowsNames` | `true` | Names that Windows cannot hold and case collisions get reversible local names such as `.fnw-what？.pdf`. Keep the prefix. The original name syncs to other devices. |
 | `ignore` | `[]` | More names to leave out, with `*` and `?`. |
 | `localFolders` | `[]` | Folders that stay out of the sync. Nothing in them is converted either. |
 | `mergeBases` | `false` | Keep the last synced versions in the state directory. Both sides edited: fewer conflict copies, more disk space. |

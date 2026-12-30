@@ -6,6 +6,7 @@
  * carries the old paths (`formerPaths`), so a link that names `Skript.pdf` still finds the PDF.
  */
 
+const { originalPath, OriginalPathMap } = require('./windowsNames.mjs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 
@@ -18,7 +19,7 @@ const isFormerPath = (value) => typeof value === 'string' && value.length <= MAX
 
 /** Archive path -> old paths of the note in it. A missing or damaged file means no aliases. */
 async function readFormerPaths(root) {
-  const former = new Map()
+  const former = new OriginalPathMap()
   try {
     const file = path.join(root, ...ALIASES_PATH.split('/'))
     if ((await fsp.lstat(file)).size > MAX_ALIASES_BYTES) return former
@@ -40,7 +41,7 @@ function applyFormerPaths(entries, former) {
     if (entry.kind === 'folder') applyFormerPaths(entry.children ?? [], former)
     else if (entry.archivePath && entry.archivePath !== entry.relativePath) {
       // The tablet notes every converted note; the name the note has anyway is no former one.
-      const paths = former.get(entry.archivePath)?.filter((old) => old !== entry.relativePath && /\.pdf$/iu.test(old) === (entry.extension === 'pdf'))
+      const paths = former.get(entry.archivePath)?.filter((old) => old !== originalPath(entry.relativePath) && /\.pdf$/iu.test(old) === (entry.extension === 'pdf'))
       if (paths?.length) entry.formerPaths = paths
     }
   }

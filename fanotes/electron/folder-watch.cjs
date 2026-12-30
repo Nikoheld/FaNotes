@@ -3,14 +3,15 @@
 // file instead and loses each one that is replaced: every save of FaNotes writes a new file and puts it in the old one's
 // place, so after the first save neither an edit nor the deletion of that note was ever reported (Node 22 and 24). Here
 // Linux watches the folders: a folder's own watch names everything that happens to the files in it, replaced or not.
+const { hiddenEntry } = require('./windowsNames.mjs')
 const fs = require('node:fs')
 const path = require('node:path')
 
 /** Hidden folders hold nothing the vault watchers ask for, except the side pages of PDF notes. */
 function isUnwatchedFolder(relative) {
   const parts = relative.split('/')
-  if (parts[0] === '.fanotes') return parts.length > 1 && (parts[1] !== 'pdf-side' || parts.slice(2).some((part) => part.startsWith('.')))
-  return parts.some((part) => part.startsWith('.'))
+  if (parts[0] === '.fanotes') return parts.length > 1 && (parts[1] !== 'pdf-side' || parts.slice(2).some((part) => hiddenEntry(part)))
+  return parts.some((part) => hiddenEntry(part))
 }
 
 /** Same call and events as fs.watch(root, { recursive: true }, listener): (event, path relative to root). */

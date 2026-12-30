@@ -100,6 +100,8 @@ const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
 const { replaceRead } = require('./replace-read.cjs')
+const { changedName, hiddenEntry, originalName, originalPath, OriginalPathMap, windowsPath } = require('./windowsNames.mjs')
+const windowsEntry = { windows: process.platform === 'win32' || (process.env.FANOTES_TEST_WINDOWS_NAMES === '1' && Boolean(process.env.FANOTES_TEST_DIALOGS)) }
 const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
 const { refreshLinuxLauncherIcon, refreshWindowsLauncherIcons } = require('./launcher-icons.cjs')
@@ -185,8 +187,10 @@ const {
   famdSiblingPaths,
   firstFreeName,
   lowerName,
+  nameTaken,
   numberedName,
   stemGroupTaken,
+  withOriginalNames,
 } = require('./note-companions.cjs')
 const goneFiles = require('./gone-files.cjs')
 const { createFamdOwners, famdRefusal } = require('./famd-owner.cjs')
@@ -803,6 +807,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   lineHeight: 1.72,
   readableLineLength: true,
   contentWidth: 820,
+  storiesEnabled: false,
   showLineNumbers: false,
   spellcheck: true,
   autocorrect: true,
@@ -844,7 +849,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   showWordCount: true,
   hideMarkdownKeyButtons: false,
   showFormattingMarks: false,
-  pdfFormFields: false,
+  pdfFormFields: true,
+  pdfFormFieldsMigrated: true,
   toolbarPosition: 'top',
   showOutline: true,
   defaultFolder: 'Eingang',
@@ -1809,14 +1815,28 @@ async function ensureInternalVaultDirectory(root) {
   return realInternalDirectory
 }
 
+// Shared documents under `.fanotes/` name notes and folders as every device does. Only the renderer gets local names.
+const localEntryPath = (value) => windowsEntry.windows && typeof value === 'string' ? windowsPath(value) : value
+const sharedEntryPath = (value) => typeof value === 'string' ? originalPath(value) : value
+const booksWithPaths = (books, name) => books.map((book) => ({ ...book, subjectPath: name(book.subjectPath), bookPath: name(book.bookPath) }))
+const toolbarWithPaths = (doc, name) => isPlainObject(doc?.folders)
+  ? { ...doc, folders: Object.fromEntries(Object.entries(doc.folders).map(([folder, assignment]) => [name(folder), assignment])) } : doc
+const subjectsWithPaths = (doc, name) => isPlainObject(doc?.subjects)
+  ? { ...doc, subjects: Object.fromEntries(Object.entries(doc.subjects).map(([key, entry]) => [key, isPlainObject(entry) ? { ...entry, folder: name(entry.folder) } : entry])) } : doc
+
+/** The key of a colour: checked in the form this device can hold, kept under the original name. */
+const colorPath = (rawPath) => {
+  normalizeRelativePath(localEntryPath(rawPath))
+  return originalPath(rawPath.replace(/^\.\//u, '').replace(/\/$/u, ''))
+}
+
 function cleanFolderColorEntries(candidate) {
-  const colors = new Map()
+  const colors = new OriginalPathMap()
   if (!isPlainObject(candidate)) return colors
   for (const [rawPath, rawColor] of Object.entries(candidate).slice(0, MAX_FOLDER_COLOR_ENTRIES)) {
     if (typeof rawColor !== 'string' || !/^#[\da-f]{6}$/i.test(rawColor)) continue
     try {
-      const normalizedPath = normalizeRelativePath(rawPath).split(path.sep).join('/')
-      colors.set(normalizedPath, rawColor.toLowerCase())
+      colors.set(colorPath(rawPath), rawColor.toLowerCase())
     } catch {
       // Invalid or internal paths are ignored without affecting the vault tree.
     }
@@ -1843,10 +1863,10 @@ async function readFolderColors(root, fileName = 'folder-colors.json') {
     const parsed = JSON.parse(raw)
     return cleanFolderColorEntries(isPlainObject(parsed) && isPlainObject(parsed.colors) ? parsed.colors : parsed)
   } catch (error) {
-    if (error?.code === 'ENOENT') return new Map()
+    if (error?.code === 'ENOENT') return new OriginalPathMap()
     if (error instanceof SyntaxError) {
       console.warn('Ordnerfarben konnten nicht gelesen werden:', error?.message ?? error)
-      return new Map()
+      return new OriginalPathMap()
     }
     throw error
   }
@@ -1858,7 +1878,7 @@ async function writeFolderColors(root, colors, fileName = 'folder-colors.json') 
     .filter(([relativePath, color]) => {
       if (typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color)) return false
       try {
-        return normalizeRelativePath(relativePath).split(path.sep).join('/') === relativePath
+        return colorPath(relativePath) === relativePath
       } catch {
         return false
       }
@@ -1989,7 +2009,7 @@ async function readSubjectBooksFromVault(root) {
 
 async function writeSubjectBooksToVault(root, books) {
   const internalDirectory = await ensureInternalVaultDirectory(root)
-  const list = parseSubjectBooks(books)
+  const list = booksWithPaths(parseSubjectBooks(books), sharedEntryPath)
   const snapshot = `${JSON.stringify({ version: 1, books: list }, null, 2)}\n`
   if (Buffer.byteLength(snapshot, 'utf8') > MAX_SUBJECT_BOOK_BYTES) {
     throw new Error('Zu viele Fachbücher für diesen Vault.')
@@ -2047,7 +2067,9 @@ function mutateFileColors(root, vaultGeneration, mutation) {
 }
 
 /** Moves (or with `to === null` drops) the colour of a path and everything below it. */
-function retargetColorEntries(colors, from, to) {
+function retargetColorEntries(colors, fromPath, toPath) {
+  const from = originalPath(fromPath)
+  const to = toPath === null ? null : originalPath(toPath)
   let changed = false
   for (const [candidate, candidateColor] of [...colors.entries()]) {
     if (candidate !== from && !candidate.startsWith(`${from}/`)) continue
@@ -2173,6 +2195,10 @@ function readConfig() {
           if (decodedSettings?.viewZoomMaxMigrated !== true) {
             sanitized = { ...sanitized, viewZoomMax: sanitized.viewZoomMax === 325 ? 800 : sanitized.viewZoomMax, viewZoomMaxMigrated: true }
           }
+          // Older profiles persisted false even when the user never touched the toggle.
+          if (decodedSettings?.pdfFormFieldsMigrated !== true) {
+            sanitized = { ...sanitized, pdfFormFields: true, pdfFormFieldsMigrated: true }
+          }
           currentSettings = migrateBetaToStable(
             diagnostics.migrateDiagnosticsSettings(applyExperimentalHandwritingGate(sanitized)),
             app.getVersion(),
@@ -2199,6 +2225,7 @@ function readConfig() {
           // Migrations are written back only now: persistConfig() snapshots the vault path, the onboarding state and
           // the exclusion lists synchronously, so an earlier call wrote `"vaultPath": null` for the whole session (QA D-1).
           const migrated = decodedSettings?.viewZoomMaxMigrated !== true
+            || decodedSettings?.pdfFormFieldsMigrated !== true
             || currentSettings.experimentalHandwritingToTextSeenVersion !== sanitized.experimentalHandwritingToTextSeenVersion
             || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
             || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt
@@ -3304,11 +3331,14 @@ const FANOTE_LOGICAL_EXTENSIONS = ['.md', '.markdown', '.famd', '.pdf', '.story'
 function freeFanoteName(desiredStem, occupied, { folder, kind, legacyExtension }) {
   const labelled = fanoteLayout.isListNameOfOther(folder, desiredStem, kind, legacyExtension)
   for (let number = 1; number <= 10000; number += 1) {
-    const stem = labelled ? `${desiredStem}${fanoteLayout.kindSuffix(kind, number)}` : number === 1 ? desiredStem : `${desiredStem} ${number}`
-    const lower = stem.normalize('NFC').toLocaleLowerCase('de-DE')
-    if (occupied.has(`${lower}${fanoteLayout.FANOTE_EXTENSION}`)) continue
-    if (FANOTE_LOGICAL_EXTENSIONS.some((extension) => occupied.has(`${lower}${extension}`))) continue
-    return `${stem}${fanoteLayout.FANOTE_EXTENSION}`
+    const archive = `${desiredStem}${fanoteLayout.FANOTE_EXTENSION}`
+    const name = labelled || number > 1
+      ? changedName(archive, (whole) => `${whole.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)}${labelled ? fanoteLayout.kindSuffix(kind, number) : ` ${number}`}${fanoteLayout.FANOTE_EXTENSION}`)
+      : archive
+    const stem = name.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
+    if (nameTaken(name, occupied)) continue
+    if (FANOTE_LOGICAL_EXTENSIONS.some((extension) => nameTaken(`${stem}${extension}`, occupied))) continue
+    return name
   }
   throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
 }
@@ -3570,7 +3600,7 @@ async function createFanoteArchive(root, parentTarget, occupiedRoots, normalized
     const archiveName = free ? `${free}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied, note)
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
-    const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
+    const title = originalName(archiveName).slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
     const now = new Date().toISOString()
     const entries = new Map([...entriesFor(title), [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
     const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
@@ -4468,7 +4498,8 @@ function splitName(name) {
   return { stem: extension ? name.slice(0, -extension.length) : name, extension }
 }
 
-async function siblingNames(parentTarget, excluding = null) {
+/** The names in a folder, in lower case: as on this disk, and as the other devices know them (`own`: see `withOriginalNames`). */
+async function siblingNames(parentTarget, excluding = null, own = null) {
   const directories = Array.isArray(parentTarget) ? parentTarget : [parentTarget]
   let names
   if (directories.length === 1) {
@@ -4491,11 +4522,11 @@ async function siblingNames(parentTarget, excluding = null) {
     const stem = excluding.slice(0, -fanoteLayout.FANOTE_EXTENSION.length).normalize('NFC').toLocaleLowerCase('de-DE')
     for (const extension of ['.md', '.markdown', '.famd', '.pdf', '.story']) names.delete(`${stem}${extension}`)
   }
-  return names
+  return withOriginalNames(names, own)
 }
 
 async function availableName(parentTarget, desiredName, excluding = null, options = null) {
-  const occupied = await siblingNames(parentTarget, excluding)
+  const occupied = await siblingNames(parentTarget, excluding, options?.ownCompanionNames ?? null)
   const currentName = options?.currentName ?? ''
   return firstFreeName(desiredName, occupied, (candidate) => (
     (Boolean(currentName) && entryNameBlocked(currentName, candidate, occupied, options?.ownCompanionNames ?? null))
@@ -4708,10 +4739,11 @@ async function copyFolderCompanions(root, fromPath, toPath, generation) {
   await step('Seitentext', () => copySidecars(root, pageTextStore.DIRECTORY, pageTextStore, fromPath, toPath))
   await step('Verlauf', () => require('./note-history.cjs').copyNoteHistory(root, fromPath, toPath, true))
   const copyColors = (colors) => {
+    const from = originalPath(fromPath)
     let changed = false
     for (const [candidate, color] of [...colors.entries()]) {
-      if (candidate !== fromPath && !candidate.startsWith(`${fromPath}/`)) continue
-      const next = `${toPath}${candidate.slice(fromPath.length)}`
+      if (candidate !== from && !candidate.startsWith(`${from}/`)) continue
+      const next = `${originalPath(toPath)}${candidate.slice(from.length)}`
       if (colors.has(next)) continue
       colors.set(next, color)
       changed = true
@@ -4753,7 +4785,7 @@ function cleanCachedTreeEntries(candidate, parentPath = '', depth = 0, state = {
     if (state.entries > MAX_TREE_CACHE_ENTRIES || !isPlainObject(entry)) throw new Error('Der Dateibaum-Cache ist zu groß oder ungültig.')
     if (
       typeof entry.name !== 'string' || !entry.name || entry.name.length > 255 ||
-      entry.name.startsWith('.') || entry.name.includes('/') || entry.name.includes('\\') || entry.name.includes('\0')
+      hiddenEntry(entry.name) || entry.name.includes('/') || entry.name.includes('\\') || entry.name.includes('\0')
     ) throw new Error('Der Dateibaum-Cache enthält einen ungültigen Namen.')
     const expectedPath = parentPath ? `${parentPath}/${entry.name}` : entry.name
     if (entry.relativePath !== expectedPath || !['file', 'folder'].includes(entry.kind)) {
@@ -4905,7 +4937,7 @@ async function collectMarkdownFiles(root, directory, output, depth = 0, logicalD
     const scanReal = mapped ? await fsp.realpath(scan).catch(() => null) : containRoot
     if (mapped && !scanReal) continue
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || seen.has(entry.name)) continue
+      if (hiddenEntry(entry.name) || seen.has(entry.name)) continue
       const absolutePath = path.join(scan, entry.name)
       const info = await fsp.lstat(absolutePath).catch(() => null)
       if (!info || info.isSymbolicLink()) continue
@@ -5278,7 +5310,7 @@ const PDF_SIDE_PAGES_KIND = 'fanotes-pdf-side-pages'
 
 function pdfSideSegments(logicalPath) {
   const segments = String(logicalPath || '').split('/').filter(Boolean)
-  if (segments.some((segment) => segment === '.' || segment === '..' || segment.startsWith('.') || segment.includes('\\') || segment.includes('\0'))) {
+  if (segments.some((segment) => segment === '.' || segment === '..' || hiddenEntry(segment) || segment.includes('\\') || segment.includes('\0'))) {
     throw new Error('Ungültiger Pfad für leere PDF-Seiten.')
   }
   return segments
@@ -7079,7 +7111,7 @@ function registerIpcHandlers() {
       expected: 'directory',
       asContent: true,
     })
-    let desiredName = safeEntryName(preferredName, localizeText('Unbenannte Notiz', currentUiLanguage()))
+    let desiredName = safeEntryName(preferredName, localizeText('Unbenannte Notiz', currentUiLanguage()), windowsEntry)
     const requestedExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
     // As for a rename: only a known suffix is an extension; in "1.2 Kinematik" or "Dr. Meier" the dot belongs to the name.
     if (!TREE_EXTENSIONS.has(requestedExtension)) desiredName += '.md'
@@ -7100,7 +7132,7 @@ function registerIpcHandlers() {
       let fileHandle
       let created = false
       try {
-        const title = splitName(candidate).stem
+        const title = splitName(originalName(candidate)).stem
         fileHandle = await fsp.open(
           absolutePath,
           fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0),
@@ -7139,7 +7171,7 @@ function registerIpcHandlers() {
       expected: 'directory',
       asContent: true,
     })
-    const desiredName = safeEntryName(preferredName, localizeText('Neuer Ordner', currentUiLanguage()))
+    const desiredName = safeEntryName(preferredName, localizeText('Neuer Ordner', currentUiLanguage()), windowsEntry)
     const folderRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
     let candidate = await availableName(folderRoots.mapped ? folderRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
@@ -7238,7 +7270,7 @@ function registerIpcHandlers() {
     const walk = async (directory, prefix, depth) => {
       if (depth > 4 || out.length > 20000) return
       for (const entry of await fsp.readdir(directory, { withFileTypes: true })) {
-        if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+        if (entry.isSymbolicLink() || hiddenEntry(entry.name)) continue
         const relative = prefix ? `${prefix}/${entry.name}` : entry.name
         if (entry.isDirectory()) await walk(path.join(directory, entry.name), relative, depth + 1)
         else if (entry.isFile() && /\.(?:json|md)$/iu.test(entry.name)) out.push(relative)
@@ -7421,11 +7453,11 @@ function registerIpcHandlers() {
       if (!info.isFile() && !info.isDirectory()) throw new Error('Dieser Eintrag kann nicht umbenannt werden.')
       const parentTarget = path.dirname(target)
       const currentName = path.basename(target)
-      let desiredName = safeEntryName(nextName, currentName)
+      let desiredName = safeEntryName(nextName, currentName, windowsEntry)
 
       if (archived) {
         // A note in an archive keeps its kind: `Neu.md` or `Neu` renames `X.fanote` to `Neu.fanote`.
-        desiredName = `${fanoteStemFromName(safeEntryName(nextName, path.basename(archived.logical)))}${fanoteLayout.FANOTE_EXTENSION}`
+        desiredName = `${fanoteStemFromName(safeEntryName(nextName, path.basename(archived.logical), windowsEntry))}${fanoteLayout.FANOTE_EXTENSION}`
       } else if (info.isFile()) {
         const oldExtension = path.extname(currentName).toLocaleLowerCase('en-US')
         const newExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
@@ -7441,7 +7473,8 @@ function registerIpcHandlers() {
         if (!textNote && MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Datei wird durch Umbenennen nicht zur Notiz. Importiere sie stattdessen.')
       }
 
-      if (desiredName === currentName) return relativePath
+      // Also when only the name on this disk differs: for the other devices it is the same one.
+      if (originalName(desiredName) === originalName(currentName)) return relativePath
       const currentExtension = path.extname(currentName).toLocaleLowerCase('en-US')
       const guardCompanions = info.isFile() && isNoteExtension(currentExtension)
       const uniqueName = archived
@@ -7471,16 +7504,7 @@ function registerIpcHandlers() {
         if (renamed !== map) rememberFolderLocationMap(root, renamed)
       }
       try {
-        await mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-          let changed = false
-          for (const [candidate, candidateColor] of [...colors.entries()]) {
-            if (candidate !== oldRelativePath && !candidate.startsWith(`${oldRelativePath}/`)) continue
-            colors.delete(candidate)
-            colors.set(candidate === oldRelativePath ? nextRelativePath : `${nextRelativePath}${candidate.slice(oldRelativePath.length)}`, candidateColor)
-            changed = true
-          }
-          return changed
-        })
+        await mutateFolderColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, oldRelativePath, nextRelativePath))
       } catch (error) {
         console.warn('Ordnerfarben konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
       }
@@ -7490,10 +7514,10 @@ function registerIpcHandlers() {
         console.warn('Dokumentfarben konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
       }
       if (info.isDirectory()) {
-        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Werkzeugleisten-Profile konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
         })
-        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Fächerzuordnung konnte nach dem Umbenennen nicht nachgeführt werden:', error?.message ?? error)
         })
       }
@@ -7522,11 +7546,14 @@ function registerIpcHandlers() {
       await releaseFanoteSessions(root, target)
       if (root !== initial.root || target !== initial.target) throw new Error('Der Vault wurde während des Duplizierens verändert.')
       const copyWord = localizeText('Kopie', currentUiLanguage())
-      let base = path.basename(target)
-      for (const word of new Set([copyWord, 'Kopie', 'Copy'])) {
-        const stripped = base.replace(new RegExp(` ${word.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?: \\d+)?$`, 'u'), '').trim()
-        if (stripped) base = stripped
-      }
+      const copyName = changedName(path.basename(target), (whole) => {
+        let base = whole
+        for (const word of new Set([copyWord, 'Kopie', 'Copy'])) {
+          const stripped = base.replace(new RegExp(` ${word.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?: \\d+)?$`, 'u'), '').trim()
+          if (stripped) base = stripped
+        }
+        return `${base} ${copyWord}`
+      })
       let destination = ''
       let files = 0
       // Every copied note is a note of its own: no two get the same moment of creation.
@@ -7551,7 +7578,7 @@ function registerIpcHandlers() {
       // folder this call created is ever removed.
       let created = false
       for (let attempt = 0; attempt < 50 && !created; attempt += 1) {
-        const candidate = path.join(path.dirname(target), await availableName(path.dirname(target), `${base} ${copyWord}`))
+        const candidate = path.join(path.dirname(target), await availableName(path.dirname(target), copyName))
         if (!physicalAllowed(root, candidate)) throw new Error('Das Ziel liegt außerhalb des Vaults.')
         if (candidate === target || candidate.startsWith(`${target}${path.sep}`)) throw new Error('Der Ordner kann nicht in sich selbst kopiert werden.')
         try {
@@ -7623,10 +7650,11 @@ function registerIpcHandlers() {
       const guardCompanions = info.isFile() && isNoteExtension(noteExtension)
       let desiredName = currentName
       if (restoreName !== undefined) {
-        if (safeEntryName(restoreName, '') !== restoreName || (info.isFile() && path.extname(restoreName) !== path.extname(oldRelativePath))) {
+        const restored = safeEntryName(restoreName, '', windowsEntry)
+        if (originalName(restored) !== originalName(restoreName) || (info.isFile() && path.extname(restoreName) !== path.extname(oldRelativePath))) {
           throw new Error('Dieser Name ist nicht erlaubt.')
         }
-        desiredName = archived ? `${fanoteStemFromName(restoreName)}${fanoteLayout.FANOTE_EXTENSION}` : restoreName
+        desiredName = archived ? `${fanoteStemFromName(restored)}${fanoteLayout.FANOTE_EXTENSION}` : restored
       }
       const uniqueName = archived
         ? freeFanoteName(desiredName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied, { folder: destRelative, kind: archived.kind, legacyExtension: archived.legacyExtension })
@@ -7656,16 +7684,7 @@ function registerIpcHandlers() {
       }
 
       try {
-        await mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-          let changed = false
-          for (const [candidate, candidateColor] of [...colors.entries()]) {
-            if (candidate !== oldRelativePath && !candidate.startsWith(`${oldRelativePath}/`)) continue
-            colors.delete(candidate)
-            colors.set(candidate === oldRelativePath ? nextRelativePath : `${nextRelativePath}${candidate.slice(oldRelativePath.length)}`, candidateColor)
-            changed = true
-          }
-          return changed
-        })
+        await mutateFolderColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, oldRelativePath, nextRelativePath))
       } catch (error) {
         console.warn('Ordnerfarben konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
       }
@@ -7675,10 +7694,10 @@ function registerIpcHandlers() {
         console.warn('Dokumentfarben konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
       }
       if (info.isDirectory()) {
-        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Werkzeugleisten-Profile konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
         })
-        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Fächerzuordnung konnte nach dem Verschieben nicht nachgeführt werden:', error?.message ?? error)
         })
       }
@@ -7734,7 +7753,8 @@ function registerIpcHandlers() {
       // A linked (external) folder keeps its mapping through undo.
       if (trashedInfo.isDirectory()) undoMeta.folderLocations = folderLocations.entriesWithin(folderLocationMap(root), trashedRelativePath)
       try {
-        const inside = (candidate) => candidate === trashedRelativePath || candidate.startsWith(`${trashedRelativePath}/`)
+        const trashedName = originalPath(trashedRelativePath)
+        const inside = (candidate) => candidate === trashedName || candidate.startsWith(`${trashedName}/`)
         undoMeta.folderColors = [...(await readFolderColors(root)).entries()].filter(([candidate]) => inside(candidate))
         undoMeta.fileColors = [...(await readFileColors(root)).entries()].filter(([candidate]) => inside(candidate))
       } catch { /* colours are cosmetic */ }
@@ -7776,17 +7796,9 @@ function registerIpcHandlers() {
       await cleanup('side pages', async () => { if (!archived) await trashPdfSidePages(root, trashedRelativePath, trashedInfo.isDirectory()) })
       // The version history stays: for the undo, for a note taken back out of the system trash, and in the list of histories
       // without a note. It may also hold versions of an earlier note of that name.
-      await cleanup('folder colours', () => mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-        let changed = false
-        for (const candidate of [...colors.keys()]) {
-          if (candidate !== trashedRelativePath && !candidate.startsWith(`${trashedRelativePath}/`)) continue
-          colors.delete(candidate)
-          changed = true
-        }
-        return changed
-      }))
+      await cleanup('folder colours', () => mutateFolderColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, trashedRelativePath, null)))
       await cleanup('file colours', () => mutateFileColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, trashedRelativePath, null)))
-      await cleanup('subjects', () => mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, trashedRelativePath, null)))
+      await cleanup('subjects', () => mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, originalPath(trashedRelativePath), null)))
       await cleanup('PDF text', () => rewritePdfOcrSidecars(root, trashedRelativePath, null))
       await cleanup('page text', () => rewritePageTextSidecars(root, trashedRelativePath, null))
       return undoToken
@@ -8352,7 +8364,7 @@ function registerIpcHandlers() {
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
-    const own = (list) => parseNoteLinks(list).map((link) => ({ ...link, sourcePath: notePath }))
+    const own = (list) => parseNoteLinks(list).map((link) => ({ ...link, sourcePath: sharedEntryPath(notePath) }))
     const links = own(rawLinks)
     return mutateFamdCompanion(notePath, ({ payload }) => {
       const next = own(mergeListById(own(rawBase), links, own(payload.noteLinks), { moves: LINK_PLACE_FIELDS }))
@@ -8503,20 +8515,20 @@ function registerIpcHandlers() {
     await ensureBootstrap({ allowOnboarding: true })
     if (currentOnboardingRequired) return []
     const root = await assertCurrentVaultRoot()
-    return readSubjectBooksFromVault(root)
+    return booksWithPaths(await readSubjectBooksFromVault(root), localEntryPath)
   })
 
   handle(IPC.writeSubjectBooks, async (_event, rawBooks) => {
     await ensureBootstrap()
     const root = await assertCurrentVaultRoot()
-    return writeSubjectBooksToVault(root, rawBooks)
+    return booksWithPaths(await writeSubjectBooksToVault(root, rawBooks), localEntryPath)
   })
 
   handle(IPC.readToolbarProfiles, async () => {
     await ensureBootstrap({ allowOnboarding: true })
     if (currentOnboardingRequired) return { version: 1 }
     const root = await assertCurrentVaultRoot()
-    return readToolbarProfilesFromVault(root)
+    return toolbarWithPaths(await readToolbarProfilesFromVault(root), localEntryPath)
   })
 
   handle(IPC.writeToolbarProfiles, async (_event, rawDocument) => {
@@ -8524,14 +8536,14 @@ function registerIpcHandlers() {
     if (typeof rawDocument !== 'object' || rawDocument === null || Array.isArray(rawDocument)) throw new Error('Ungültige Werkzeugleisten-Profile.')
     const requestedVaultGeneration = currentVaultGeneration
     const root = await assertCurrentVaultRoot()
-    const document = { ...rawDocument, version: 1 }
-    return mutateToolbarProfiles(root, requestedVaultGeneration, () => document)
+    const document = toolbarWithPaths({ ...rawDocument, version: 1 }, sharedEntryPath)
+    return toolbarWithPaths(await mutateToolbarProfiles(root, requestedVaultGeneration, () => document), localEntryPath)
   })
 
   handle(IPC.readSchoolSubjects, async () => {
     await ensureBootstrap({ allowOnboarding: true })
     if (currentOnboardingRequired) return schoolSubjects.normalizeSubjects(null)
-    return readSchoolSubjectsFromVault(await assertCurrentVaultRoot())
+    return subjectsWithPaths(await readSchoolSubjectsFromVault(await assertCurrentVaultRoot()), localEntryPath)
   })
 
   // The renderer sends the entries it changed; the file's other entries (other devices, Kanti+) stay as they are.
@@ -8540,13 +8552,13 @@ function registerIpcHandlers() {
     if (typeof rawEntries !== 'object' || rawEntries === null || Array.isArray(rawEntries)) throw new Error('Ungültige Fächerzuordnung.')
     const requestedVaultGeneration = currentVaultGeneration
     const root = await assertCurrentVaultRoot()
-    const incoming = schoolSubjects.normalizeSubjects({ subjects: rawEntries }).subjects
-    return mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => {
+    const incoming = subjectsWithPaths(schoolSubjects.normalizeSubjects({ subjects: rawEntries }), sharedEntryPath).subjects
+    return subjectsWithPaths(await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => {
       if (!Object.keys(incoming).length) return null
       const subjects = { ...doc.subjects }
       for (const [key, entry] of Object.entries(incoming)) subjects[key] = { ...(subjects[key] || {}), ...entry }
       return { ...doc, subjects }
-    })
+    }), localEntryPath)
   })
 
   handle(IPC.importSubjectBook, async (_event, rawSubjectPath) => {
@@ -9016,10 +9028,23 @@ function registerIpcHandlers() {
   async function readOfficeSourceOf(pdfRelativePath) {
     try {
       const text = await readNoteInkFile(pdfRelativePath)
-      return text ? parseOfficeSource(parseFamd(text).payload?.officeSource) : null
+      const source = text ? parseOfficeSource(parseFamd(text).payload?.officeSource) : null
+      return source && { ...source, path: sharedEntryPath(source.path) }
     } catch {
       return null
     }
+  }
+
+  /** `officeSource.path` is in the synced note and holds the original names. This is the file of that name here. */
+  async function officeFileOf(source) {
+    if (!windowsEntry.windows) return source.path
+    let local = ''
+    for (const name of source.path.split('/')) {
+      const folder = await resolveVaultPath(local, { allowRoot: true, expected: 'directory', asContent: true }).then(({ target }) => fsp.readdir(target)).catch(() => [])
+      const here = folder.find((entry) => originalName(entry).normalize('NFC') === name.normalize('NFC')) ?? localEntryPath(name)
+      local = local ? `${local}/${here}` : here
+    }
+    return local
   }
 
   /** The PDF note already made from this Office file (newest conversion wins), or null. */
@@ -9036,7 +9061,7 @@ function registerIpcHandlers() {
       } catch { exists = false }
       if (!exists) continue
       const source = await readOfficeSourceOf(candidate)
-      if (!source || source.path !== relativePath) continue
+      if (!source || source.path !== sharedEntryPath(relativePath)) continue
       if (!best || (source.convertedAt ?? '') >= (best.source.convertedAt ?? '')) best = { pdfPath: candidate, source }
     }
     if (best) return best
@@ -9069,7 +9094,7 @@ function registerIpcHandlers() {
       if (!recordedExists.has(source.path)) {
         let exists = false
         try {
-          const { target } = await resolveVaultPath(source.path, { allowMissing: true, expected: 'file' })
+          const { target } = await resolveVaultPath(await officeFileOf(source), { allowMissing: true, expected: 'file' })
           exists = (await fsp.lstat(target)).isFile()
         } catch { exists = false }
         recordedExists.set(source.path, exists)
@@ -9080,12 +9105,12 @@ function registerIpcHandlers() {
           current.sha256 = crypto.createHash('sha256').update(await readRegularFileNoFollow(current.target, officeConvert.MAX_OFFICE_BYTES)).digest('hex')
         } catch { /* size and mtime decide */ }
       }
-      if (!officeSourceMatches(source, relativePath, recordedExists.get(source.path), current ?? undefined)) continue
+      if (!officeSourceMatches(source, sharedEntryPath(relativePath), recordedExists.get(source.path), current ?? undefined)) continue
       if (!best || (source.convertedAt ?? '') >= (best.source.convertedAt ?? '')) best = { pdfPath: candidate, source }
     }
-    if (best && current && best.source.path !== relativePath) {
+    if (best && current && best.source.path !== sharedEntryPath(relativePath)) {
       // Found by content, not by path: point the link at the file's current name so the next lookup is exact.
-      const healed = { ...best.source, path: relativePath }
+      const healed = { ...best.source, path: sharedEntryPath(relativePath) }
       try {
         await mutateFamdCompanion(best.pdfPath, () => ({ payload: { officeSource: healed } }))
         best = { ...best, source: healed }
@@ -9101,7 +9126,7 @@ function registerIpcHandlers() {
       if (isDirectory || !format) return
       const linked = await findLinkedOfficePdf(oldPath, format)
       if (!linked) return
-      const next = retargetOfficeSource(linked.source, linked.source.path, nextPath)
+      const next = retargetOfficeSource(linked.source, linked.source.path, sharedEntryPath(nextPath))
       if (next) await mutateFamdCompanion(linked.pdfPath, () => ({ payload: { officeSource: next } }))
     } catch (error) {
       console.warn('FaNotes: Office-Verknüpfung konnte nicht nachgeführt werden:', error?.message ?? error)
@@ -9207,7 +9232,7 @@ function registerIpcHandlers() {
     validateWorksheetBytes(converted.pdf, '.pdf')
     const { entry, archive: createdAsArchive } = await writeOfficePdf(relativePath, format, converted.pdf, writeContext)
     assertVaultWriteContext(writeContext.vaultPath, writeContext.vaultGeneration)
-    const source = { path: relativePath, size: info.size, mtimeMs: Math.round(info.mtimeMs), engine: converted.engine, convertedAt: new Date().toISOString(), ...(sha256 ? { sha256 } : {}) }
+    const source = { path: sharedEntryPath(relativePath), size: info.size, mtimeMs: Math.round(info.mtimeMs), engine: converted.engine, convertedAt: new Date().toISOString(), ...(sha256 ? { sha256 } : {}) }
     try {
       try {
         await mutateFamdCompanion(entry.relativePath, () => ({ payload: { officeSource: source } }))
@@ -9250,11 +9275,12 @@ function registerIpcHandlers() {
     const source = await readOfficeSourceOf(pdfPath)
     if (!source) return null
     let info = null
+    const sourcePath = await officeFileOf(source)
     try {
-      const { target } = await resolveVaultPath(source.path, { allowMissing: true, expected: 'file' })
+      const { target } = await resolveVaultPath(sourcePath, { allowMissing: true, expected: 'file' })
       info = await fsp.lstat(target)
     } catch { info = null }
-    return { sourcePath: source.path, engine: source.engine, fallback: source.engine === 'builtin', missing: !info?.isFile(), changed: info?.isFile() ? officeSourceChanged(source, info) : false }
+    return { sourcePath, engine: source.engine, fallback: source.engine === 'builtin', missing: !info?.isFile(), changed: info?.isFile() ? officeSourceChanged(source, info) : false }
   })
 
   handle(IPC.importWorksheetFromData, async (_event, payload) => {

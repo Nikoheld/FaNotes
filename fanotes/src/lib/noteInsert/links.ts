@@ -1,3 +1,4 @@
+import { originalPath } from '../../../electron/windowsNames.mjs'
 import { imageCandidates } from '../noteImagePaths'
 import { parseHyperlink, resolveNoteLinkPath } from '../hyperlinks'
 
@@ -31,7 +32,7 @@ export const linksFromOtherFolder = (targets: readonly string[], noteLinks: read
       const anchor = hash < 0 ? '' : written.slice(hash + 1)
       if (!name) continue
       const meant = resolveNoteLinkPath(name, anchor, source, tree)
-      if (meant && resolveNoteLinkPath(name, anchor, target, tree) !== meant) changed.set(raw, `${meant}${hash < 0 ? '' : written.slice(hash)}`)
+      if (meant && resolveNoteLinkPath(name, anchor, target, tree) !== meant) changed.set(raw, `${originalPath(meant)}${hash < 0 ? '' : written.slice(hash)}`)
       continue
     }
     if (/^[a-z][a-z0-9+.-]*:/iu.test(raw) || raw.startsWith('#') || raw.startsWith('/')) continue
@@ -43,7 +44,7 @@ export const linksFromOtherFolder = (targets: readonly string[], noteLinks: read
     const direct = (from: string) => imageCandidates(decoded, from).find((candidate) => files.has(candidate))
     const meant = direct(source) ?? (link?.kind === 'note' ? resolveNoteLinkPath(decoded, suffix.replace(/^#/u, ''), source, tree) : null)
     // Found by its bare name only, the link would change its meaning with the next note of that name.
-    if (meant && direct(target) !== meant) changed.set(raw, `/${encoded(meant)}${suffix}`)
+    if (meant && direct(target) !== meant) changed.set(raw, `/${encoded(originalPath(meant))}${suffix}`)
     // A picture the tree does not list (inside `.fanotes`): its path counts from the vault root already.
     else if (!meant && /^(?:\.\.?\/)/u.test(decoded)) {
       const [first] = imageCandidates(decoded, source)

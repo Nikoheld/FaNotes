@@ -30,7 +30,7 @@ try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch {
 }
 
 const { ok, failed } = createReporter()
-const profile = createProfile('symbol-panel-', { aiProvider: 'lmstudio', lmStudioBaseUrl: 'http://127.0.0.1:9', lmStudioModel: 'none' })
+const profile = createProfile('symbol-panel-', { storiesEnabled: true, aiProvider: 'lmstudio', lmStudioBaseUrl: 'http://127.0.0.1:9', lmStudioModel: 'none' })
 const SYMBOLS = ['😀', '→', '°']
 const at = '2026-12-01T00:00:00.000Z'
 fs.writeFileSync(path.join(profile.vault, 'Text.md'), '# Text\n\n| A | B |\n| --- | --- |\n| eins | zwei |\n\nAnfang \n')

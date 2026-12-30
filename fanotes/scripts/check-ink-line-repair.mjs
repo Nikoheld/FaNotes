@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { startInkRecognition } from './lib/ink-recognition-runtime.mjs'
 import { benchPages } from './lib/recognition-bench-pages.mjs'
 import { markedPages } from './lib/ink-marks-pages.mjs'
+import { schoolPages } from './lib/school-bench-pages.mjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const at = process.argv.indexOf('--source')
@@ -20,6 +21,7 @@ const knows = (word) => fs.readFileSync(path.join(source, 'src', 'lib', 'inkReco
 const hasMerge = fs.existsSync(path.join(source, 'src', 'lib', 'readingMerge.ts'))
 const hasPicked = fs.existsSync(path.join(source, 'src', 'lib', 'pickedCharacter.ts'))
 const runtime = await startInkRecognition({ source, entry: `export { groupInkLines${['withoutCrossedOut', 'inkLinesToRead'].filter((name) => knows(`export const ${name}`)).map((name) => `, ${name}`).join('')} } from './src/lib/inkRecognition'
+${fs.existsSync(path.join(source, 'src', 'lib', 'inkListNumbers.ts')) ? "export { settleListNumbers } from './src/lib/inkListNumbers'\nexport { readsAsSteps } from './src/lib/inkFormula'" : ''}
 ${hasMerge ? "export { mergeReading } from './src/lib/readingMerge'" : ''}${hasPicked ? "\nexport { placePickedCharacter } from './src/lib/pickedCharacter'\nexport * from './src/lib/inkTokens'" : ''}
 export { loadRecogWasm } from './src/lib/recogCore'${knows('withoutCrossedOut') ? "\nexport { figureStrokes } from './src/lib/inkLineRepair'" : ''}` })
 await runtime.app.loadRecogWasm()
@@ -62,6 +64,40 @@ await check('every stroke of the writing is in exactly one line, and no stroke i
     assert.equal(missing, 0, `${page.id}: ${missing} strokes of the writing are in no line`)
     assert.equal(JSON.stringify(page.strokes), before, `${page.id}: the ink changed`)
   }
+})
+// Fail-before: at 8a77e05ca the two sides of the exercises are one line, and the frames and triangles are read as text.
+const school = schoolPages('tune', fixture('recognition-bench-ink.json'))
+await check('a school page is read question by question, then the answers, boxes and fractions whole', () => {
+  for (const page of school) {
+    const order = linesOf(page).split(',')
+    assert.ok(!order.some((entry) => entry.includes('+')), `${page.id}: lines mixed: ${order}`)
+    assert.deepEqual(order.filter((entry) => entry !== ''), [...order].filter((entry) => entry !== '').sort((a, b) => a - b), `${page.id}: reading order`)
+  }
+})
+await check('frames and figures of a school page are left out, and every stroke of the writing is read', () => {
+  for (const page of school) {
+    const drawing = []
+    const read = runtime.app.groupInkLines(page.strokes, page.width, page.height, drawing).flatMap((line) => line.strokes)
+    assert.deepEqual([...read, ...drawing].sort((a, b) => a - b), page.strokes.map((_, index) => index), `${page.id}: every stroke once`)
+    assert.equal(drawing.filter((index) => page.strokeLines[index] >= 0).length, 0, `${page.id}: writing taken for a drawing`)
+    assert.equal(read.filter((index) => page.strokeLines[index] < 0).length, 0, `${page.id}: a drawing read as text`)
+  }
+})
+await check('the numbers of a list settle the ones that were hard to read, and nothing else', () => {
+  const settle = (texts) => {
+    const lines = texts.map((text) => ({ text, characters: [...text].map((char) => ({ char, confidence: 90, start: 0, end: 0, bbox: null, alternatives: [] })) }))
+    runtime.app.settleListNumbers(lines)
+    for (const line of lines) assert.equal(line.characters.map((entry) => entry.char).join(''), line.text)
+    return lines.map((line) => line.text.slice(0, 3)).join(' ')
+  }
+  assert.equal(settle(['(1) eins', '(2) zwei', '() drei', '(A) vier']), '(1) (2) (3) (4)')
+  assert.equal(settle(['(n) eins', '(2) zwei', '(3) drei', '(4) vier', '() eins', '(2) zwei']), '(1) (2) (3) (4) (1) (2)', 'a second list')
+  for (const same of [['(a) eins', '(b) zwei', '(c) drei'], ['(1) eins', '(x) zwei', '(3) drei'], ['(1) eins', '(A) zwei']]) assert.equal(settle(same), same.map((text) => text.slice(0, 3)).join(' '))
+})
+await check('a page of worked steps is told from a single formula', () => {
+  const page = (...formulas) => ({ confidence: 80, lines: formulas.map((formula) => ({ formula: Boolean(formula) })) })
+  assert.equal(runtime.app.readsAsSteps(page(1, 1, 1, 1, 0)), true)
+  for (const other of [page(1), page(1, 1, 1), page(1, 1, 1, 1, 0, 0, 0, 0, 0), { ...page(1, 1, 1, 1), confidence: 40 }]) assert.equal(runtime.app.readsAsSteps(other), false)
 })
 /** The strokes a conversion of `page` does not read, as the app decides it. */
 const leftOut = (page) => {

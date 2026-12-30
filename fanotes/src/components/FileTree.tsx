@@ -1,3 +1,4 @@
+import { originalName, originalPath } from '../../electron/windowsNames.mjs'
 import {
   type CSSProperties,
   type DragEvent,
@@ -131,6 +132,9 @@ export type FileTreeProps = {
   multiSelect?: boolean
   /** Notes pinned to the top of the sidebar; the menu offers to pin or unpin. */
   pinnedPaths?: ReadonlySet<string>
+  /** Per-folder pins are independent of the quick access list. Original names, not the local ones Windows needs. */
+  folderPins?: ReadonlySet<string>
+  onSetFolderPins?: (paths: string[], pinned: boolean) => void
   onTogglePin?: (relativePath: string) => void
   /** Files dragged in from the file manager; `destFolder` is '' for the vault root. */
   onDropFiles?: (files: File[], destFolder: string) => MaybePromise
@@ -248,11 +252,12 @@ function revealTreeRow(row: HTMLElement | null | undefined, smooth = false) {
 
 function displayName(entry: VaultEntry): string {
   // An old file that could not be converted beside the note of the same name: two entries, told apart in words.
-  if (entry.besideOldFile) return entry.name.replace(/\.fanote$/iu, '')
+  const name = originalName(entry.name)
+  if (entry.besideOldFile) return name.replace(/\.fanote$/iu, '')
   if (entry.oldFile) return uiFormat('{p1} (alte Datei)', '{p1} (old file)', { p1: displayName({ ...entry, oldFile: undefined }) })
-  return entry.kind === 'file' && /\.(md|markdown|famd|pdf|story)$/i.test(entry.name)
-    ? entry.name.replace(/\.(md|markdown|famd|pdf|story)$/i, '')
-    : entry.name
+  return entry.kind === 'file' && /\.(md|markdown|famd|pdf|story)$/i.test(name)
+    ? name.replace(/\.(md|markdown|famd|pdf|story)$/i, '')
+    : name
 }
 
 /** A writing-mode project (`Name.story`), shown as one document. */
@@ -370,6 +375,7 @@ type TreeRowProps = {
   isActive: boolean
   isNew: boolean
   isDropTarget: boolean
+  isPinned: boolean
   isSelected: boolean
   ariaSelected: boolean | undefined
   multiSelect: boolean
@@ -389,7 +395,7 @@ const sameRowEntry = (left: VaultEntry, right: VaultEntry) => left === right || 
  * Handlers come in through `api`, which is stable and always calls the latest closure of the tree.
  * Out of view a row is only its button with the name (same element, same height); icons and actions come when it is near.
  */
-const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNew, isDropTarget, isSelected, ariaSelected, multiSelect, api, view }: TreeRowProps) {
+const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNew, isDropTarget, isPinned, isSelected, ariaSelected, multiSelect, api, view }: TreeRowProps) {
   const rowRef = useRef<HTMLDivElement>(null)
   const drawn = useRowInView(view, rowRef)
   const isFolder = entry.kind === 'folder'
@@ -424,8 +430,8 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
             onDragEnd={api.dragEnd}
             onKeyDown={(event) => api.keyDown(event, entry.relativePath)}
             title={isFolder
-              ? `${entry.relativePath}${entry.locations?.length ? ` · Verknüpfter Ordner (${entry.locations.length})` : ''} · Ziehen, um in einen Ordner oder auf die oberste Ebene zu legen`
-              : `${entry.relativePath} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben${multiSelect ? ' · Strg+Klick wählt mehrere' : ''}`}
+              ? `${originalPath(entry.relativePath)}${entry.locations?.length ? ` · Verknüpfter Ordner (${entry.locations.length})` : ''} · Ziehen, um in einen Ordner oder auf die oberste Ebene zu legen`
+              : `${originalPath(entry.relativePath)} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben${multiSelect ? ' · Strg+Klick wählt mehrere' : ''}`}
             type="button"
           >
             {drawn && <span className="file-tree__chevron" aria-hidden="true">
@@ -457,6 +463,8 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
               )}
             </span>}
             <span className="file-tree__name">{displayName(entry)}</span>
+            {isPinned && <span className="sr-only">Oben angeheftet</span>}
+            {isPinned && drawn && <Pin className="file-tree__pin" aria-hidden="true" size={12} />}
             {isNew && <span className="sr-only">{isFolder ? ', enthält neue Dateien' : ', neu'}</span>}
             {drawn && isFolder && entry.locations && entry.locations.length > 0 && (
               <FolderInput className="file-tree__location-mark" aria-hidden="true" size={12} />
@@ -553,6 +561,8 @@ export const FileTree = memo(function FileTree({
   onDropFiles,
   multiSelect = false,
   pinnedPaths,
+  folderPins,
+  onSetFolderPins,
   onTogglePin,
   onOfficeReconvert,
   onOfficeShowPdf,
@@ -627,7 +637,24 @@ export const FileTree = memo(function FileTree({
     if (!sidebar) return undefined
     return whenPointerLeavesSidebar(sidebar, settleOrder)
   }, [settleOrder, sortMode])
-  const orderedEntries = useMemo(() => sortedEntries(entries, sortMode, treeOrder), [entries, sortMode, treeOrder])
+  // Both orders already put folders first. A stable partition keeps that rule in each
+  // group. Reuse it for unchanged branches, including during selection and scrolling.
+  const orderEntries = useMemo(() => {
+    const grouped = new WeakMap<VaultEntry[], VaultEntry[]>()
+    return (items: VaultEntry[]) => {
+      const sorted = sortedEntries(items, sortMode, treeOrder)
+      if (!folderPins?.size) return sorted
+      const cached = grouped.get(sorted)
+      if (cached) return cached
+      const top: VaultEntry[] = []
+      const rest: VaultEntry[] = []
+      for (const item of sorted) (folderPins.has(originalPath(item.relativePath)) ? top : rest).push(item)
+      const result = top.length ? top.concat(rest) : sorted
+      grouped.set(sorted, result)
+      return result
+    }
+  }, [folderPins, sortMode, treeOrder])
+  const orderedEntries = orderEntries(entries)
   const toggleSortMode = () => {
     const next: TreeSortMode = sortMode === 'name' ? 'modified' : 'name'
     settleOrder()
@@ -736,7 +763,7 @@ export const FileTree = memo(function FileTree({
         parentFolders(entry.relativePath).forEach((path) => next.add(path))
         return next
       })
-      setRenaming({ entry, value: entry.name, newNote: entry.kind === 'file' })
+      setRenaming({ entry, value: originalName(entry.name), newNote: entry.kind === 'file' })
     }, 250)
     return () => window.clearTimeout(timer)
   }, [renameRequest, entries])
@@ -838,7 +865,7 @@ export const FileTree = memo(function FileTree({
 
   const beginRename = (entry: VaultEntry) => {
     setContextMenu(null)
-    setRenaming({ entry, value: entry.name })
+    setRenaming({ entry, value: originalName(entry.name) })
   }
 
   /** The person is at work somewhere else by now (writing in a note): the list does not take the keyboard from there. */
@@ -884,7 +911,7 @@ export const FileTree = memo(function FileTree({
     // A new note goes on with its text. The list would take the letters as a search and a space would open the note it found.
     const intoText = restoreFocus && renaming.newNote === true && onNewNoteNamed !== undefined
     if (intoText) onNewNoteNaming?.()
-    if (nextName === renaming.entry.name) {
+    if (nextName === originalName(renaming.entry.name)) {
       setRenaming(null)
       if (intoText) onNewNoteNamed(renaming.entry.relativePath)
       else if (restoreFocus) focusRowByPath(renaming.entry.relativePath)
@@ -961,7 +988,7 @@ export const FileTree = memo(function FileTree({
     const paths = topLevelSelection()
     if (!paths.length) return
     const message = paths.length === 1
-      ? uiFormat('„{p1}“ in den Papierkorb verschieben?', 'Move “{p1}” to the trash?', { p1: paths[0].split('/').pop() })
+      ? uiFormat('„{p1}“ in den Papierkorb verschieben?', 'Move “{p1}” to the trash?', { p1: originalName(paths[0].split('/').pop() ?? '') })
       : uiFormat('{p1} ausgewählte Einträge in den Papierkorb verschieben?', 'Move {p1} selected items to the trash?', { p1: paths.length })
     const confirmed = confirmTrash ? await confirmTrash(message) : false
     if (!confirmed) return
@@ -1386,7 +1413,7 @@ export const FileTree = memo(function FileTree({
     const isActive = !isFolder && activePath === entry.relativePath
     const isInSplit = !isFolder && splitPath === entry.relativePath
     const isRenaming = renaming?.entry.relativePath === entry.relativePath
-    const children = isFolder ? sortedEntries(entry.children ?? [], sortMode, treeOrder) : []
+    const children = isFolder ? orderEntries(entry.children ?? []) : []
     const depthStyle = {
       '--tree-depth': depth,
       ...(isFolder ? { '--folder-color': entry.color ?? 'var(--accent)' } : {}),
@@ -1483,6 +1510,7 @@ export const FileTree = memo(function FileTree({
               isActive={isActive}
               isNew={Boolean(newPaths?.has(entry.relativePath))}
               isDropTarget={dropFolder === entry.relativePath}
+              isPinned={Boolean(folderPins?.has(originalPath(entry.relativePath)))}
               isSelected={selected.has(entry.relativePath)}
               ariaSelected={multiSelect && selected.size ? selected.has(entry.relativePath) : undefined}
               multiSelect={multiSelect}
@@ -1546,6 +1574,9 @@ export const FileTree = memo(function FileTree({
     </button>
   )
 
+  const pinTargets = contextMenu && selected.has(contextMenu.entry.relativePath)
+    ? [...selected] : contextMenu ? [contextMenu.entry.relativePath] : []
+  const unpin = pinTargets.length > 0 && pinTargets.every((path) => folderPins?.has(originalPath(path)))
   const sortLabel = sortMode === 'name' ? 'Sortierung: Name (A–Z). Klicken für zuletzt geändert zuerst.' : 'Sortierung: zuletzt geändert zuerst. Klicken für Name (A–Z).'
   const sortButton = (
     <button
@@ -1665,8 +1696,18 @@ export const FileTree = memo(function FileTree({
         >
           <div className="file-tree__menu-head">
             <span style={contextMenu.entry.color ? { '--folder-color': contextMenu.entry.color } as CSSProperties : undefined}>{contextMenu.entry.kind === 'folder' ? <FolderOpen size={16} /> : officeKindOf(contextMenu.entry) === 'word' ? <FileType2 size={16} /> : officeKindOf(contextMenu.entry) === 'powerpoint' ? <Presentation size={16} /> : officeKindOf(contextMenu.entry) === 'excel' ? <FileSpreadsheet size={16} /> : isPdfEntry(contextMenu.entry) ? <File size={16} /> : isImageEntry(contextMenu.entry) ? <FileImage size={16} /> : isHtmlEntry(contextMenu.entry) ? <Globe size={16} /> : isStoryEntry(contextMenu.entry) ? <BookOpen size={16} /> : <FileText size={16} />}</span>
-            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : officeKindOf(contextMenu.entry) === 'excel' ? 'Excel-Tabelle' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isImageEntry(contextMenu.entry) ? 'Bild' : isHtmlEntry(contextMenu.entry) ? 'Webseite' : isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong data-i18n-ignore>{displayName(contextMenu.entry)}</strong></div>
+            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : officeKindOf(contextMenu.entry) === 'excel' ? 'Excel-Tabelle' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isImageEntry(contextMenu.entry) ? 'Bild' : isHtmlEntry(contextMenu.entry) ? 'Webseite' : onCreateStory && isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong data-i18n-ignore>{displayName(contextMenu.entry)}</strong></div>
           </div>
+          {onSetFolderPins && (
+            <button type="button" role="menuitem" onClick={() => {
+              setContextMenu(null)
+              onSetFolderPins(pinTargets, !unpin)
+              focusRowByPath(contextMenu.entry.relativePath)
+            }}>
+              {unpin ? <PinOff aria-hidden="true" size={15} /> : <Pin aria-hidden="true" size={15} />}
+              {unpin ? 'Nicht mehr oben anheften' : 'Oben anheften'}
+            </button>
+          )}
           {contextMenu.entry.kind === 'folder' && (
             <>
               <span className="file-tree__menu-label">Erstellen</span>

@@ -1,4 +1,4 @@
-// Browser check of the sidebar FileTree: per-vault folder memory and re-render cost on a 3000-note vault.
+// Browser check of the sidebar FileTree: per-vault folder memory and re-render cost on a 5000-note vault.
 // Usage: node scripts/check-file-tree-browser.mjs   Env: FANOTES_PLAYWRIGHT, FANOTES_CHROMIUM, FANOTES_CHECK_PORT, FANOTES_TREE_REPORT=1.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
@@ -42,7 +42,7 @@ try {
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('tree-b'))), ['Ordner 1'], 'new vault keeps its own folders')
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('tree-a'))), ['Ordner 0'], 'old vault keeps its own folders')
 
-  // 2. Re-render cost on 3000 notes (30 folders x 100), all folders open.
+  // 2. Re-render cost on 5000 notes (50 folders x 100), all folders open.
   const measure = async (label, action) => {
     await page.evaluate(() => { window.__tree.commits.count = 0; window.__tree.commits.duration = 0 })
     const wall = await page.evaluate(async (source) => { const t = performance.now(); await (0, eval)(`(async()=>{${source}})()`); return performance.now() - t }, action)
@@ -51,7 +51,7 @@ try {
     if (process.env.FANOTES_TREE_REPORT === '1') console.log(JSON.stringify(row))
     return row
   }
-  await page.evaluate(() => { localStorage.removeItem('tree-big'); window.__tree.setKey('tree-big'); window.__big = window.__tree.makeVault(30, 100); window.__tree.setEntries(window.__big) })
+  await page.evaluate(() => { localStorage.removeItem('tree-big'); window.__tree.setKey('tree-big'); window.__big = window.__tree.makeVault(50, 100); window.__tree.setEntries(window.__big) })
   await page.getByRole('button', { name: /Alle Ordner aufklappen/ }).click().catch(() => undefined)
   const rows = await page.locator('.file-tree__row').count()
   const results = {}
@@ -67,6 +67,12 @@ try {
   assert.equal(await page.locator('.file-tree__row.is-selected').count(), 2, 'Ctrl+click selects rows')
   await note('Ordner 4/Notiz 4-3.md').locator('xpath=ancestor::div[contains(@class,"file-tree__row")]').getByRole('button', { name: /Aktionen für/ }).click()
   assert.ok(await page.getByRole('menu').first().isVisible(), 'the actions button opens the menu')
+  await page.getByRole('menuitem', { name: 'Oben anheften', exact: true }).click()
+  const first = () => page.locator('[data-path^="Ordner 4/"]').first().getAttribute('data-path')
+  assert.equal(await first(), 'Ordner 4/Notiz 4-2.md')
+  await page.locator('button[aria-label^="Sortierung:"]').click()
+  assert.equal(await first(), 'Ordner 4/Notiz 4-3.md', 'the newer of the two pins comes first')
+  await page.locator('button[aria-label^="Sortierung:"]').click()
   await page.keyboard.press('Escape')
   await note('Ordner 4').click()
   assert.equal(await note('Ordner 4/Notiz 4-1.md').count(), 0, 'a folder click collapses it')

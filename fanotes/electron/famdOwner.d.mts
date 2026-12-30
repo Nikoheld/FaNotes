@@ -17,5 +17,6 @@ export declare const ownerAsked: (entry: OwnerEntry) => boolean
 export declare const famdOwner: (entry: OwnerEntry) => OwnerAnswer
 export declare const FAMD_OUTCOMES: Readonly<Record<FamdOutcome, { note: OwnerRow | null; pdf: OwnerRow | null }>>
 export declare const rowOf: (answer: OwnerAnswer, entry: OwnerEntry, file: string) => OwnerRow | null
+export declare const folderKey: (dir: string) => string
 export declare const ownPdfName: (pdfName: string, takenKeys: ReadonlySet<string>) => string | null
 export declare const conflictFamdName: (stem: string, hash: string, whole?: boolean) => string

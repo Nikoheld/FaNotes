@@ -1,3 +1,4 @@
+import { originalPath } from '../../electron/windowsNames.mjs'
 import { useEffect, useRef, useState } from 'react'
 import { uiText, uiFormat } from '../i18n'
 import { reconcileHeldList } from '../lib/quickAccessList'
@@ -94,7 +95,7 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
               const deleted = !exists(note.path) && trashed(note.path)
               return (
               <li key={note.path} className={deleted ? 'is-deleted' : note.path === activePath ? 'is-active' : ''}>
-                <button type="button" className="quick-access__note" data-i18n-ignore-attrs="title" title={note.path} aria-disabled={deleted || undefined} onClick={() => open(note.path)}>
+                <button type="button" className="quick-access__note" data-i18n-ignore-attrs="title" title={originalPath(note.path)} aria-disabled={deleted || undefined} onClick={() => open(note.path)}>
                   {/\.pdf$/iu.test(note.path) ? <File size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
                   <span data-i18n-ignore="">{note.title}</span>
                   {deleted && <span className="sr-only">{`, ${uiText('Diese Notiz wurde gelöscht', 'This note was deleted')}`}</span>}

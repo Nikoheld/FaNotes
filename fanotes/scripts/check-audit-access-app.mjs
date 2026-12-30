@@ -22,7 +22,7 @@ setTimeout(() => { console.error('audit access app: timed out'); process.exit(1)
 const shots = process.env.FANOTES_AUDIT_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 // Settings that would switch it on if there were such settings.
-const profile = createProfile('audit-access-', { theme: 'light', auditAccess: true, auditEnabled: true, auditUntil: Date.now() + 3_600_000 })
+const profile = createProfile('audit-access-', { storiesEnabled: true, theme: 'light', auditAccess: true, auditEnabled: true, auditUntil: Date.now() + 3_600_000 })
 fs.writeFileSync(path.join(profile.vault, 'Geheimplan.md'), '# Geheimplan\n\nMein Tagebuch.\n')
 fs.writeFileSync(path.join(profile.vault, 'Zweite.md'), '# Zweite\n\nText.\n')
 fs.mkdirSync(path.join(profile.vault, 'Schreiben'))

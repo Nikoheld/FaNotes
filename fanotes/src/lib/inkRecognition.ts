@@ -26,7 +26,11 @@ import {
 import { ensureRecogWasm, loadRecogWasm } from './recogCore'
 import { createRecognitionGate, RecognitionCancelled, type RecognitionGate } from './recognitionGate'
 import { recognitionBands } from './recognitionBands'
-import { crossedOutWords, figureStrokes, repairInkLines, farTallerStrokes, typicalLineHeight, type InkBox, type PenTime } from './inkLineRepair'
+import { byRows, crossedOutWords, enclosing, figureStrokes, isWordList, repairInkLines, farTallerStrokes, typicalLineHeight, type InkBox, type PenTime } from './inkLineRepair'
+import { drawnShapes, pageColumns, shapeLineHeight, writtenApart, type DrawnShape, type InkPath } from './inkPageLayout'
+import { settleListNumbers } from './inkListNumbers'
+import { digitHeight, formulaParts, inkSigns, isPieced, partStrokes, raisedGroups } from './inkFormulaLayout'
+import { biasedLogits, formulaBias, readFormula, settleSigns, withInkSigns, type PlacedChar } from './inkFormulaRead'
 import { lowestConfidence, wordsWithConfidence, wordWith } from './inkLetterEvidence'
 import { withWordGapSpaces } from './inkWordGaps'
 import { FORMULA_DECODER, inkFormulaReading, raisedExponentIndexes, restoredNumbers } from './inkFormula'
@@ -238,6 +242,8 @@ export type InkLine = {
   words: number
   knownWords: number
   language: InkLanguage
+  /** Read as a formula, part by part: its text is no transcription of one row of ink. */
+  formula?: boolean
   debug?: InkLineDebug
 }
 
@@ -644,6 +650,119 @@ const pageBox = (stroke: Stroke, sourceWidth: number, sourceHeight: number): Ink
   return box
 }
 
+const groupPaths = (paths: readonly InkPath[]) => {
+  const packed: number[] = []
+  for (const path of paths) {
+    packed.push(path.length)
+    for (const point of path) packed.push(point.x, point.y)
+  }
+  return JSON.parse(inkGroupLines(Float64Array.from(packed))) as GroupedLine[]
+}
+
+/**
+ * A raised digit that stands in a "line" of its own goes back to the character it is raised beside, and a formula that fell
+ * apart at a plus or an equals sign is one line again.
+ */
+const withLoosePieces = (paths: readonly InkPath[], boxes: readonly InkBox[], lines: GroupedLine[], size: number): GroupedLine[] => {
+  const open = [...lines]
+  const allRaised = (line: GroupedLine, piece: GroupedLine) => {
+    const raised = new Set(raisedGroups(boxes, [...line.strokes, ...piece.strokes], size).flat())
+    return piece.strokes.every((index) => raised.has(index))
+  }
+  for (const piece of lines) {
+    if (piece.strokes.length > 8 || piece.strokes.some((index) => boxes[index].bottom - boxes[index].top > size * 1.5)) continue
+    const home = open.find((line) => line !== piece && line.strokes.length > piece.strokes.length && line.maxY - line.minY < size * 5 && piece.minX > line.minX && piece.minX < line.maxX + size * 1.2
+      && piece.maxY > line.minY - size * 0.6 && piece.minY < line.maxY
+      && allRaised(line, piece))
+    if (!home) continue
+    open[open.indexOf(home)] = enclosing(boxes, [...home.strokes, ...piece.strokes])
+    open.splice(open.indexOf(piece), 1)
+  }
+  for (let joined = true; joined;) {
+    joined = false
+    for (const left of open) {
+      const right = open.find((line) => {
+        const gap = line.minX - left.maxX
+        if (line === left || gap < -size * 0.3 || gap > size * 3) return false
+        if (Math.min(line.maxY, left.maxY) - Math.max(line.minY, left.minY) < Math.min(line.maxY - line.minY, left.maxY - left.minY) * 0.5) return false
+        return inkSigns(paths, boxes, [...left.strokes, ...line.strokes], size, false).some((sign) => /[=+±]/u.test(sign.char)
+          && (Math.abs(sign.box.right - left.maxX) < size * 0.2 || Math.abs(sign.box.left - line.minX) < size * 0.2))
+      })
+      if (!right) continue
+      open[open.indexOf(left)] = enclosing(boxes, [...left.strokes, ...right.strokes])
+      open.splice(open.indexOf(right), 1)
+      joined = true
+      break
+    }
+  }
+  return open
+}
+
+/** The lines of one block of writing. A fraction and a root are kept together: for the grouper they are one letter in the row. */
+const groupBlock = (paths: readonly InkPath[], boxes: readonly InkBox[], members: readonly number[], drawn: readonly InkBox[]): GroupedLine[] => {
+  const size = digitHeight(boxes, members)
+  const parts = formulaParts(paths, boxes, members, size)
+  const own = (lines: GroupedLine[]) => lines.map((line) => ({ ...line, strokes: line.strokes.map((at) => members[at]) }))
+  if (!parts.length) return withLoosePieces(paths, boxes, own(repairInkLines(members.map((index) => boxes[index]), groupPaths(members.map((index) => paths[index])), drawn)), size)
+  const inPart = new Set(parts.flatMap(partStrokes))
+  const items = [
+    ...members.filter((index) => !inPart.has(index)).map((index) => ({ strokes: [index], path: paths[index], box: boxes[index] })),
+    ...parts.map((part) => {
+      const level = part.kind === 'fraction' ? (boxes[part.bar].top + boxes[part.bar].bottom) / 2 : part.box.bottom - size * 0.7
+      const [top, bottom] = [level - size * 0.7, level + size * 0.7]
+      const steps = Math.max(1, Math.ceil((part.box.right - part.box.left) / (size * 0.5)))
+      const path = Array.from({ length: steps + 1 }, (_, at) => ({ x: part.box.left + ((part.box.right - part.box.left) * at) / steps, y: at % 2 ? top : bottom }))
+      return { strokes: partStrokes(part), path, box: { left: part.box.left, right: part.box.right, top, bottom } }
+    }),
+  ].sort((first, second) => Math.min(...first.strokes) - Math.min(...second.strokes))
+  return withLoosePieces(paths, boxes, repairInkLines(items.map((item) => item.box), groupPaths(items.map((item) => item.path)), drawn)
+    .map((line) => enclosing(boxes, line.strokes.flatMap((at) => items[at].strokes))), size)
+}
+
+/** The lines of `members` in reading order; the inside of a drawn box is a block of its own, and so is each of two columns. */
+const blockLines = (paths: readonly InkPath[], boxes: readonly InkBox[], members: readonly number[], frames: readonly DrawnShape[], drawn: readonly InkBox[]): GroupedLine[] => {
+  const within = (box: InkBox, frame: DrawnShape) => {
+    const [x, y] = [(box.left + box.right) / 2, (box.top + box.bottom) / 2]
+    return x > frame.box.left && x < frame.box.right && y > frame.box.top && y < frame.box.bottom
+  }
+  const outermost = frames.filter((frame) => !frames.some((other) => other !== frame && within(frame.box, other)))
+  const framed = outermost.map((frame) => ({ frame, members: members.filter((index) => within(boxes[index], frame)), frames: frames.filter((other) => other !== frame && within(other.box, frame)) }))
+  const inFrame = new Set(framed.flatMap((entry) => entry.members))
+  const outer = members.filter((index) => !inFrame.has(index))
+  let lines = outer.length ? groupBlock(paths, boxes, outer, drawn) : []
+  const lineHeight = shapeLineHeight(members.map((index) => boxes[index]), typicalLineHeight(boxes, lines))
+  // The boxes stand for their ink while the columns are looked for.
+  const withFrames = [...boxes, ...outermost.map((frame) => frame.box)]
+  const columns = outer.length ? pageColumns(withFrames, lines, new Set(outermost.map((_, at) => boxes.length + at)), lineHeight) : null
+  if (columns) {
+    const part = (side: number[]) => {
+      const inner = side.filter((index) => index >= boxes.length).map((index) => framed[index - boxes.length])
+      const strokes = [...side.filter((index) => index < boxes.length), ...inner.flatMap((entry) => entry.members)].sort((first, second) => first - second)
+      return { strokes, frames: inner.length, lines: strokes.length ? blockLines(paths, boxes, strokes, inner.flatMap((entry) => [entry.frame, ...entry.frames]), drawn) : [] }
+    }
+    const [above, left, right, below] = [part(columns.above), part(columns.left), part(columns.right), part(columns.below)]
+    // A table written row by row is read that way; a page with boxes in a column is no table.
+    const middle = (Math.max(...columns.left.map((index) => withFrames[index].right)) + Math.min(...columns.right.map((index) => withFrames[index].left))) / 2
+    const ruled = drawn.some((box) => box.right - box.left >= lineHeight * 4 && box.bottom - box.top <= (box.right - box.left) * 0.08 && box.left < middle && box.right > middle && box.top > columns.from && box.top < columns.to)
+    const table = ruled || !left.frames && !right.frames && (!writtenApart(left.strokes, right.strokes) || isWordList(boxes, left.lines, right.lines))
+    return [...above.lines, ...(table ? byRows([...left.lines, ...right.lines]) : [...left.lines, ...right.lines]), ...below.lines]
+  }
+  for (const { frame, members: inside, frames: inner } of [...framed].sort((first, second) => first.frame.box.top - second.frame.box.top)) {
+    if (!inside.length) continue
+    const { box } = frame
+    const beside = (line: GroupedLine) => Math.min(line.maxY, box.bottom) - Math.max(line.minY, box.top) >= (line.maxY - line.minY) * 0.5
+    // What stands at both sides of a box is not one line.
+    lines = lines.flatMap((line) => {
+      if (!beside(line) || line.minX > box.left || line.maxX < box.right) return [line]
+      const [before, after] = [true, false].map((first) => line.strokes.filter((index) => ((boxes[index].left + boxes[index].right) / 2 < (box.left + box.right) / 2) === first))
+      return before.length && after.length ? [enclosing(boxes, before), enclosing(boxes, after)] : [line]
+    })
+    const next = lines.findIndex((line) => (beside(line) ? line.minX > (box.left + box.right) / 2 : (line.minY + line.maxY) / 2 > box.bottom))
+    lines.splice(next < 0 ? lines.length : next, 0, ...blockLines(paths, boxes, inside, inner, drawn))
+  }
+  return lines
+}
+
 /**
  * Groups the strokes `indexes` into text lines: the grouper's lines, repaired (see inkLineRepair). Strokes of a drawing
  * are in no line but in `drawing`. They are not read; the ink itself is never touched. Yields between the long steps.
@@ -651,28 +770,40 @@ const pageBox = (stroke: Stroke, sourceWidth: number, sourceHeight: number): Ink
 function* groupingSteps(strokes: Stroke[], indexes: readonly number[], sourceWidth: number, sourceHeight: number, drawing: number[] | null): Generator<void, GroupedLine[], void> {
   const boxes = indexes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight))
   let lines = groupPacked(strokes, indexes, sourceWidth, sourceHeight)
-  if (drawing) {
-    let lineHeight = typicalLineHeight(boxes, lines)
-    // The lines of a grid can tie all its rows into one tall "line": then measure the writing without them.
-    const tall = new Set(farTallerStrokes(boxes, lineHeight))
-    if (tall.size) {
-      yield
-      const rest = indexes.map((_, at) => at).filter((at) => !tall.has(at))
-      const without = groupPacked(strokes, rest.map((at) => indexes[at]), sourceWidth, sourceHeight)
-      lineHeight = Math.min(lineHeight, typicalLineHeight(rest.map((at) => boxes[at]), without))
-    }
+  const local = (list: GroupedLine[]) => list.map((line) => ({ ...line, strokes: line.strokes.map((at) => indexes[at]) }))
+  if (!drawing) {
     yield
-    const figures = new Set(figureStrokes(indexes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight)), boxes, lineHeight))
-    if (figures.size) {
-      yield
-      const text = indexes.map((_, at) => at).filter((at) => !figures.has(at))
-      lines = groupPacked(strokes, text.map((at) => indexes[at]), sourceWidth, sourceHeight)
-        .map((line) => ({ ...line, strokes: line.strokes.map((at) => text[at]) }))
-      drawing.push(...[...figures].map((at) => indexes[at]))
-    }
+    return local(repairInkLines(boxes, lines))
+  }
+  const paths = indexes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight))
+  let lineHeight = typicalLineHeight(boxes, lines)
+  yield
+  const pieced = isPieced(paths, paths.map((_, at) => at))
+  const shapes = pieced ? { frames: [], figures: [] } : drawnShapes(paths, boxes, shapeLineHeight(boxes, lineHeight))
+  const drawn = new Set([...shapes.frames, ...shapes.figures].flatMap((shape) => shape.strokes))
+  let text = indexes.map((_, at) => at).filter((at) => !drawn.has(at))
+  const regroup = (members: readonly number[]) => groupPacked(strokes, members.map((at) => indexes[at]), sourceWidth, sourceHeight)
+  const boxesOf = (members: readonly number[]) => members.map((at) => boxes[at])
+  if (drawn.size) {
+    yield
+    lines = regroup(text)
+    lineHeight = typicalLineHeight(boxesOf(text), lines)
+  }
+  // The lines of a grid can tie all its rows into one tall "line": then measure the writing without them.
+  const tall = new Set(farTallerStrokes(boxesOf(text), lineHeight).map((at) => text[at]))
+  if (tall.size) {
+    yield
+    const rest = text.filter((at) => !tall.has(at))
+    lineHeight = Math.min(lineHeight, typicalLineHeight(boxesOf(rest), regroup(rest)))
   }
   yield
-  return repairInkLines(boxes, lines).map((line) => ({ ...line, strokes: line.strokes.map((at) => indexes[at]) }))
+  const figures = new Set(figureStrokes(text.map((at) => paths[at]), boxesOf(text), lineHeight).map((at) => text[at]))
+  if (figures.size) text = text.filter((at) => !figures.has(at))
+  drawing.push(...[...drawn, ...figures].map((at) => indexes[at]))
+  if (!text.length) return []
+  yield
+  if (pieced) return local(repairInkLines(boxesOf(text), regroup(text)).map((line) => ({ ...line, strokes: line.strokes.map((at) => text[at]) })))
+  return local(blockLines(paths, boxes, text, shapes.frames, boxesOf([...figures])))
 }
 
 /** Groups page strokes into recognition lines (indexes into `strokes`). Strokes of drawings go to `drawing`; null: there are none. */
@@ -830,6 +961,73 @@ const wordSpan = (
     maxX = Math.max(maxX, right)
   }
   return Number.isFinite(minX) ? { minX, maxX } : null
+}
+
+/** Share of the characters of `word` that stand in the same order in `read`. */
+const sharedLetters = (word: string, read: string) => {
+  const letters = Array.from(read.toLowerCase())
+  let row = new Array<number>(letters.length + 1).fill(0)
+  for (const char of word.toLowerCase()) {
+    const next = [0]
+    for (let at = 1; at < row.length; at += 1) next.push(Math.max(row[at], next[at - 1], letters[at - 1] === char ? row[at - 1] + 1 : 0))
+    row = next
+  }
+  return row[letters.length] / Math.max(1, [...word].length)
+}
+
+/** One row of a formula. Words in it are read as words, what stands between them with the characters of formulas only. */
+const rowReading = (engine: Engine, logits: Float32Array, image: LineImage, reference: number, style: InkStyle, language: InkLanguage, raised: boolean, words = true): PlacedChar[] => {
+  const settings = decoderForLanguage(engine.manifest.decoder, language)
+  const { logits: biased, kept } = biasedLogits(logits, engine.classes, formulaBias(engine.alphabet, raised))
+  const formula = decodeLine(engine, biased, language, { ...settings, ...FORMULA_DECODER })
+  const sure = formula.characters.map((character) => {
+    // A sign the model itself did not see is unsure, however clear it is among the signs of formulas.
+    let share = 0
+    for (let frame = character.startFrame; frame < Math.max(character.endFrame, character.startFrame + 1); frame += 1) share = Math.max(share, kept[frame] ?? 0)
+    return { ...character, confidence: character.confidence * share }
+  })
+  let characters: Array<DecodedChar & { fixed?: boolean }> = sure
+  if (raised && !sure.length) {
+    // A small sign on its own can stay under the model's "nothing here": its best guess, marked as unsure.
+    let best = { frame: 0, index: 0, value: -Infinity }
+    biased.forEach((value, at) => { if (at % engine.classes && value > best.value) best = { frame: Math.floor(at / engine.classes), index: at % engine.classes, value } })
+    if (best.index) characters = [{ char: Array.from(engine.alphabet)[best.index - 1], confidence: 0.3, startFrame: best.frame, endFrame: best.frame + 1, alternatives: [] }]
+  }
+  if (!raised && words) {
+    const text = decodeLine(engine, logits, language, settings)
+    const spelled = text.characters.map((character) => character.char).join('')
+    if (spelled === text.text && Array.from(spelled).length === text.characters.length) {
+      const units = Array.from(spelled)
+      const known: Array<[number, number]> = []
+      for (let at = 0; at < units.length; at += 1) {
+        const from = at
+        while (at < units.length && /[\p{L}]/u.test(units[at])) at += 1
+        const word = units.slice(from, at).join('')
+        if (at - from >= 3 && wordIsKnown(language, word) && /\p{L}{3}/u.test(text.greedyText)) known.push([from, at])
+      }
+      if (known.some(([from, to]) => to - from >= 4)) {
+        const [first, last] = [known[0], known[known.length - 1]]
+        const [start, end] = [text.characters[first[0]].startFrame, text.characters[last[1] - 1].endFrame]
+        const space = (character: DecodedChar): DecodedChar => ({ ...character, char: ' ', confidence: 1, alternatives: [] })
+        const before = sure.filter((character) => character.endFrame <= start)
+        const after = sure.filter((character) => character.startFrame >= end)
+        const middle = text.characters.slice(first[0], last[1]).map((character) => ({ ...character, fixed: true }))
+        characters = [...before, ...(before.length ? [space(middle[0])] : []), ...middle, ...(after.length ? [space(after[0])] : []), ...after]
+      }
+    }
+  }
+  const spans = new Uint32Array(characters.flatMap((character) => [character.startFrame, character.endFrame]))
+  const found = inkSpanBoxes(image.packed, reference, style.penWidth, style.extraShear, style.scale, spans)
+  const unstretch = boxUnstretchFor(image)
+  return characters.map((character, index) => ({
+    char: character.char,
+    confidence: character.confidence,
+    alternatives: character.alternatives,
+    fixed: character.fixed,
+    box: Number.isFinite(found[index * 4])
+      ? { left: found[index * 4] * unstretch, top: found[index * 4 + 1], right: found[index * 4 + 2] * unstretch, bottom: found[index * 4 + 3] }
+      : null,
+  }))
 }
 
 /** `decoded` without repeated or edge spaces (a word gap and the model's own space can both appear). */
@@ -991,6 +1189,8 @@ export async function recognizeInk(
   const inferCallsBefore = inferCallCount
   const { lines: grouped, leftOut, reference } = await inkLinesToRead(
     strokes, sourceWidth, sourceHeight, gate, options.readEverything ? { words: true, drawing: true } : options.include)
+  const penPaths = strokes.filter((stroke) => stroke.points.length).map((stroke) => pagePath(stroke, sourceWidth, sourceHeight))
+  const pieced = isPieced(penPaths, penPaths.map((_, at) => at))
   const lines: InkLine[] = []
   let inferenceMs = 0
   let decodeMs = 0
@@ -1042,6 +1242,58 @@ export async function recognizeInk(
       continue
     }
     if (cacheKey) open = { key: cacheKey, before: lines.length, corner: packedCorner(packed), freeOfReference }
+    // The ink of the line by itself: what stands over, under and raised beside what.
+    const inkPaths = line.strokes.map((index) => pagePath(strokes[index], sourceWidth, sourceHeight))
+    const inkBoxes = line.strokes.map((index) => pageBox(strokes[index], sourceWidth, sourceHeight))
+    const inkMembers = line.strokes.map((_, at) => at)
+    const size = digitHeight(inkBoxes, inkMembers)
+    /** Letters in the known words of `text`, without the short ones and those the word model made of something else than was `read`. */
+    const wordLetters = (text: string, read = text) => inkWords(text).reduce((sum, word) => sum + ([...word].length >= 4 && wordIsKnown(language, word) && sharedLetters(word, read) >= 0.7 ? [...word].length : 0), 0)
+    const readAsFormula = async (leastLetters: number) => {
+      let [inference, decode] = [0, 0]
+      const formula = await readFormula(inkPaths, inkBoxes, inkMembers, size, async (members, raised) => {
+        const rowImage = renderLine(packStrokes(strokes, members.map((at) => line.strokes[at]), sourceWidth, sourceHeight), reference, style)
+        if (!rowImage) return []
+        const inferStarted = performance.now()
+        const row = await infer(rowImage, threads, usePersonalModel, !raised, gate, options.background)
+        inference += performance.now() - inferStarted
+        if (row.classes !== engine.classes) throw new Error('Das Handschriftmodell passt nicht zu seinem Manifest.')
+        const decodeStarted = performance.now()
+        const placed = rowReading(engine, row.logits, rowImage, reference, style, language, raised)
+        decode += performance.now() - decodeStarted
+        return placed
+      })
+      inferenceMs += inference
+      decodeMs += decode
+      const text = formula?.map((entry) => entry.char).join('') ?? ''
+      if (!formula || !text.trim() || wordLetters(text) < leastLetters) return false
+      const words = inkWords(text).filter((word) => [...word].length >= 2)
+      const seen = formula.filter((entry) => entry.char !== ' ')
+      const [left, across] = [line.minX, Math.max(1, line.maxX - line.minX)]
+      lines.push({
+        text,
+        greedyText: text,
+        alternatives: [],
+        confidence: Math.round((seen.reduce((sum, entry) => sum + entry.confidence, 0) / Math.max(1, seen.length)) * 100),
+        bbox: lineBox(line, sourceWidth, sourceHeight),
+        strokeIndexes: line.strokes,
+        characters: formula.map(({ char, confidence, alternatives, box }) => ({
+          char,
+          confidence: Math.round(confidence * 100),
+          start: box ? Math.max(0, Math.min(1, (box.left - left) / across)) : 0,
+          end: box ? Math.max(0, Math.min(1, (box.right - left) / across)) : 0,
+          bbox: box ? [box.left / sourceWidth, box.top / sourceHeight, (box.right - box.left) / sourceWidth, (box.bottom - box.top) / sourceHeight] : null,
+          alternatives: alternatives.map((alternative) => ({ char: alternative.char, confidence: Math.round(alternative.confidence * 100) })),
+        })),
+        words: words.length,
+        knownWords: words.filter((word) => wordIsKnown(language, word)).length,
+        language,
+        formula: true,
+      })
+      return true
+    }
+    const tellsSigns = !pieced && !options.debug
+    const formulaInk = tellsSigns ? formulaParts(inkPaths, inkBoxes, inkMembers, size).flatMap(partStrokes).length : 0
     const image = drawn
     if (!image) continue
     const inferenceStarted = performance.now()
@@ -1124,6 +1376,11 @@ export async function recognizeInk(
     }
     // A formula line (digits, operators, single-letter variables) is read without the language
     // model and the word heuristics: they turn `x = (5 + 3) / 2` into words (`X=Bt 3/2`).
+    // Two joined letters can look like a root. The words are read first, and a formula must not cost any of them.
+    if (formulaInk && await readAsFormula(wordLetters(decoded.text, decoded.greedyText))) continue
+    if (tellsSigns && (inkFormulaReading(decoded.greedyText)
+      || (!/\p{L}{4,}/u.test(decoded.greedyText) && inkSigns(inkPaths, inkBoxes, inkMembers, size, true).some((sign) => sign.char === '=')))
+      && await readAsFormula(0)) continue
     if (inkFormulaReading(decoded.greedyText)) {
       const formulaStarted = performance.now()
       const formula = decodeLine(engine, run.logits, language, { ...decoderForLanguage(engine.manifest.decoder, language), ...FORMULA_DECODER })
@@ -1783,9 +2040,31 @@ export async function recognizeInk(
       }
     }
     if (!decoded.text.trim()) continue
+    const signs = inkSigns(inkPaths, inkBoxes, inkMembers, size, false)
+    if (tellsSigns && (signs.length || /^.{0,4}[\d)>\]]/u.test(decoded.greedyText)) && decoded.characters.map((character) => character.char).join('') === decoded.text) {
+      // Signs that are plain to see in the ink stay, whatever the word model makes of them.
+      const plain = settleSigns(rowReading(engine, run.logits, image, reference, style, lineLanguage, false, false), size)
+      const spans = new Uint32Array(decoded.characters.flatMap((character) => [character.startFrame, character.endFrame]))
+      const found = stitched?.boxes ?? inkSpanBoxes(activeImage.packed, reference, activePenWidth, activeShear, activeScale, spans)
+      const unstretch = boxUnstretchFor(activeImage)
+      const own = decoded.characters.map((character, index) => ({
+        ...character,
+        box: Number.isFinite(found[index * 4]) ? { left: found[index * 4] * unstretch, top: found[index * 4 + 1], right: found[index * 4 + 2] * unstretch, bottom: found[index * 4 + 3] } : null,
+      }))
+      const signed = withInkSigns(own, plain, signs, (word) => wordIsKnown(lineLanguage, word))
+      if (signed) {
+        const [left, across] = [line.minX, Math.max(1, line.maxX - line.minX)]
+        const frame = (x: number) => Math.round(Math.max(0, Math.min(1, (x - left) / across)) * decoded.frames)
+        const characters = signed.map((entry) => ({ char: entry.char, confidence: entry.confidence, alternatives: entry.alternatives, startFrame: entry.box ? frame(entry.box.left) : 0, endFrame: entry.box ? frame(entry.box.right) : 0 }))
+        const boxes = Float64Array.from(signed.flatMap(({ box }) => (box ? [box.left / unstretch, box.top, box.right / unstretch, box.bottom] : [NaN, NaN, NaN, NaN])))
+        decoded = { ...decoded, characters, text: characters.map((character) => character.char).join('') }
+        stitched = { boxes }
+      }
+    }
     pushLine(decoded, activeImage, activePenWidth, activeShear, activeScale, stitched)
   }
   remember()
+  settleListNumbers(lines)
   options.onProgress?.(grouped.length, grouped.length)
   const words = lines.reduce((sum, line) => sum + line.words, 0)
   const knownWords = lines.reduce((sum, line) => sum + line.knownWords, 0)

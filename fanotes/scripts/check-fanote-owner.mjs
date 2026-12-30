@@ -240,6 +240,33 @@ test('the conflict copy: the same bytes under the name of their hash, once, and 
   })
 })
 
+test('a name that Windows cannot hold: the copy and the own name of the PDF are mapped again, and count as they are known elsewhere', async () => {
+  const entry = data.cases.find((item) => item.expect.outcome === 'unclear' && item.famd?.holds.includes('ink') && item.pdf && !item.pending)
+  const [{ text }] = entry.notes
+  for (const [stem, copyStem] of [['.fnw-Wer？', '.fnw-Wer？'], ['.fnw1-CON', 'CON']]) {
+    const taken = `${copyStem} (PDF).famd`
+    await withFiles({ [`${stem}.md`]: text, [`${stem}.pdf`]: fakePdf(64, 1), [`${stem}.famd`]: famdText(entry.famd), 'Wer? (PDF 2).famd': 'x', [taken]: 'x' }, async (root) => {
+      const owners = readerOf(root, {})
+      assert.equal((await owners.before('rename', `${stem}.md`)).follow, true)
+      const { createHash } = require('node:crypto')
+      const hash = createHash('sha256').update(famdText(entry.famd)).digest('hex')
+      const copies = (await readdir(root)).filter((name) => name.includes('(Konflikt'))
+      assert.deepEqual(copies, [`${copyStem} (Konflikt ${hash.slice(0, 8)}).famd`])
+      assert.equal(await owners.pdfNameFor(`${stem}.pdf`), `${copyStem} (PDF ${stem === '.fnw1-CON' ? 2 : 3}).pdf`)
+    })
+  }
+  // The PDF is an archive already, its handwriting still loose beside the note: the archive is found under the name it got.
+  for (const archive of ['CON (PDF).fanote', '.fnw1-CON (PDF).fanote', 'CONRAD.fanote']) await withFiles({ '.fnw1-CON.md': '# Notiz\n', '.fnw1-CON.famd': famdText({ text: '', holds: ['ink'] }), [archive]: 'x' }, async (root) => {
+    const at = (relative) => path.join(root, relative)
+    const owners = createFamdOwners({
+      namesIn: async () => readdir(root), statOf: async (relative) => lstat(at(relative)).catch((error) => { if (error.code === 'ENOENT') return null; throw error }),
+      readText: async (relative) => readFile(at(relative), 'utf8'), readBytes: async (relative) => readFile(at(relative)), archiveText: async () => null, pdfArchive: async () => true, writeNew: async () => assert.fail('no copy'),
+    })
+    const asked = await owners.ask('.fnw1-CON.md')
+    assert.equal(asked?.row.show === 'famd' || asked === null, archive === 'CONRAD.fanote', archive)
+  })
+})
+
 /** What the conversion and the importer do with these files: `note:<file>`, `pdf` (also: waits for its PDF) or `unclear`. */
 test('the importer and the conversion decide the same', async () => {
   for (const entry of data.cases) {

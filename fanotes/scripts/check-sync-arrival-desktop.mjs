@@ -94,6 +94,8 @@ const nodePhone = async () => {
   const status = () => ({ status: engine.getState().status, error: engine.getState().error })
   return {
     name: 'desktop engine in this process',
+    text: (file) => new TextDecoder().decode(files.get(file)?.bytes),
+    names: () => [...files.keys()],
     login: async () => { await engine.login(USER, PASSWORD); await engine.syncNow('manual') },
     add: async (list) => { for (const item of list) files.set(item.path, { bytes: new Uint8Array(fs.readFileSync(item.from)), mtimeMs: Date.now() }); void engine.syncNow('manual') },
     sync: async () => { await engine.syncNow('manual') },
@@ -136,6 +138,125 @@ try {
   const onDisk = (file) => [file, file.normalize('NFC'), file.normalize('NFD')].some((name) => fs.existsSync(path.join(profile.vault, name)))
   const errorOf = async () => (await phone.status().catch((error) => ({ error: String(error) }))).error ?? ''
 
+  if (process.env.FANOTES_TEST_WINDOWS_NAMES === '1') {
+    assert.equal(await page.evaluate(() => window.fanotes.platform), 'win32')
+    const file = 'Wo ist der Mond?.md'
+    const before = phone.names().filter((name) => name.endsWith('.md'))
+    const from = path.join(picks, 'moon')
+    fs.writeFileSync(from, '# Mond\n\nNacht am See\n')
+    await phone.add([{ path: file, from }])
+    await phone.sync()
+    const row = page.locator('.file-tree__entry-button', { hasText: 'Wo ist der Mond?' }).first()
+    const shot = async (name) => { if (process.env.ARRIVAL_SHOTS) await page.screenshot({ path: path.join(process.env.ARRIVAL_SHOTS, name + '.png') }) }
+    try {
+      await row.click({ timeout: 25000 })
+      await page.locator('.cm-content', { hasText: 'Nacht am See' }).first().click()
+      await page.keyboard.press('Control+End')
+      await page.keyboard.type(' Neue Zeile')
+      await page.keyboard.press('Control+s')
+      await until(async () => { await phone.sync(); return phone.text(file).includes('Neue Zeile') }, 'Windows edit under the original name', 35000, 750)
+      assert.deepEqual(phone.names().filter((name) => name.endsWith('.md')).sort(), [...before, file].sort())
+      // Pins, colours and the like are shared: they name the note as every device does, and nothing of another device goes.
+      const shared = (name) => JSON.parse(phone.text('.fanotes/' + name) || '{}')
+      const pins = '.fanotes/tree-pins.json'
+      const colors = '.fanotes/file-colors.json'
+      const other = 'Nur drüben?.md'
+      fs.writeFileSync(from + '.pins', JSON.stringify({ [other]: true, [file]: true }))
+      fs.writeFileSync(from + '.colors', JSON.stringify({ version: 1, colors: { [other]: '#00aa00' } }))
+      await phone.add([{ path: pins, from: from + '.pins' }, { path: colors, from: from + '.colors' }])
+      await phone.sync()
+      const pinned = (text) => page.locator('.file-tree__entry-button', { hasText: text }).first().locator('.file-tree__pin')
+      await pinned('Wo ist der Mond?').waitFor({ timeout: 25000 })
+      const action = async (label) => {
+        await row.click({ button: 'right' })
+        await page.getByRole('menuitem', { name: label, exact: true }).click()
+      }
+      await action('Nicht mehr oben anheften')
+      await until(async () => { await phone.sync(); return !(file in shared('tree-pins.json')) }, 'unpinned everywhere', 35000, 750)
+      assert.deepEqual(shared('tree-pins.json'), { [other]: true })
+      // Written before the pin, whose menu entry starts the sync.
+      const here = await row.getAttribute('data-path')
+      await page.evaluate((path) => window.fanotes.setFileColor(path, '#aa0000'), here)
+      await page.evaluate(async () => {
+        const profile = await window.fanotes.readToolbarProfiles()
+        await window.fanotes.writeToolbarProfiles({ ...profile, folders: { '.fnw-Fach？': { profile: 'x' } } })
+      })
+      // The window works with the names on this disk, the shared file with the original ones.
+      assert.deepEqual(Object.keys((await page.evaluate(() => window.fanotes.readToolbarProfiles())).folders), ['.fnw-Fach？'])
+      await action('Oben anheften')
+      await until(async () => { await phone.sync(); return file in shared('tree-pins.json') }, 'pinned everywhere', 35000, 750)
+      assert.deepEqual(shared('tree-pins.json'), { [other]: true, [file]: true })
+      await until(async () => { await phone.sync(); return shared('file-colors.json').colors[file] }, 'colour under the original name', 35000, 750)
+      assert.deepEqual(shared('file-colors.json').colors, { [other]: '#00aa00', [file]: '#aa0000' })
+      await until(async () => { await phone.sync(); return shared('toolbar.json').folders?.['Fach?'] }, 'toolbar folder under the original name', 35000, 750)
+      const seen = await page.evaluate(() => document.body.innerText + [...document.querySelectorAll('[title],[aria-label]')].map((node) => node.title + node.getAttribute('aria-label')).join(' '))
+      assert.ok(!seen.includes('.fnw'), seen.slice(Math.max(0, seen.indexOf('.fnw') - 80), seen.indexOf('.fnw') + 80))
+      await shot('edited')
+      await row.click({ button: 'right' })
+      await page.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).first().click()
+      const input = page.locator('.file-tree__rename-input')
+      assert.ok((await input.inputValue()).includes('Mond?'))
+      await input.fill('Nacht: Vollmond?')
+      await input.press('Enter')
+      const renamed = 'Nacht: Vollmond?.md'
+      await until(async () => {
+        await phone.sync()
+        return !phone.names().includes(file) && phone.text(renamed).includes('Neue Zeile')
+      }, 'rename from the Windows sidebar', 35000, 750)
+      await pinned('Nacht: Vollmond?').waitFor()
+      await until(async () => { await phone.sync(); return renamed in shared('tree-pins.json') && shared('file-colors.json').colors[renamed] }, 'pin and colour follow the rename', 35000, 750)
+      assert.deepEqual(shared('tree-pins.json'), { [other]: true, [renamed]: true })
+      assert.deepEqual(shared('file-colors.json').colors, { [other]: '#00aa00', [renamed]: '#aa0000' })
+      await shot('renamed')
+      const renamedRow = page.locator('.file-tree__entry-button', { hasText: 'Nacht: Vollmond?' }).first()
+      await renamedRow.click({ button: 'right' })
+      await page.locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).first().click()
+      await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
+      await renamedRow.waitFor({ state: 'hidden' })
+      await page.locator('.toast', { hasText: 'Papierkorb' }).locator('button', { hasText: 'Rückgängig' }).click()
+      await renamedRow.waitFor({ state: 'visible' })
+      await renamedRow.click()
+      await page.locator('.cm-content', { hasText: 'Neue Zeile' }).first().waitFor()
+      await phone.sync()
+      assert.deepEqual(phone.names().filter((name) => name.endsWith('.md')).sort(), [...before, renamed].sort())
+      await pinned('Nacht: Vollmond?').waitFor()
+      for (const name of phone.names().filter((item) => item.endsWith('.json'))) assert.ok(!phone.text(name).includes('.fnw') || name.startsWith('.fanotes/page-text/'), name)
+      await shot('restored')
+
+      // Through the app's own functions: a number goes on the original name, what is written into a note names the original one.
+      const small = path.join(picks, 'small')
+      fs.writeFileSync(small, '# Klein\n')
+      const picture = path.join(picks, 'picture.png')
+      fs.writeFileSync(picture, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
+      await phone.add([...['End./x.md', 'Ziel/End./y.md', 'Plan~2.md', 'Wo~3.md'].map((name) => ({ path: name, from: small })), { path: 'Bild?.png', from: picture }])
+      await until(async () => ['.fnw-End．/x.md', 'Ziel/.fnw-End．/y.md', '.fnw-Plan～2.md', '.fnw-Wo～3.md', '.fnw-Bild？.png'].every((name) => fs.existsSync(path.join(profile.vault, name))), 'the other names on this disk', 35000, 500)
+      const call = (name, ...args) => page.evaluate(([method, values]) => window.fanotes[method](...values), [name, args])
+      const texts = () => phone.names().filter((name) => name.endsWith('.md')).sort()
+      const beforeMove = texts()
+      const moved = await call('moveEntry', '.fnw-End．', 'Ziel')
+      assert.ok(moved && fs.existsSync(path.join(profile.vault, ...String(moved.relativePath ?? moved).split('/'), 'x.md')), JSON.stringify(moved))
+      const created = await call('createNote', '', 'Plan~2')
+      assert.match(created.relativePath, /^\.fnw-Plan～2 2\.md$/u)
+      const there = await call('moveEntry', '.fnw-Plan～2.md', 'Ziel')
+      const back = await call('moveEntry', String(there.relativePath ?? there), '', undefined, 'Plan~2.md')
+      assert.match(String(back.relativePath ?? back), /Plan[~～]2\.md$/u)
+      await call('writeNoteLinks', '.fnw-Wo～3.md', [{ id: 'nl-1', sourcePath: '.fnw-Wo～3.md', targetPath: 'Ziel.md', page: 1, x: 0.5, y: 0.5, style: 'symbol' }])
+      const pdf = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n'
+      const converted = await page.evaluate((text) => window.fanotes.importOfficeDocument('.fnw-Bild？.png', { pdf: new TextEncoder().encode(text) }), pdf)
+      const officeSource = await call('readOfficeSource', converted.pdfPath)
+      assert.deepEqual([officeSource.sourcePath, officeSource.missing], ['.fnw-Bild？.png', false])
+      assert.equal((await page.evaluate(() => window.fanotes.importOfficeDocument('.fnw-Bild？.png', { lookupOnly: true }))).pdfPath, converted.pdfPath)
+      const wanted = [...beforeMove.filter((name) => name !== 'End./x.md'), 'Ziel/End 2./x.md', 'Plan~2 2.md'].sort()
+      await until(async () => { await phone.sync(); return JSON.stringify(texts()) === JSON.stringify(wanted) }, 'the notes are everywhere under their new names', 45000, 750)
+      await until(async () => { await phone.sync(); return phone.names().some((name) => name.endsWith('.famd') && phone.text(name).includes('Bild?.png')) && phone.text('Wo~3.famd').includes('Wo~3.md') }, 'links in the notes name the original', 45000, 750)
+      for (const name of phone.names()) assert.ok(!/\.fnw/u.test(name) && (name.startsWith('.fanotes/page-text/') || !phone.text(name).includes('.fnw')), name)
+    } catch (error) {
+      await shot('missing')
+      throw error
+    }
+    console.log('Windows name, open and edit: ok')
+  }
+  if (process.env.FANOTES_TEST_WINDOWS_NAMES !== '1') {
   if (vaultFiles) {
     const note = path.join(picks, 'note')
     fs.writeFileSync(note, `# Notiz\n\n${'Text '.repeat(200)}\n`)
@@ -229,6 +350,7 @@ try {
     assert.deepEqual(late, [], 'every file stands in the tree in time')
   }
   console.log('sync arrival (desktop): ok')
+  }
 } finally {
   phone?.stop()
   await stop(app, browser)

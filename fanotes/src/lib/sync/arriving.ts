@@ -1,12 +1,12 @@
 // Which files that the sync is still bringing leave open whose `X.famd` is (docs/FANOTE_FORMAT.md 11.3): a text note and a PDF
 // have their name, here or on their way. The host keeps the list (SyncHostApi.arriving) and the app asks it before it shows or
 // writes handwriting of that name.
-import { extensionOfName, nameKey } from '../../../electron/famdOwner.mjs'
+import { extensionOfName, folderKey, nameKey } from '../../../electron/famdOwner.mjs'
 
 const TEXT = new Set(['.md', '.markdown', '.fanote'])
 const COUNTS = new Set([...TEXT, '.pdf', '.famd'])
 
-const groupOf = (path: string) => `${path.slice(0, path.lastIndexOf('/') + 1)}\0${nameKey(path)}`
+const groupOf = (path: string) => `${folderKey(path.slice(0, path.lastIndexOf('/') + 1))}\0${nameKey(path)}`
 
 /** Of `coming` (paths the pull still has to bring or remove) those that share their name with a PDF and a text note. */
 export const openNames = (coming: Iterable<string>, here: Iterable<string>): string[] => {

@@ -20,7 +20,7 @@ const MCP_RUNTIME_FILES = [
   // .fanote archives: read, and written with their version history.
   'fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs', 'replace-read.cjs', 'replace-read-worker.cjs', 'fanote-history.cjs', 'fanote-zip-pool.cjs', 'fanote-zip-worker.cjs', 'bitmap-png.cjs',
   // Every change keeps the version before it; linked folders are found like in the app.
-  'note-history.cjs', 'noteHistoryPolicy.mjs', 'folder-guard.cjs', 'entry-presence.cjs', 'folder-locations.cjs', 'entry-names.cjs',
+  'note-history.cjs', 'noteHistoryPolicy.mjs', 'folder-guard.cjs', 'entry-presence.cjs', 'folder-locations.cjs', 'entry-names.cjs', 'windowsNames.mjs',
 ]
 
 /** Copies the stdio server files to `<userData>/mcp`; returns the entry path, or '' when that failed. */

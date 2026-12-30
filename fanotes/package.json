@@ -307,6 +307,7 @@
     "check:recognition-bands": "node --experimental-strip-types scripts/check-recognition-bands.mjs",
     "check:teach-close": "node scripts/check-teach-close-electron.mjs",
     "check:convert-page": "node scripts/check-convert-page-responsive-electron.mjs",
+    "check:convert-school-page": "node scripts/check-convert-school-page-electron.mjs",
     "check:pdf-ocr-retry": "node scripts/check-pdf-ocr-retry.mjs",
     "check:recognition:fusion": "node scripts/check-recognition-fusion.mjs",
     "check:recognition-pin": "node scripts/check-recognition-pin.mjs",

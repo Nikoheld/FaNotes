@@ -152,7 +152,7 @@ const drawingSave = main.slice(main.indexOf('handle(IPC.saveDrawing'), main.inde
 const inkEmbed = drawingSave.slice(drawingSave.indexOf('queueFileWrite(famdTarget'))
 assert.ok(inkEmbed.indexOf('readOptionalNoteFile') > inkEmbed.indexOf('queueFileWrite(famdTarget'))
 const folderColors = main.slice(main.indexOf('async function readFolderColors'), main.indexOf('async function writeFolderColors'))
-assert.match(folderColors, /if \(error\?\.code === 'ENOENT'\) return new Map\(\)/u)
+assert.match(folderColors, /if \(error\?\.code === 'ENOENT'\) return new OriginalPathMap\(\)/u)
 assert.match(folderColors, /throw error/u)
 assert.doesNotMatch(folderColors, /return new Map\(\)\s*\}\s*$/u)
 const subjectBooks = main.slice(main.indexOf('async function readSubjectBooksFromVault'), main.indexOf('async function writeSubjectBooksToVault'))

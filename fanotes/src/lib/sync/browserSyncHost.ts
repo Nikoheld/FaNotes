@@ -230,7 +230,7 @@ export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
     if (worksheetId && vault.worksheets.has(worksheetId)) return encoder.encode(stableJson(vault.worksheets.get(worksheetId)))
     if (path === FOLDER_COLORS_PATH) return encoder.encode(folderColorsJson())
     if (path === SUBJECT_BOOKS_PATH) return encoder.encode(subjectBooksJson())
-    throw new Error(`„${path}“ gibt es im Browser-Vault nicht.`)
+    throw Object.assign(new Error(`„${path}“ gibt es im Browser-Vault nicht.`), { code: 'ENOENT' })
   }
 
   const write = async (path: string, bytes: Uint8Array, mtimeMs: number): Promise<SyncScanEntry> => {

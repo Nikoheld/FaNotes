@@ -43,11 +43,14 @@ const { openNames } = await vite.ssrLoadModule('/src/lib/sync/arriving.ts')
 const createHost = (id) => {
   const files = new Map(), state = new Map()
   let secrets = null, clock = 1_700_000_000_000
-  const directory = join(dataDirectory, `device-${id}`)
+  const directory = join(dataDirectory, `device-${id}`), folder = () => host.folder
   const list = createArrivingFiles({ directory: () => directory })
   const vaultId = createHash('sha256').update(directory).digest('hex').slice(0, 32)
   const host = {
-    files, list,
+    files, list, folder: 'S',
+    /** Another program gives the files of the folder the other spelling of their names. */
+    respell: (form) => { for (const [path, file] of [...files]) { files.delete(path); files.set(path.normalize(form), file) } },
+    onRefuse: () => undefined,
     /** What the app would be told about the folder at each write. */
     seen: [],
     refuse: null,
@@ -58,7 +61,8 @@ const createHost = (id) => {
     scan: async () => [...files].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })),
     read: async (path) => files.get(path).bytes,
     write: async (path, bytes, mtimeMs) => {
-      host.seen.push({ path, waits: list.namesIn(directory, 'S').sort() })
+      host.seen.push({ path, waits: list.namesIn(directory, folder()).sort() })
+      if (host.refuse === path) host.onRefuse()
       if (host.refuse === path) throw new Error('EIO: the drive does not answer')
       files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || (clock += 1000) })
       return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs }
@@ -70,14 +74,14 @@ const createHost = (id) => {
     writeState: async (vault, json) => { if (json === null) state.delete(vault); else state.set(vault, json) },
     readSecrets: async () => secrets,
     writeSecrets: async (json) => { secrets = json },
-    waiting: () => list.namesIn(directory, 'S').sort(),
-    afterRestart: () => createArrivingFiles({ directory: () => directory }).namesIn(directory, 'S').sort(),
+    waiting: () => list.namesIn(directory, folder()).sort(),
+    afterRestart: () => createArrivingFiles({ directory: () => directory }).namesIn(directory, folder()).sort(),
   }
   return host
 }
-const createEngine = (host, name) => {
+const createEngine = (host, name, platform = 'linux') => {
   const engine = new SyncEngine(new SyncApi(origin))
-  engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onRemoteNotice: () => undefined, vaultSync: () => true, setVaultSync: () => undefined })
+  engine.attach(host, { platform, deviceName: () => name, automatic: () => false, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onRemoteNotice: () => undefined, vaultSync: () => true, setVaultSync: () => undefined })
   return engine
 }
 
@@ -133,6 +137,67 @@ try {
   await B.syncNow()
   assert.equal(hostB.text('S/X.famd'), 'Handschrift, weiter geschrieben')
   assert.deepEqual(hostB.waiting(), [])
+
+  // Windows cannot hold "Wer?": the engine writes the three under a name of this disk, and the list has exactly that one.
+  for (const extension of ['md', 'pdf', 'famd']) hostA.put(`S/Wer?.${extension}`, `Wer ${extension}`)
+  await A.syncNow()
+  const hostW = createHost('w')
+  hostW.refuse = 'S/.fnw-Wer？.famd'
+  const W = createEngine(hostW, 'W', 'win32')
+  await W.start()
+  await W.login('owner@example.com', 'korrektes pferd batterie')
+  await W.syncNow().catch(() => undefined)
+  const mapped = hostW.seen.filter(({ path }) => path.includes('Wer'))
+  assert.deepEqual([...new Set(mapped.map(({ path }) => path))].sort(), ['S/.fnw-Wer？.famd', 'S/.fnw-Wer？.md', 'S/.fnw-Wer？.pdf'])
+  for (const { path, waits } of mapped) {
+    assert.ok(waits.includes('.fnw-Wer？.famd') && waits.includes(path.slice(2)), `${path}: on the list by its name on this disk`)
+    assert.ok(!waits.some((name) => name.includes('?')), 'not by the name on the server')
+  }
+  assert.ok(hostW.waiting().includes('.fnw-Wer？.famd'))
+  hostW.refuse = null
+  await W.syncNow()
+  await W.syncNow()
+  assert.equal(hostW.text('S/.fnw-Wer？.famd'), 'Wer famd')
+  assert.deepEqual(hostW.waiting(), [])
+  // A new version for the file that is here: the known one, no second name.
+  hostA.put('S/Wer?.famd', 'Wer famd, weiter')
+  await A.syncNow()
+  hostW.seen.length = 0
+  await W.syncNow()
+  assert.deepEqual(hostW.seen, [{ path: 'S/.fnw-Wer？.famd', waits: ['.fnw-Wer？.famd'] }])
+  assert.deepEqual(hostW.waiting(), [])
+
+  // The other Unicode form: the record follows the file during the pull, and the list names the file that is here. The folder
+  // is found in both forms.
+  const nfc = (name) => name.normalize('NFC'), nfd = (name) => name.normalize('NFD')
+  for (const extension of ['md', 'pdf', 'famd']) hostA.put(nfc(`Fächer/Prüfung.${extension}`), `Prüfung ${extension}`)
+  await A.syncNow()
+  await B.syncNow()
+  hostB.folder = nfc('Fächer')
+  hostB.respell('NFD')
+  hostA.put(nfc('Fächer/Prüfung.famd'), 'Prüfung famd, weiter')
+  await A.syncNow()
+  hostB.refuse = nfd('Fächer/Prüfung.famd')
+  hostB.seen.length = 0
+  await B.syncNow().catch(() => undefined)
+  assert.ok(hostB.seen.length, 'the file was tried')
+  for (const seen of hostB.seen) assert.deepEqual(seen, { path: nfd('Fächer/Prüfung.famd'), waits: [nfd('Prüfung.famd')] })
+  assert.deepEqual(hostB.waiting(), [nfd('Prüfung.famd')])
+  hostB.folder = nfd('Fächer')
+  assert.deepEqual(hostB.waiting(), [nfd('Prüfung.famd')], 'the folder in its other form')
+  // Its name changes back after the pull looked: the push finds it, and the list follows.
+  hostB.onRefuse = () => hostB.respell('NFC')
+  await B.syncNow().catch(() => undefined)
+  assert.equal(hostB.text(nfc('Fächer/Prüfung.famd')), 'Prüfung famd')
+  assert.deepEqual(hostB.waiting(), [nfc('Prüfung.famd')], 'the list follows the record')
+  hostB.refuse = null
+  await B.syncNow()
+  await B.syncNow()
+  assert.equal(hostB.text(nfc('Fächer/Prüfung.famd')), 'Prüfung famd, weiter')
+  assert.equal(hostB.text(nfd('Fächer/Prüfung.famd')), null, 'no second file')
+  assert.deepEqual(hostB.waiting(), [])
+  // A new file from elsewhere for a folder that is here in the other form counts with the PDF and the note there.
+  assert.deepEqual(openNames([nfc('Fächer/Prüfung.famd')], [nfd('Fächer/Prüfung.pdf'), nfd('Fächer/Prüfung.md')]), [nfc('Fächer/Prüfung.famd')])
   console.log('check-sync-famd-owner: ok')
 } finally {
   await vite.close()

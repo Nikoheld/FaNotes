@@ -138,13 +138,15 @@ await check('names Windows cannot hold, and names that differ only in case', asy
   shared.desktop.write('note.md', '# lower\n')
   await shared.desktop.sync()
   await nas.turns(3)
-  assert.deepEqual(nas.list(), ['Note.md'])
+  assert.deepEqual(nas.list(), ['.fnw-a：b.md', '.fnw1-note.md', 'Note.md'])
+  assert.equal(nas.read('.fnw-a：b.md'), '# colon\n')
+  assert.equal(nas.read('.fnw1-note.md'), '# lower\n')
   assert.equal(nas.read('Note.md'), '# upper\n')
   assert.deepEqual(await inAccount(shared), ['Note.md', 'a:b.md', 'note.md'])
-  assert.equal(nas.statusFile().notSynced.name, 2)
+  assert.equal(nas.statusFile().notSynced.name, undefined)
 })
 
-await check('a name Windows cannot hold stays reported after a restart, until it is renamed or deleted', async () => {
+await check('Windows names are editable after a restart and arrive from a pre-mapping state', async () => {
   const nas = await fresh()
   const reported = () => nas.current.engine.getState().failed.map((entry) => entry.path).sort()
   shared.desktop.write('a:b.md', '# colon\n')
@@ -152,22 +154,29 @@ await check('a name Windows cannot hold stays reported after a restart, until it
   shared.desktop.write('plain.md', '# plain\n')
   await shared.desktop.sync()
   await nas.turns()
-  assert.deepEqual(reported(), ['a:b.md', 'c?d.md'])
-  // What the desktop app shows comes from the same list: it is there right after the start, before any sync.
-  await nas.restart()
-  assert.deepEqual(reported(), ['a:b.md', 'c?d.md'])
-  await nas.turns()
-  assert.equal(nas.statusFile().notSynced.name, 2)
-  // A state from before the list was saved: the pull is past both notes, the look at the whole account finds them.
-  const file = fs.readdirSync(nas.config.stateDir, { recursive: true }).map((name) => path.join(nas.config.stateDir, name))
-    .find((name) => { try { return 'unsupported' in JSON.parse(fs.readFileSync(name, 'utf8')) } catch { return false } })
-  assert.ok(file, 'the sync state holds the list')
-  const { unsupported: _list, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'))
-  fs.writeFileSync(file, JSON.stringify(older))
-  await nas.restart()
   assert.deepEqual(reported(), [])
+  assert.equal(nas.read('.fnw-c？d.md'), '# question\n')
+  // Old cursor, with one saved refusal and one older than the bounded list.
+  const file = fs.readdirSync(nas.config.stateDir, { recursive: true }).map((name) => path.join(nas.config.stateDir, name))
+    .find((name) => { try { return JSON.parse(fs.readFileSync(name, 'utf8')).windowsMapped } catch { return false } })
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'))
+  delete state.windowsMapped
+  state.unsupported = [{ id: state.files['.fnw-c？d.md'].id, path: 'c?d.md' }]
+  for (const name of ['.fnw-c？d.md', '.fnw-a：b.md']) {
+    nas.remove(name)
+    delete state.files[name]
+  }
+  fs.writeFileSync(file, JSON.stringify(state))
+  await nas.restart()
   await nas.turns()
-  assert.deepEqual(reported(), ['a:b.md', 'c?d.md'])
+  assert.deepEqual(reported(), [])
+  assert.equal(nas.read('.fnw-c？d.md'), '# question\n')
+  assert.equal(nas.read('.fnw-a：b.md'), '# colon\n')
+  await nas.restart()
+  nas.write('.fnw-c？d.md', '# question after restart\n')
+  await nas.turns(3)
+  assert.deepEqual(await inAccount(shared), ['a:b.md', 'c?d.md', 'plain.md'])
+  assert.equal(shared.desktop.read('c?d.md'), '# question after restart\n')
   // Renamed on another device to a name that works, and deleted there.
   shared.desktop.write('a b.md', '# colon\n')
   await shared.desktop.removeNote('a:b.md')

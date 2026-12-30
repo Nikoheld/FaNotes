@@ -10,6 +10,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { folderKey } = require('./famdOwner.mjs')
 
 const MOST = 200_000
 const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 32)
@@ -30,8 +31,8 @@ function createArrivingFiles({ directory }) {
     of: (root) => (root ? [...read(vaultIdOf(root))] : []),
     namesIn(root, dir) {
       if (!root) return []
-      const prefix = dir ? `${dir}/` : ''
-      return read(vaultIdOf(root)).filter((name) => name.startsWith(prefix) && !name.slice(prefix.length).includes('/')).map((name) => name.slice(prefix.length))
+      const key = folderKey(dir)
+      return read(vaultIdOf(root)).filter((name) => folderKey(name.slice(0, Math.max(0, name.lastIndexOf('/')))) === key).map((name) => name.slice(name.lastIndexOf('/') + 1))
     },
     async set(vaultId, list) {
       if (typeof vaultId !== 'string' || !/^[0-9a-f]{32}$/u.test(vaultId) || !isList(list)) throw new Error('Invalid list of arriving files.')

@@ -1,3 +1,4 @@
+import { hiddenEntry, originalName } from '../../../electron/windowsNames.mjs'
 /**
  * Browser-side extraction for the document index: note text, handwriting
  * transcripts, worksheets, PDF annotations, PDF text layers and local OCR of
@@ -43,7 +44,7 @@ const extensionOf = (name: string) => {
   return dot > 0 ? name.slice(dot + 1).toLocaleLowerCase('en-US') : ''
 }
 const stemOf = (path: string) => path.replace(/\.[^./]+$/u, '')
-const titleOf = (path: string) => (path.split('/').pop() ?? path).replace(/\.[^.]+$/u, '')
+const titleOf = (path: string) => originalName(path.split('/').pop() ?? path).replace(/\.[^.]+$/u, '')
 
 /**
  * Searchable documents of the current vault. Dot folders (`.fanotes` data,
@@ -54,7 +55,7 @@ export const listSearchDocuments = (tree: VaultEntry[], storyStamp?: (path: stri
   const files = new Map<string, VaultEntry>()
   const walk = (entries: VaultEntry[] | undefined) => {
     for (const entry of entries ?? []) {
-      if (!entry?.name || entry.name.startsWith('.')) continue
+      if (!entry?.name || hiddenEntry(entry.name)) continue
       if (entry.kind === 'folder') walk(entry.children)
       else files.set(entry.relativePath, entry)
     }

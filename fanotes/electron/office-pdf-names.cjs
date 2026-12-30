@@ -1,6 +1,6 @@
 'use strict'
 
-const keyOf = (name) => String(name).normalize('NFC').toLocaleLowerCase('de-DE')
+const { nameTaken } = require('./note-companions.cjs')
 
 /**
  * True when a legacy (plain `.pdf`) conversion result called `candidate` must pick another name: the
@@ -9,9 +9,9 @@ const keyOf = (name) => String(name).normalize('NFC').toLocaleLowerCase('de-DE')
  */
 const legacyOfficePdfNameTaken = (candidate, occupied, stemGroupTaken, fanoteExtension = '.fanote') => {
   const stem = String(candidate).slice(0, -'.pdf'.length)
-  return occupied.has(keyOf(candidate))
-    || occupied.has(keyOf(`${stem}.famd`))
-    || occupied.has(keyOf(`${stem}${fanoteExtension}`))
+  return nameTaken(candidate, occupied)
+    || nameTaken(`${stem}.famd`, occupied)
+    || nameTaken(`${stem}${fanoteExtension}`, occupied)
     || stemGroupTaken(candidate, occupied)
 }
 

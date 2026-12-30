@@ -16,6 +16,7 @@
  */
 
 import { conflictFamdName, extensionOfName, famdOwner, nameKey, ownerAsked, ownPdfName, readFamdFacts, rowOf, typedText } from './famdOwner.mjs'
+import { changedName, originalName } from './windowsNames.mjs'
 
 const TEXT = ['.md', '.markdown']
 const ASKED = [...TEXT, '.pdf', '.famd', '.fanote']
@@ -61,7 +62,10 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     const key = nameKey(name)
     const listed = await namesIn(dir)
     const names = new Set(listed.filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other))))
-    const converted = [...new Set(listed)].filter((other) => extensionOfName(other) === '.fanote' && nameKey(other).startsWith(key) && PDF_LABEL.test(nameKey(other).slice(key.length))).sort()
+    // By the original names: with the label a name may no longer have to be mapped for Windows (`.fnw1-CON.md`, `CON (PDF).fanote`).
+    const whole = nameKey(originalName(name))
+    const labelOf = (other) => { const otherKey = nameKey(originalName(other)); return otherKey.startsWith(whole) ? otherKey.slice(whole.length) : null }
+    const converted = [...new Set(listed)].filter((other) => extensionOfName(other) === '.fanote' && PDF_LABEL.test(labelOf(other) ?? 'x')).sort()
     const stem = name.slice(0, -extensionOfName(name).length)
     await Promise.all([...TEXT, '.pdf'].map(async (extension) => {
       const usual = `${stem}${extension}`
@@ -177,9 +181,8 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     const hash = await sha256(bytes)
     if (own.get(famdPath) === hash) return null
     const { name } = partsOf(famdPath)
-    const stem = name.slice(0, -'.famd'.length)
     for (const whole of [false, true]) {
-      const copy = join(dir, conflictFamdName(stem, hash, whole))
+      const copy = join(dir, changedName(name, (original) => conflictFamdName(original.slice(0, -'.famd'.length), hash, whole)))
       await writeNew(copy, bytes).catch((error) => { if (error?.code !== 'EEXIST') throw error })
       if (sameBytes(await readBytes(copy), bytes)) return copy
     }
@@ -217,9 +220,10 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
   /** The free name for "Give the PDF its own name", or null when nothing is in the way of it (any more). */
   const pdfNameFor = async (pdfRelative) => {
     const { dir, name } = partsOf(pdfRelative)
-    const taken = new Set((await namesIn(dir)).filter((other) => ASKED.includes(extensionOfName(other))).map(nameKey))
-    for (const other of pendingIn(dir)) taken.add(nameKey(other))
-    return ownPdfName(name, taken)
+    // As on this disk, and as the other devices know them.
+    const taken = new Set([...(await namesIn(dir)).filter((other) => ASKED.includes(extensionOfName(other))), ...pendingIn(dir)].flatMap((other) => [nameKey(other), nameKey(originalName(other))]))
+    const free = ownPdfName(originalName(name), taken)
+    return free === null ? null : changedName(name, () => free)
   }
 
   return { ask, before, isPlain, keepCopy, pdfNameFor, saved, wrote }
