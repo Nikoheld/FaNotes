@@ -440,6 +440,11 @@ private fun clampWidth(value: Double?): Double {
     return number.coerceIn(0.12, 0.92)
 }
 
+/** A place as this client writes one: what [sanitizeNoteTextField] would leave alone. */
+internal fun noteTextFieldPlaceValid(field: NoteTextField): Boolean =
+    field.page == clampPage(field.page) && field.x in 0.0..1.0 && field.y in 0.0..1.0 && field.width == clampWidth(field.width) &&
+        (field.aspect == null || field.aspect in 0.05..200.0)
+
 private fun clampPage(value: Int?): Int = if (value != null && value in 1..10_000) value else 1
 
 private fun clampFontSize(value: Int?): Int = if (value != null && value in 10..48) value else NOTE_TEXT_FIELD_FONT
