@@ -90,8 +90,9 @@ export class UnsavedInk<Page extends UnsavedPage> {
     entry.state = 'apart'
     entry.page = { ...entry.page, why }
     entry.stored = false
-    void this.keep(entry)
+    const stored = this.keep(entry)
     this.host.onChange(this.host.pathOf(entry.page))
+    return stored
   }
 
   /**
@@ -175,7 +176,8 @@ export class UnsavedInk<Page extends UnsavedPage> {
         if (!this.entries.includes(entry)) continue
         entry.tries += 1
         entry.stuck = isUnreadableSidePages(error)
-        if (isAnotherNote(error)) this.setApart(entry.key, apartWhy(error))
+        // The close report replaces this recovery batch. A keep arriving after the report would store the same page twice.
+        if (isAnotherNote(error)) await this.setApart(entry.key, apartWhy(error))
         else if (!entry.stored) await this.keep(entry)
         continue
       }
