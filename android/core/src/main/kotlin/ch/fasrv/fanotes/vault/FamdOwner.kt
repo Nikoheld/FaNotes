@@ -139,9 +139,10 @@ private fun isTypedArchive(io: VaultIo, path: String): Boolean =
  * The files of the name of [path] (any file of the name, existing or not) and whose its `.famd` is. [awaited] are vault
  * paths that are on their way (a download that waits); a write that was cut off counts too. With [onlyAsked], null where
  * 11.3 does not ask: no text note has the name of a PDF or of a `.famd` made on a PDF. Then nothing is read but, for a
- * text note with a `.famd` and no PDF, that file (only it says whether it was made on one).
+ * text note with a `.famd` and no PDF, that file (only it says whether it was made on one). A page layout says so too where
+ * [layoutAsks]; a share asks as the computer and the web app do, by the `pdfFrame` alone.
  */
-internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = emptyList(), onlyAsked: Boolean = false): FamdName? {
+internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = emptyList(), onlyAsked: Boolean = false, layoutAsks: Boolean = false): FamdName? {
     val normalized = path.trim('/')
     val folder = parentOf(normalized)
     val key = stemKey(normalized)
@@ -174,7 +175,7 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
         if (named.isEmpty() && coming.none { extensionOf(it) in TEXT_ENDINGS }) return null
         if (pdf == null && !pdfAwaited) {
             if (famd == null || named.none { extensionOf(it) != FANOTE_EXTENSION }) return null
-            val made = runCatching { famdFacts(io, famd).let { it.pdfFrame || it.pdfLayout } }.getOrDefault(false)
+            val made = runCatching { famdFacts(io, famd).let { it.pdfFrame || layoutAsks && it.pdfLayout } }.getOrDefault(false)
             if (!made) return null
         }
     }
@@ -219,6 +220,10 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     if (facts.pdfLayout) return pdfGets(9)
     return unclear(10)
 }
+
+/** [text] without the lines that name a drawing, but for those in [keep]. As it is when there is none to take out. */
+internal fun withoutInkLines(text: String, keep: Collection<String>): String =
+    if (inkLines(text).all { it in keep }) text else INK_LINES.replace(text) { if (it.groupValues[1] in keep) it.value else "" }.trimEnd()
 
 /** The bytes [famd] name the drawing the text [note] names: the claim of 11.3 step 3, without a look at any other file. */
 internal fun plainlyClaimedBy(note: ByteArray?, famd: ByteArray): Boolean {

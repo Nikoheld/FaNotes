@@ -6,6 +6,7 @@ import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.vault.*
 import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
 import java.nio.file.Files
@@ -22,8 +23,14 @@ class PdfInkConversionTest {
     private val now = "2026-12-28T08:00:00.000Z"
     private val pw = "korrektes Pferd Batterie Äpfel"
     private val pdf = "%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n".toByteArray()
-    @BeforeAll fun up() { check(DesktopDriver.unavailableReason() == null); temp = Files.createTempDirectory("pdf-ink-conversion"); driver = DesktopDriver.start() }
-    @AfterAll fun down() { driver.close(); temp.toFile().deleteRecursively() }
+    @BeforeAll fun up() {
+        // As the other tests with the real server: skipped where it cannot run, red where it has to.
+        val missing = DesktopDriver.unavailableReason()
+        if (missing != null && System.getenv("FANOTES_CROSS_SYNC") == "required") throw AssertionError("cannot run: $missing")
+        assumeTrue(missing == null, "skipped: $missing")
+        temp = Files.createTempDirectory("pdf-ink-conversion"); driver = DesktopDriver.start()
+    }
+    @AfterAll fun down() { if (::driver.isInitialized) driver.close(); if (::temp.isInitialized) temp.toFile().deleteRecursively() }
 
     private fun famd(text: String, ids: Collection<String>, layout: Boolean = false, frame: Boolean = false): ByteArray {
         val payload = emptyFamdPayload(now)
