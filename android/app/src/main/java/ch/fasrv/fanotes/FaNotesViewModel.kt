@@ -207,6 +207,11 @@ private const val MANAGED_RETRY_MAX_MS = 300_000L
 /** How long a change of the folder waits for the saves that run (a folder on a network drive may not answer). */
 private const val SWITCH_WAIT_MS = 15_000L
 /** Shown when a save fails for a reason that has no friendlier text. */
+/** How long somebody waits for a picture's record before it is said, and how often it is said again. */
+private const val SHEET_WAIT_MS = 3_000L
+private const val SHEET_WAIT_AGAIN_MS = 15_000L
+internal const val SHEET_WAITS_NOTICE = "Der Platz eines Bildes wird noch gespeichert, aber der Speicher antwortet nicht. So lange bleibt die Notiz offen."
+
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
 internal const val PHOTO_IMPOSSIBLE_NOTICE = "Das Foto kann nicht aufgenommen werden. Schaffe zuerst Speicherplatz."
 private const val PHOTO_WAITS_NOTICE = "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist."
@@ -4216,10 +4221,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun <T> writingSheets(work: (ch.fasrv.fanotes.vault.VaultIo) -> T): T {
         val home = graph.boundVault()
-        val ticket = diskWrites.begin()
         sheetWrites += 1
         return withContext(kotlinx.coroutines.NonCancellable) {
             worksheetBoxMutex.withLock {
+                // Only from here on: the lock is handed over on the main thread, which stands still while it waits for the disk.
+                val ticket = diskWrites.begin()
                 try {
                     withContext(Dispatchers.IO) { try { work(home.io) } finally { ticket.end() } }
                 } finally {
@@ -4231,9 +4237,22 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Whoever leaves or reads a note waits for its picture records first. */
+    /** Whoever leaves or reads a note waits for its picture records first. A storage that does not answer is said, again and again. */
     private suspend fun sheetsWritten() {
-        while (sheetWrites > 0) worksheetBoxMutex.withLock { }
+        if (sheetWrites == 0) return
+        val notice = viewModelScope.launch {
+            kotlinx.coroutines.delay(SHEET_WAIT_MS)
+            while (true) {
+                message.value = SHEET_WAITS_NOTICE
+                kotlinx.coroutines.delay(SHEET_WAIT_AGAIN_MS)
+            }
+        }
+        try {
+            while (sheetWrites > 0) worksheetBoxMutex.withLock { }
+        } finally {
+            notice.cancel()
+            if (message.value == SHEET_WAITS_NOTICE) message.value = null
+        }
     }
 
     private fun sheetNotWritten(error: Exception) {
