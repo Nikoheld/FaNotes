@@ -140,6 +140,45 @@ class PdfInkTypingTest {
         }
     }
 
+    /** The desktop pastes a picture on a PDF as a line in the body of `X.famd`. With nothing else in it, the file is still kept once. */
+    @Test
+    fun aPictureAloneOnThePdfIsKeptToo() {
+        val id = "0b9f1c1e-1111-4222-8333-444455556666"
+        val line = "<!-- fanotes-worksheet:$id -->\n"
+        for (record in records.keys) for (how in listOf("type", "draw", "box")) {
+            val what = "$record, $how"
+            val payload = emptyFamdPayload(now)
+            val pin = if (record == "no record") "" else ""","pdfLayout":{"column":760,"top":20,"gap":14,"border":1}"""
+            payload.fields["ink"] = parseJson("""{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now"$pin,"strokes":[]}""")
+            payload.fields["worksheets"] = parseJson("""["$id"]""")
+            if (record == "pdfFrame") payload.fields["pdfFrame"] = parseJson("2")
+            val before = serializeFamd(line, payload).encodeToByteArray()
+            assertTrue(line in before.decodeToString(), what)
+            val disk = shared(before)
+            val store = NoteStore(disk)
+            repeat(2) {
+                when (how) {
+                    "type" -> store.type("$typed$it")
+                    "draw" -> store.draw()
+                    else -> store.readNote("X.md").let { open ->
+                        store.save(open, open.document, open.markdown, now, guardDisk = true, payloadPatch = { patched ->
+                            patched.fields["textFields"] = parseJson("""[{"id":"box-1","page":1,"x":0.1,"y":0.${it + 4},"width":0.3,"text":"Kern","fontSize":16}]""")
+                        })
+                    }
+                }
+            }
+            if (how == "type") {
+                assertEquals(emptyList(), disk.copies(), what)
+                assertContentEquals(before, disk.read("X.famd"), what)
+            } else {
+                assertEquals(1, disk.copies().size, what)
+                assertContentEquals(before, disk.read(disk.copies().single()), what)
+                val read = store.readNote("X.md")
+                assertEquals(if (how == "draw") 2 else 1, if (how == "draw") read.document.strokes.size else read.payload.array("textFields")!!.items.size, what)
+            }
+        }
+    }
+
     /** A box is no text: it goes into the file, after the copy. Boxes handed in unchanged with the next words are no change. */
     @Test
     fun aBoxInTheNoteIsSavedAfterTheCopy() {

@@ -42,7 +42,7 @@ internal class FamdName(
     val awaited: Boolean,
     val pdfAwaited: Boolean,
     val answer: FamdOwner,
-    /** The `.famd` holds handwriting, boxes, highlights, annotations or links. */
+    /** The `.famd` holds handwriting, boxes, highlights, annotations, links or pasted pictures. */
     val holdsMarks: Boolean,
 ) {
     /** Converting and importing leave all files of the name as they are. */
@@ -122,7 +122,8 @@ private fun famdFacts(io: VaultIo, path: String): FamdFacts = readable(path) {
         ids = inkLines(text) + listOfNotNull(ink?.string("id")),
         pdfFrame = ch.fasrv.fanotes.ink.pdfFrameMarker(payload) != null,
         pdfLayout = ink?.get("pdfLayout") is JsonValue.Obj,
-        marks = documentHasMarks(famd.document) || filled("textFields") || filled("noteLinks") || annotations || PDF_MARKS_COMMENT in text,
+        marks = documentHasMarks(famd.document) || filled("textFields") || filled("noteLinks") || annotations || PDF_MARKS_COMMENT in text ||
+            ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(text).isNotEmpty(),
     )
 }
 
