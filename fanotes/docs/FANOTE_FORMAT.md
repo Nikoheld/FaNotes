@@ -1126,8 +1126,7 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    moves, deletes, trashes, duplicates or shares it (`companionOwnerOf` and `foreignCompanion` in
    `electron/fanote-import.cjs`, `famdOwner` on Android, and the same in the web app). The answer is a text note, the PDF,
    or unclear. The PDF gets the file only on positive evidence; in doubt the text note keeps it. Cases as data:
-   `scripts/fixtures/famd-owner-cases.json`, the same for all apps. Where the desktop and the web app do not yet answer as
-   that list says, their answers are in `famd-owner-cases-desktop.json`. **Built in part on Android:** shares ask it (2.5),
+   `scripts/fixtures/famd-owner-cases.json`, one list for all apps. **Built in part on Android:** shares ask it (2.5),
    the conversion, the operations of 11.6 on the files (rename, move, delete, trash, duplicate) and the saves of a text
    note: its text goes into `X.md` alone while `X.famd` is not its own, and a stroke makes the copy first. Showing and
    writing on the PDF do not ask there yet, nor does the first stroke in a note whose `X.famd` is the PDF's stop (it makes
@@ -1156,7 +1155,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
       other: **unclear**. Typing into `X.md` used to write its text and ink line into the PDF's file, so the claim proves
       nothing there. The note that claims it takes it along with a copy first (11.6). Without `X.pdf` the claim holds: a
       note that was brought back alone does not wait for ever. A claim on a file of a newer format counts as such a
-      contradiction beside the PDF, since what the file says of the PDF cannot be read.
+      contradiction beside the PDF, since what the file says of the PDF cannot be read. Without `X.pdf` the desktop and
+      the web app say **unclear** also where a step gives a file of a newer format to a note; what may be done with it
+      is the same row of 11.6 either way.
    4. There is no text note: the **PDF**; without `X.pdf` the `.famd` is a note of its own.
    5. It has a `pdfFrame`, and no typed text of its own or no `X.pdf` here: the **PDF**.
    6. There is no `X.pdf`, and it has no `ink.pdfLayout`: the first **note**. With one it is as with the PDF here (steps 7
@@ -1639,7 +1640,8 @@ claims the file and has such a copy beside it goes on writing without another on
 
 **A file of a later version** (a schema above `fanotes-famd-v2`, or a header line this version does not know) says nothing
 here. Nobody writes over it, on no path. Beside a text note it is handled as a damaged one: the text goes into the `.md`
-alone, the file goes along byte for byte, and its name is not converted.
+alone, the file goes along byte for byte, and its name is not converted. The note is not duplicated, for the file would have to be
+copied into the duplicate.
 
 **What a note may not keep is said, never dropped.** Where a note takes no ink, everything that would go into its `X.famd` is refused
 with a sentence before it begins (a stroke, a text box, a link, a section, pasted ink, inserted handwriting), and what was begun
@@ -1721,6 +1723,7 @@ and the conversion list an unclear name with the last sentence below.
 | Button | Dem PDF einen eigenen Namen geben | Give the PDF its own name |
 | Sharing, `X.famd` is damaged | Die Handschrift dieser Notiz ist beschädigt. Darum wird nichts geteilt. | The handwriting of this note is damaged, so nothing is shared. |
 | Sharing, `X.famd` is of a newer format | Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird nichts geteilt. | The handwriting of this note is from a newer version of the app, so nothing is shared. |
+| Duplicating, `X.famd` is of a newer format | Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird die Notiz nicht dupliziert. | The handwriting of this note is from a newer version of the app, so the note is not duplicated. |
 | Sharing, the note claims a file made on the PDF | Es ist nicht sicher, ob die Handschrift zu dieser Notiz oder zum PDF mit demselben Namen gehört. Darum wird nichts geteilt. | It is not certain whether the handwriting belongs to this note or to the PDF with the same name, so nothing is shared. |
 | Sharing, the link shows the note's own handwriting | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da. Der Link zeigt sie weiter und bleibt, wie er ist. | The handwriting of this note is not on this device. The link still shows it and stays as it is. |
 | Sharing, else, the note has an ink line and the answer is the PDF | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da und fehlt im Link. Unter ihrem Namen liegt die Handschrift des PDFs. | The handwriting of this note is not on this device and is missing in the link. The handwriting under its name is the PDF's. |

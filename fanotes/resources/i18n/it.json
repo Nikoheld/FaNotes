@@ -2707,6 +2707,8 @@
   "Die Gruppe heißt": "Il gruppo si chiama",
   "Die Handschrift ändert sich noch – bitte kurz warten und erneut speichern.": "La scrittura a mano sta ancora cambiando – attendi un attimo e salva di nuovo.",
   "Die Handschrift dieser Notiz ist nicht geladen. Sie lässt sich so nur lesen.": "La scrittura a mano di questa nota non è caricata. Per ora la nota si può solo leggere.",
+  "Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird die Notiz nicht dupliziert.": "La scrittura a mano di questa nota proviene da una versione più recente dell’app, quindi la nota non viene duplicata.",
+  "Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird nichts geteilt.": "La scrittura a mano di questa nota proviene da una versione più recente dell’app, quindi non viene condiviso nulla.",
   "Die Handschrift dieser Version lässt sich hier nicht einsetzen. Es wurde nichts überschrieben.": "La scrittura a mano di questa versione non si può inserire qui. Non è stato sovrascritto nulla.",
   "Die Handschrift in „{p1}“ ist jetzt gespeichert.": "La scrittura a mano in «{p1}» è ora salvata.",
   "Die Handschrift in „{p1}“ ist noch nicht gespeichert – neuer Versuch folgt.": "La scrittura a mano in «{p1}» non è ancora salvata – nuovo tentativo in corso.",
