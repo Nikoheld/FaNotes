@@ -914,6 +914,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val saves = ch.fasrv.fanotes.desk.savesBeforeOpen(replacesChangedFile)
                 // The same note again is only read once its work is in the file: a recovery copy would be left behind.
                 if (saves) if (open.value?.path == path) saveNow() else saveToLeave()
+                sheetsWritten()
                 val leaving = open.value?.path
                 val revision = editRevision
                 val read = withContext(noteIo) { hold.take(); readForPane(path, shown = leaving == path) }
@@ -2427,6 +2428,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * fresh copy with all of the work is stored, it may be left. Throws when the note has to stay.
      */
     private suspend fun saveToLeave() {
+        sheetsWritten()
         try {
             saveNow()
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -3051,6 +3053,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun flushSplitNow() {
+        sheetsWritten()
         splitSaveJob?.cancel()
         splitSaveGeneration += 1
         var rounds = 0
@@ -3623,7 +3626,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         saveMutex.withLock {
                             splitSaveMutex.withLock {
                                 // An edit made while the note was written: write it first, then try again.
-                                if (dirty || splitUnsaved.value || queuedListSaves > 0) return@withLock false
+                                if (dirty || splitUnsaved.value || queuedListSaves > 0 || sheetWrites > 0) return@withLock false
                                 // An edit that no storage takes would be gone with the screen.
                                 if (homeworkCopy.onlyOnScreen() || calendarCopy.onlyOnScreen()) return@withLock null
                                 saveJob?.cancel()
@@ -4203,19 +4206,58 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         writeSheetPlacements(changes, sheets.associate { it.id to it.aspect })
     }
 
+    /** Writes of picture records that run or wait for [worksheetBoxMutex]. Main thread only. */
+    private var sheetWrites = 0
+
+    /**
+     * Runs [work] on the picture records of the folder open now, after those asked for before (the lock is first come,
+     * first served). Never cancelled: the place is on show already. [worksheetBoxMutex] cannot be taken twice, so
+     * nothing that holds it may call this.
+     */
+    private suspend fun <T> writingSheets(work: (ch.fasrv.fanotes.vault.VaultIo) -> T): T {
+        val home = graph.boundVault()
+        val ticket = diskWrites.begin()
+        sheetWrites += 1
+        return withContext(kotlinx.coroutines.NonCancellable) {
+            worksheetBoxMutex.withLock {
+                try {
+                    withContext(Dispatchers.IO) { try { work(home.io) } finally { ticket.end() } }
+                } finally {
+                    ticket.end()
+                    sheetWrites -= 1
+                    graph.engine.notifyLocalChange()
+                }
+            }
+        }
+    }
+
+    /** Whoever leaves or reads a note waits for its picture records first. */
+    private suspend fun sheetsWritten() {
+        while (sheetWrites > 0) worksheetBoxMutex.withLock { }
+    }
+
+    private fun sheetNotWritten(error: Exception) {
+        message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Der Platz eines Bildes konnte nicht gespeichert werden.")
+    }
+
     private fun writeSheetPlacements(changes: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>, aspects: Map<String, Double?>) {
         viewModelScope.launch {
-            // One after the other: an older place written late would stay in the record.
-            worksheetBoxMutex.withLock { withContext(Dispatchers.IO) {
-                for ((id, next) in changes) {
-                    val path = ".fanotes/worksheets/$id.json"
-                    val root = graph.vault.read(path)?.decodeToString()?.let { parseJson(it) } as? JsonValue.Obj ?: continue
-                    ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: aspects[id])
-                    root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
-                    graph.vault.write(path, root.stringify().encodeToByteArray())
+            val failed = writingSheets { io ->
+                // One record that cannot be written keeps none of the others back.
+                changes.mapNotNull { (id, next) ->
+                    try {
+                        val path = ".fanotes/worksheets/$id.json"
+                        val root = io.read(path)?.decodeToString()?.let { parseJson(it) } as? JsonValue.Obj ?: return@mapNotNull null
+                        ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: aspects[id])
+                        root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
+                        io.write(path, root.stringify().encodeToByteArray())
+                        null
+                    } catch (error: Exception) {
+                        error
+                    }
                 }
-            } }
-            graph.engine.notifyLocalChange()
+            }
+            failed.firstOrNull()?.let(::sheetNotWritten)
         }
     }
 
@@ -4229,6 +4271,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (note == null || note.kind == NoteKind.PDF || note.worksheets.isEmpty()) return
         val path = note.path
         splitSheetsJob = viewModelScope.launch {
+            sheetsWritten()
             val read = withContext(Dispatchers.IO) {
                 note.worksheets.mapNotNull { id ->
                     val json = graph.vault.read(".fanotes/worksheets/$id.json")?.decodeToString()?.let { parseJson(it) } as? JsonValue.Obj ?: return@mapNotNull null
@@ -4356,24 +4399,27 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             ?.takeIf { !it.isRecycled && it.width > 0 }?.let { it.height.toDouble() / it.width }
         val inkStamp = session.undoStamp
         viewModelScope.launch {
-            val step = worksheetBoxMutex.withLock { withContext(Dispatchers.IO) {
+            val step = try { writingSheets { io ->
                 val path = ".fanotes/worksheets/$id.json"
-                val raw = graph.vault.read(path)?.decodeToString() ?: return@withContext null
-                val root = parseJson(raw) as? JsonValue.Obj ?: return@withContext null
-                val current = ch.fasrv.fanotes.desk.readSheetPlacement(root) ?: return@withContext null
+                val raw = io.read(path)?.decodeToString() ?: return@writingSheets null
+                val root = parseJson(raw) as? JsonValue.Obj ?: return@writingSheets null
+                // Read here, not when asked for: a step that waited counts from the place written before it.
+                val current = ch.fasrv.fanotes.desk.readSheetPlacement(root) ?: return@writingSheets null
                 val next = ch.fasrv.fanotes.desk.clampSheetPlacement(change(current))
                 ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: natural)
                 root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
-                graph.vault.write(path, root.stringify().encodeToByteArray())
+                io.write(path, root.stringify().encodeToByteArray())
                 ch.fasrv.fanotes.desk.SheetImageHistory.Step(id, current, next)
-            } }
+            } } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                sheetNotWritten(error)
+                null
+            }
             // A moved picture only changes its own slice: reloading the backdrop would blank (and for a PDF note
             // re-render) every page. A failed write or an unchanged placement reloads, which also drops the drag preview.
-            if (open.value?.path != note.path) {
-                // Another note is open now: the sheet record is written, but this note's overlays are not on screen.
-                if (step != null) graph.engine.notifyLocalChange()
-                return@launch
-            }
+            // Another note is open now: the sheet record is written, but this note's overlays are not on screen.
+            if (open.value?.path != note.path) return@launch
             val before = backdrop.value.firstOrNull { it.worksheetId == id }?.placement
             if (step != null && open.value?.path == note.path && ch.fasrv.fanotes.desk.canPatchSheetPlacement(before, step.after)) {
                 backdrop.value = backdrop.value.map { if (it.worksheetId == id) it.copy(placement = step.after, storedAspect = it.storedAspect ?: natural) else it }
@@ -4383,7 +4429,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (step == null) return@launch
             if (record) sheetImageHistory().record(step, inkStamp)
             noteChanged()
-            graph.engine.notifyLocalChange()
         }
     }
 
@@ -6583,7 +6628,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeSplit() {
-        if (!splitUnsaved.value) return letGoOfSplit()
+        if (!splitUnsaved.value && sheetWrites == 0) return letGoOfSplit()
         val path = splitPath.value
         viewModelScope.launch { if (leaveSplit() && splitPath.value == path) letGoOfSplit() }
     }
@@ -7614,6 +7659,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val hold = graph.noteGate.hold(editorFiles(path))
         val saves = splitSaveGeneration
         return viewModelScope.launch {
+            sheetsWritten()
             val read = try {
                 withContext(Dispatchers.IO) { hold.take(); readForPane(path, shown = splitNote?.path == path) }
             } catch (error: Exception) {
