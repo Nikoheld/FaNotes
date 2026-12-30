@@ -21,6 +21,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   lineHeight: 1.72,
   readableLineLength: true,
   contentWidth: 820,
+  storiesEnabled: false,
   showLineNumbers: false,
   spellcheck: true,
   autocorrect: true,

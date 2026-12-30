@@ -82,6 +82,8 @@ private fun folderColor(hex: String?, fallback: Color): Color =
 /** Settings → Statistik: vault, activity, writing, study time, school, cards, sync, and the opt-in diagnostics card. */
 @Composable
 internal fun StatisticsSection(model: FaNotesViewModel, viewportWidth: Int, anchorY: MutableMap<String, Int>) {
+    val settings by model.deskSettings.collectAsStateWithLifecycle()
+    val storiesEnabled = settings["stories-enabled"] == "on"
     val stats by model.vaultStats.collectAsStateWithLifecycle()
     val progress by model.vaultStatsProgress.collectAsStateWithLifecycle()
     val failed by model.vaultStatsFailed.collectAsStateWithLifecycle()
@@ -138,9 +140,9 @@ internal fun StatisticsSection(model: FaNotesViewModel, viewportWidth: Int, anch
         if (data == null) {
             StatSkeleton()
         } else {
-            VaultCards(data, anchorY)
+            VaultCards(data, anchorY, storiesEnabled)
             ActivityCard(data, anchorY)
-            WritingCard(data)
+            WritingCard(data, storiesEnabled)
             TimeCard(data)
             SchoolCard(data)
             CardsCard(data)
@@ -199,13 +201,13 @@ private fun progressCount(progress: StatsProgress?): String = when {
 }
 
 @Composable
-private fun VaultCards(data: VaultStats, anchorY: MutableMap<String, Int>) {
+private fun VaultCards(data: VaultStats, anchorY: MutableMap<String, Int>, storiesEnabled: Boolean) {
     val accent = MaterialTheme.colorScheme.primary
     SettingCard("Vault", Icons.Filled.Folder, Modifier.settingsAnchor("statistics", "settings-stat-vault", anchorY)) {
         StatLine("Notizen", count(data.totals.notes))
         StatLine("Grösse des Vaults", ch.fasrv.fanotes.sync.syncByteLabel(data.totals.bytes), "${count(data.totals.files)} " + t("Dateien") + " · ${count(data.totals.folders)} " + t("Ordner"))
-        val top = data.kinds.values.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
-        val kinds = StatKind.values().filter { (data.kinds[it]?.count ?: 0) > 0 }
+        val kinds = StatKind.values().filter { (storiesEnabled || it != StatKind.STORY) && (data.kinds[it]?.count ?: 0) > 0 }
+        val top = kinds.maxOfOrNull { data.kinds.getValue(it).count } ?: 1
         kinds.forEachIndexed { index, kind ->
             val row = data.kinds.getValue(kind)
             SettingRow(KIND_LABEL.getValue(kind), ch.fasrv.fanotes.sync.syncByteLabel(row.bytes), divider = index != kinds.lastIndex) {
@@ -299,7 +301,7 @@ private fun ActivityCard(data: VaultStats, anchorY: MutableMap<String, Int>) {
 }
 
 @Composable
-private fun WritingCard(data: VaultStats) {
+private fun WritingCard(data: VaultStats, storiesEnabled: Boolean) {
     val w = data.writing
     SettingCard("Schreiben", Icons.Filled.Edit) {
         StatLine(
@@ -307,7 +309,7 @@ private fun WritingCard(data: VaultStats) {
             if (data.partialNotes > 0) "${count(data.partialNotes)} " + t("Notizen nur teilweise gezählt (sehr gross)") else null,
         )
         StatLine("Wörter getippt", count(w.wordsTyped))
-        StatLine("Wörter in Geschichten", count(w.storyWords))
+        if (storiesEnabled) StatLine("Wörter in Geschichten", count(w.storyWords))
         StatLine("Handschrift-Striche", count(w.strokes))
         StatLine("Schreibzeit mit Stift", ch.fasrv.fanotes.desk.formatStudyDuration(w.penMs), divider = false)
     }

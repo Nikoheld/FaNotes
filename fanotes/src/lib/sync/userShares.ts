@@ -1,3 +1,4 @@
+import { foldName, originalPath, windowsName, WindowsNames } from '../../../electron/windowsNames.mjs'
 // Shares between FaNotes users. A note or a folder is shared with another
 // account by username, end-to-end encrypted (see crypto.ts "Sharing keys" and
 // fanotes-site/user-shares.mjs). This manager:
@@ -96,13 +97,6 @@ type FileBase = { rel: string; revision: number; sha256: string; size: number; m
  * too. Belongs to one share, path and room.
  */
 type LiveMemory = { v: 1; share: string; rel: string; room: string; text: string }
-/** One key for a file name: Unicode form and case folded away (as the importer's `fold`), so "x.pdf", "X.pdf" and an NFD "Prüfung.pdf" are the same name. */
-const foldChar = (char: string) => {
-  // Upper case, then lower case, where the upper case is one character: dotless ı and long ſ fold to i and s, while ß and SS stay different (as on Windows).
-  const upper = char.toUpperCase()
-  return [...upper].length === 1 ? upper.toLowerCase() : char.toLowerCase()
-}
-const foldName = (value: string) => [...value.normalize('NFC')].map(foldChar).join('')
 
 /**
  * `held`: files of the share that were not taken over because the owner has another note of that name; kept by id with
@@ -139,6 +133,36 @@ type PersistedShares = {
   v: 1; accountId: string; shares: Record<string, ShareLocal>
   /** Renamed or deleted in the app before the list of shares was here (no connection): looked at when it is, see `loseSources`. */
   early?: { path: string; file: string }[]
+}
+
+// A legacy scan cannot see mapped files. A missing file in a nonempty share
+// means deletion there, so keep these bases out of the old reader's files map.
+type StoredShare = ShareLocal & { windowsFiles?: ShareLocal['files']; windowsCursor?: number }
+
+const storeShares = (data: PersistedShares) => {
+  const shares: Record<string, StoredShare> = {}
+  for (const [id, local] of Object.entries(data.shares)) {
+    const files = Object.entries(local.files)
+    const mapped = files.filter(([, file]) => originalPath(file.rel) !== file.rel)
+    if (!mapped.length) { shares[id] = local; continue }
+    const windowsFiles = Object.fromEntries(mapped)
+    shares[id] = { ...local, windowsFiles, windowsCursor: local.cursor, files: Object.fromEntries(files.filter(([key]) => !windowsFiles[key])) }
+  }
+  return JSON.stringify({ ...data, shares })
+}
+
+const readShares = (raw: string | null) => {
+  if (!raw) return null
+  const parsed = JSON.parse(raw) as Partial<PersistedShares>
+  for (const local of Object.values<StoredShare>(parsed.shares ?? {})) {
+    if (!local.windowsFiles) continue
+    local.files = { ...local.windowsFiles, ...local.files }
+    // An older client went past changes to these files.
+    if (local.windowsCursor !== local.cursor) local.cursor = 0
+    delete local.windowsCursor
+    delete local.windowsFiles
+  }
+  return parsed
 }
 
 export type UserShareHooks = {
@@ -206,7 +230,7 @@ const safeSegment = (raw: string, fallback: string) => {
   return cleaned || fallback
 }
 
-const relIsSafe = (rel: string) => Boolean(rel) && rel.length <= 512 && !rel.includes('\0') && !rel.includes('\\') && isSyncablePath(rel)
+const relIsSafe = (rel: string, localAliases: boolean) => Boolean(rel) && rel.length <= 512 && !rel.includes('\0') && !rel.includes('\\') && isSyncablePath(rel, { localAliases })
 
 const dirname = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1)
@@ -519,7 +543,7 @@ export class UserShareManager {
   private async loadPersisted(accountId: string, stateId: string): Promise<PersistedShares> {
     try {
       const raw = this.host ? await this.host.readState(stateId) : null
-      const parsed = raw ? JSON.parse(raw) as Partial<PersistedShares> : null
+      const parsed = readShares(raw)
       if (parsed?.v === 1 && parsed.accountId === accountId && parsed.shares && typeof parsed.shares === 'object') return { v: 1, accountId, shares: parsed.shares, ...(Array.isArray(parsed.early) ? { early: parsed.early } : {}) }
     } catch { /* start fresh */ }
     return { v: 1, accountId, shares: {} }
@@ -528,7 +552,7 @@ export class UserShareManager {
   private async save(cycle: Cycle) {
     // Into the state of the vault it belongs to. Loaded anew meanwhile (the vault was left and opened again): that one counts.
     if (cycle.stateId === this.stateId && cycle.persisted !== this.persisted) return
-    await cycle.host.writeState(cycle.stateId, JSON.stringify(cycle.persisted))
+    await cycle.host.writeState(cycle.stateId, storeShares(cycle.persisted))
   }
 
   // ── The vault a share belongs to ────────────────────────────────────────
@@ -590,7 +614,7 @@ export class UserShareManager {
       if (!mark || noted.mark !== mark) return 'other'
       // The vault folder was renamed or moved on the computer: the share goes on where it stopped.
       const former = await host.readState(await this.stateIdOf(noted.vault))
-      const before = former ? JSON.parse(former) as Partial<PersistedShares> : null
+      const before = readShares(former)
       if (!cycle.current()) return 'ask'
       if (before?.accountId === session.accountId && before.shares?.[id]) persisted.shares[id] = before.shares[id]
       await this.save(cycle)
@@ -637,7 +661,7 @@ export class UserShareManager {
     if (place && !entries.length) this.unsent.set(id, place)
     if (there.source !== 'archive' || !there.archive || !there.created || there.readPath !== sourcePath || there.hidden || there.stale) return false
     const made = Date.parse(createdAt)
-    const fileId = await fileIdFor(entry.keys, basename(there.archive))
+    const fileId = await fileIdFor(entry.keys, originalPath(basename(there.archive)))
     const shared = entries.find((file) => file.id === fileId && !file.deleted)
     // (Without a mark the drive may not keep the times of its files either.)
     const certain = shared ? await sharedSha(entry.keys, shared) === await this.hashOf(host, there.archive)
@@ -803,13 +827,13 @@ export class UserShareManager {
     const maxBytes = shareFileLimit(await this.uploadLimits())
     for (const file of await host.scan()) {
       if (root.family ? !root.family.has(file.path) : !file.path.startsWith(prefix)) continue
-      if (file.size > maxBytes || !relIsSafe(file.path.slice(prefix.length))) continue
-      here.set(await fileIdFor(entry.keys, file.path.slice(prefix.length)), file)
+      if (file.size > maxBytes || !relIsSafe(file.path.slice(prefix.length), this.engine.usesWindowsNames())) continue
+      here.set(await fileIdFor(entry.keys, originalPath(file.path.slice(prefix.length))), file)
     }
     if (!here.size) return false
     const shared = (await this.api.shareChanges(session, entry.view.id, 0)).entries.filter((file) => !file.deleted)
-    const family = root.family ? new Set(await Promise.all([...root.family].map((path) => fileIdFor(entry.keys, path.slice(prefix.length))))) : null
-    const main = root.family ? await fileIdFor(entry.keys, [...root.family][0].slice(prefix.length)) : null
+    const family = root.family ? new Set(await Promise.all([...root.family].map((path) => fileIdFor(entry.keys, originalPath(path.slice(prefix.length)))))) : null
+    const main = root.family ? await fileIdFor(entry.keys, originalPath([...root.family][0].slice(prefix.length))) : null
     const wanted = family ? shared.filter((file) => family.has(file.id)) : shared
     if (main && !wanted.some((file) => file.id === main)) return false
     const wantedIds = new Set(wanted.map((file) => file.id))
@@ -1029,6 +1053,10 @@ export class UserShareManager {
       const keys = await deriveShareKeys(shareKey)
       shareKey.fill(0)
       const title = await decryptShareTitle(keys, raw.nameEnc)
+      if (owner && this.engine.usesWindowsNames()) {
+        title.rootPath = this.engine.localPath(title.rootPath)
+        if (title.archivePath) title.archivePath = this.engine.localPath(title.archivePath)
+      }
       return { view: { ...base, name: title.name, sourcePath: owner ? title.rootPath : null }, keys, title, raw }
     } catch (error) {
       return { view: { ...base, problem: error instanceof Error ? error.message : 'Diese Freigabe konnte nicht geöffnet werden.' }, keys: null as unknown as SyncKeys, title: null, raw }
@@ -1139,8 +1167,12 @@ export class UserShareManager {
   }
 
   private async chooseLocalRoot(cycle: Cycle, entry: Opened) {
-    const owner = safeSegment(entry.view.peer, 'Benutzer')
-    const wanted = safeSegment(entry.view.kind === 'note' ? stripNoteExtension(entry.view.name) : entry.view.name, 'Freigabe')
+    const segment = (raw: string, fallback: string) => {
+      const safe = safeSegment(raw, fallback)
+      return this.engine.usesWindowsNames() ? windowsName(safe) : safe
+    }
+    const owner = segment(entry.view.peer, 'Benutzer')
+    const wanted = segment(entry.view.kind === 'note' ? stripNoteExtension(entry.view.name) : entry.view.name, 'Freigabe')
     const taken = new Set(Object.entries(cycle.persisted.shares).filter(([id]) => id !== entry.view.id).map(([, local]) => local.localRoot))
     const scan = await cycle.host.scan()
     // A folder of that name with other files in it is the user's own; the share's files from an earlier installation are taken up again.
@@ -1220,17 +1252,17 @@ export class UserShareManager {
 
   /** Asked before each sync of the share. Without an answer nothing is sent this time, or a share could get the ink of another note. */
   private async askWhoseInk(entry: Opened) {
-    const foreign = await this.isInkOfAnother(entry)
+    const foreign = await this.isInkOfAnother(entry, 'share')
     if (foreign === null) return
     if (foreign) this.withoutInk.add(entry.view.sourcePath!)
     else this.withoutInk.delete(entry.view.sourcePath!)
   }
 
   /** Null: a share for which this is no question. */
-  private async isInkOfAnother(entry: Opened) {
+  private async isInkOfAnother(entry: Opened, operation?: 'share') {
     const { role, kind, sourcePath, vault } = entry.view
     if (role !== 'owner' || kind !== 'note' || vault !== 'here' || !sourcePath || !/\.(?:md|markdown|pdf)$/iu.test(sourcePath) || this.archiveOfShare(entry)) return null
-    return inkIsOfAnother(sourcePath)
+    return inkIsOfAnother(sourcePath, operation)
   }
 
   private rootFor(entry: Opened): { dir: string; family: Set<string> | null; logical?: Set<string> } | null {
@@ -1277,7 +1309,7 @@ export class UserShareManager {
       if (prefix && !file.path.startsWith(prefix)) continue
       if (root.family && !root.family.has(file.path)) continue
       const rel = file.path.slice(prefix.length)
-      if (!relIsSafe(rel)) continue
+      if (!relIsSafe(rel, this.engine.usesWindowsNames())) continue
       if (root.family && rel.includes('/')) continue
       if (file.size > maxBytes) {
         oversized.push(rel)
@@ -1397,7 +1429,7 @@ export class UserShareManager {
         .then((proven) => (!proven.ok ? { ...proven, source: known } : proven.tidied ? { ok: true as const, source: proven.source, files: [...certain] } : { ok: true as const, source: proven.source }))
     }
     const shared = this.archiveOfShare(entry) ?? entry.view.sourcePath!
-    const fileId = await fileIdFor(entry.keys, basename(shared))
+    const fileId = await fileIdFor(entry.keys, originalPath(basename(shared)))
     const path = source.archive ?? shared
     const bytes = await host.read(path)
     const isArchive = /\.fanote$/iu.test(shared)
@@ -1495,7 +1527,7 @@ export class UserShareManager {
     const { host, stateId, persisted } = this
     if (!host || !stateId || !persisted || !shareSourceLookup() || !Object.keys(persisted.shares).length) return
     persisted.early = [...(persisted.early ?? []).filter((item) => item.path !== path || item.file !== file), { path, file }]
-    void host.writeState(stateId, JSON.stringify(persisted)).catch(() => undefined)
+    void host.writeState(stateId, storeShares(persisted)).catch(() => undefined)
   }
 
   /** The shares of single loose notes at the path: their note is gone. */
@@ -1620,6 +1652,13 @@ export class UserShareManager {
     }
     const scan = await host.scan()
     const byPath = new Map(scan.map((file) => [file.path, file]))
+    // Each share has its own relative namespace. Keep its local bases and write
+    // guards in disk names, but address the same file and live room on every OS.
+    const prefix = dir ? dir + '/' : ''
+    const mapped = this.engine.usesWindowsNames() ? new WindowsNames([
+      ...Object.values(local.files).map((file) => file.rel),
+      ...scan.filter((file) => file.path.startsWith(prefix)).map((file) => file.path.slice(prefix.length)),
+    ]) : null
     // Every name on disk under one key: a path that is taken under another spelling is taken.
     const byFold = new Map<string, string[]>()
     const track = (path: string) => { const key = foldName(path); byFold.set(key, [...(byFold.get(key) ?? []), path]) }
@@ -1685,7 +1724,9 @@ export class UserShareManager {
       const download = await this.api.shareDownload(session, entry.view.id, remote.id)
       if ('deleted' in download) { delete local.held?.[remote.id]; delete local.copies?.[remote.id]; continue }
       const meta = await decryptMeta(entry.keys, remote.id, download.meta)
-      if (!relIsSafe(meta.path) || (await fileIdFor(entry.keys, meta.path)) !== remote.id) continue
+      if (!relIsSafe(meta.path, false) || (await fileIdFor(entry.keys, meta.path)) !== remote.id) continue
+      if (mapped) meta.path = base && originalPath(base.rel).normalize('NFC') === meta.path.normalize('NFC')
+        ? base.rel : mapped.local(meta.path)
       // The owner's own other note with the same name is not this share's: a friend's old copy never overwrites it
       // (it stays in the share and on the friend's side, and is looked at again on every pull). A file with nothing of
       // the owner's at its name, in any spelling, arrives.
@@ -1862,8 +1903,11 @@ export class UserShareManager {
     const copyHashes = new Map(Object.values(local.copies ?? {}).map((copy) => [copy.path, copy.sha256]))
     for (const [rel, file] of files) {
       if (stale()) return false
-      const fileId = await fileIdFor(entry.keys, rel)
+      const fileId = await fileIdFor(entry.keys, originalPath(rel))
       const base = local.files[fileId]
+      // Two Unicode forms or a manually copied alias can have the same server ID.
+      // Never use the first file's revision to replace it with the second.
+      if (base && base.rel !== rel && files.has(base.rel)) continue
       const path = this.pathFor(dir, rel)
       const key = `${entry.view.id}\n${path}`
       const live = this.liveRevisions.get(key)
@@ -1902,7 +1946,7 @@ export class UserShareManager {
       const blobSha = await sha256Hex(blob)
       const inside = live && text === null ? await noteTextOf(path, bytes) : null
       const origin = live?.origin(text, inside) ?? ''
-      const meta = await encryptMeta(entry.keys, fileId, { path: rel, mtimeMs: file.mtimeMs, size: bytes.length, sha256: sha, live: origin })
+      const meta = await encryptMeta(entry.keys, fileId, { path: originalPath(rel), mtimeMs: file.mtimeMs, size: bytes.length, sha256: sha, live: origin })
       try {
         const revision = await this.api.shareUpload(session, entry.view.id, fileId, base?.revision ?? 0, meta, blobSha, blob)
         if (text !== null) live?.addSynced(text)
@@ -2038,7 +2082,7 @@ export class UserShareManager {
   private async readBeforeLive(cycle: Cycle, entry: Opened, info: LiveNoteInfo, path: string, stop: () => boolean) {
     const local = this.localFor(cycle, entry.view.id)
     const archive = this.hooks.archiveOf?.(path) ?? null
-    const fileId = await fileIdFor(entry.keys, archive ? this.archiveRel(archive, info) : info.rel)
+    const fileId = await fileIdFor(entry.keys, originalPath(archive ? this.archiveRel(archive, info) : info.rel))
     const base = local.files[fileId]
     if (!base) return
     const page = await this.api.shareChanges(cycle.session, entry.view.id, local.cursor)
@@ -2096,7 +2140,7 @@ export class UserShareManager {
     if (prefix && !path.startsWith(prefix)) return null
     if (root.family && !root.family.has(path) && !root.logical?.has(path)) return null
     const rel = path.slice(prefix.length)
-    return relIsSafe(rel) ? rel : null
+    return relIsSafe(rel, this.engine.usesWindowsNames()) ? rel : null
   }
 
   /** The share a vault path belongs to, when the note can be edited live (accepted; either side may read, edit permission may write). */
@@ -2159,7 +2203,7 @@ export class UserShareManager {
     const archive = this.hooks.archiveOf?.(path) ?? null
     if (archive && !/\.fanote$/iu.test(archive)) return true
     if (archive) {
-      const base = local.files[await fileIdFor(entry.keys, this.archiveRel(archive, info))]
+      const base = local.files[await fileIdFor(entry.keys, originalPath(this.archiveRel(archive, info)))]
       if (!base) return true
       try {
         if (this.hooks.prepareFiles) await this.hooks.prepareFiles([archive])
@@ -2170,7 +2214,7 @@ export class UserShareManager {
         return true
       }
     }
-    const base = local.files[await fileIdFor(entry.keys, info.rel)]
+    const base = local.files[await fileIdFor(entry.keys, originalPath(info.rel))]
     if (!base) return true
     try {
       // Typed text that is not saved yet is an edit too: the file is brought up to date before it is compared.
@@ -2228,7 +2272,7 @@ export class UserShareManager {
   private async fileOrigin(cycle: Cycle, entry: Opened, path: string, info: LiveNoteInfo): Promise<{ unchanged: boolean; live: string | null; text: string | null }> {
     const archive = this.hooks.archiveOf?.(path) ?? null
     const local = this.localFor(cycle, info.shareId)
-    const id = await fileIdFor(entry.keys, archive ? this.archiveRel(archive, info) : info.rel)
+    const id = await fileIdFor(entry.keys, originalPath(archive ? this.archiveRel(archive, info) : info.rel))
     const base = local.files[id]
     const bytes = base ? await cycle.host.read(archive ?? path).catch(() => null) : null
     if (!base || !bytes || await sha256Hex(bytes) !== base.sha256) return { unchanged: false, live: '', text: null }
@@ -2335,7 +2379,7 @@ export class UserShareManager {
     const aborted: LiveOpenOutcome = { note: null, reason: 'aborted' }
     // Usually the text both sides had last: what the other person saves without the session is merged against it.
     const startText = archiveAtStart ? null : await cycle.host.read(path).then(decodeText, () => null)
-    const perShare = (await fileIdFor(entry.keys, `live:${info.rel}`)).slice(0, 32)
+    const perShare = (await fileIdFor(entry.keys, `live:${originalPath(info.rel)}`)).slice(0, 32)
     const room = await this.ensureRoom(cycle, entry, info, perShare, path)
     if (!room) return { note: null, reason: 'idle' }
     if (gaveUp()) return aborted
@@ -2485,7 +2529,7 @@ export class UserShareManager {
       if (!rel) continue
       // Its note can be another one that had this name before: that friend does not get into the room of this note.
       if (await this.gate(cycle, other) === 'stop' || !this.isLiveSource(other, path)) continue
-      const channel = (await fileIdFor(other.keys, `live:${rel}`)).slice(0, 32)
+      const channel = (await fileIdFor(other.keys, `live:${originalPath(rel)}`)).slice(0, 32)
       const current = await this.api.liveRoom(session, other.view.id, channel)
       if (current.room === room) continue
       await this.api.putLiveRoom(session, other.view.id, { channel, room, wrap: await wrapRoomKey(other.keys, channel, raw) })
@@ -2557,7 +2601,8 @@ export class UserShareManager {
     const recipient = await this.api.lookupUser(session, options.username.trim())
     const shareKey = newShareKey()
     const keys = await deriveShareKeys(shareKey)
-    const name = options.kind === 'note' ? stripNoteExtension(basename(options.path)) : basename(options.path)
+    const rootPath = originalPath(options.path)
+    const name = options.kind === 'note' ? stripNoteExtension(basename(rootPath)) : basename(rootPath)
     this.forgetRoots()
     const created = await this.api.createShare(session, {
       recipient: recipient.username,
@@ -2565,7 +2610,7 @@ export class UserShareManager {
       permission: options.permission,
       keyWrap: await wrapShareKey(shareKey, recipient.publicKey),
       ownerKeyWrap: await wrapShareKey(shareKey, identity.publicKey),
-      nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath: options.path, ...(options.kind === 'note' && options.archivePath ? { archivePath: options.archivePath } : {}) }),
+      nameEnc: await encryptShareTitle(keys, { name, kind: options.kind, rootPath, ...(options.kind === 'note' && options.archivePath ? { archivePath: originalPath(options.archivePath) } : {}) }),
     })
     if (chosen) this.picked.set(created.share.id, chosen.source)
     this.forgetRoots()

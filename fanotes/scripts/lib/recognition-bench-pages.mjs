@@ -10,7 +10,7 @@ export const BENCH_WRITERS = {
   held: ['tst_UJI_W12', 'tst_UJI_W13', 'tst_UJI_W15', 'tst_UPV_W18', 'tst_UPV_W33', 'tst_UPV_W48'],
 }
 
-const PAGE = { width: 1240, height: 1754 }
+export const PAGE = { width: 1240, height: 1754 }
 
 const mulberry = (seed) => () => {
   seed = (seed + 0x6d2b79f5) | 0
@@ -45,7 +45,7 @@ const umlaut = (glyphs, base, dotted, pick) => {
   return { w: body.w, s: [...body.s, ...dots.map((stroke) => stroke.map((value, index) => Math.round(value + (index % 2 === 0 ? shiftX : shiftY))))] }
 }
 
-const glyphFor = (glyphs, char, random) => {
+export const glyphFor = (glyphs, char, random) => {
   const pick = (variants) => variants?.[Math.floor(random() * variants.length)]
   if (glyphs[char]) return pick(glyphs[char])
   if (EXTRA[char]) {

@@ -363,6 +363,8 @@ data class OpenNote(
     val created: String? = null,
     /** Of a loose PDF note: which PDF it had when it was read. The handwriting is never written beside another one ([OpenedPdf]). */
     val pdf: OpenedPdf? = null,
+    /** [payload] as it was read or last saved: an editor puts its boxes, links and pictures into [payload] before the save. */
+    val storedPayload: JsonValue.Obj? = null,
 )
 
 /** SHA-256 (hex) of a note's `.famd` sidecar and of its Markdown file; null when that file was missing. */
@@ -486,6 +488,8 @@ class NoteStore(
     /** Vault paths that are on their way here (a download that waits): whose `.famd` a shared name has is not known then. */
     private val awaited: () -> Collection<String> = { emptyList() },
 ) {
+    /** Not the store of a working copy: what an archive holds is its note's, no PDF shares the name there. */
+    private val inVault = vaultAround == null
     private val inkCopies = InkCopies(io, vaultAround)
 
     /** [includeFiles] also lists images, audio and video as [NoteKind.IMAGE], [NoteKind.AUDIO] and [NoteKind.VIDEO]. */
@@ -700,6 +704,7 @@ class NoteStore(
             diskStamp = stamp,
             inkFromCopy = copy is InkCopy.Page,
             pdf = pdf,
+            storedPayload = payload,
         )
     }
 
@@ -776,7 +781,7 @@ class NoteStore(
         val famdOnDisk = io.read(famdPath)
         // What the `.famd` of a shared name holds may be the PDF's (11.3). A text is typed into the text file alone then.
         val mdOnDisk = if (markdownNote) io.read(note.path) else null
-        val another = if (inVault && markdownNote) anothersFamd(note.path, mdOnDisk, famdOnDisk) else null
+        val another = if (inVault && markdownNote) anothersFamd(note, mdOnDisk, famdOnDisk) else null
         if (another != null && onlyTextEdited(opened, document, payloadPatch)) return saveTextAlone(opened, document, text, now, guardDisk, before)
         val withMarker = attachNoteInk(markdown, note.inkId)
         // Reading takes one final newline off. An empty last line above a worksheet counts in its place: it is kept.
@@ -842,7 +847,7 @@ class NoteStore(
             }
         }
         // Drawn into it all the same: what it held stays as a copy beside it.
-        if (another != null && (another.holdsMarks || another.answer.unreadable)) {
+        if (another != null && (another.worthACopy || another.answer.unreadable)) {
             // The note's own claim says that it drew here before, so what the PDF had was kept then.
             if (another.claim == null || nameKey(another.claim) != nameKey(note.path) || !hasKeptFamdCopy(io, famdPath)) onSaved(keepFamdCopy(io, famdPath))
         }
@@ -866,6 +871,7 @@ class NoteStore(
             markdown = withMarker,
             document = document.copy(updatedAt = now, extras = ink.extras),
             payload = payload,
+            storedPayload = payload,
             worksheets = worksheetIdsFromMarkdown(withMarker),
             inkFromCopy = false,
             diskStamp = NoteDiskStamp(famdSha, if (markdownNote) sha256OrNull(mdBytes) else null),
@@ -1085,43 +1091,52 @@ class NoteStore(
     }
 
     /**
-     * The answer of 11.3 where [famd], the bytes of the `.famd` beside the text note at [path], is not certainly this note's:
-     * the PDF's, unclear, or not to be found out. Null: it is this note's. A note that names its drawing and shares it with no
+     * The answer of 11.3 where [famd], the bytes of the `.famd` beside the text note [note], is not certainly this note's:
+     * the PDF's, unclear, or not to be found out (also a file that is there and gave no bytes). Null: it is this note's. A note that names its drawing and shares it with no
      * PDF is known by the bytes the save has read anyway.
      */
-    private fun anothersFamd(path: String, markdown: ByteArray?, famd: ByteArray?): FamdName? {
-        if (famd == null || plainlyClaimedBy(markdown, famd)) return null
-        val main = path
-        val famdPath = companionPath(path, FAMD_EXTENSION)
+    private fun anothersFamd(note: OpenNote, markdown: ByteArray?, famd: ByteArray?): FamdName? {
+        val main = note.path
+        val famdPath = companionPath(main, FAMD_EXTENSION)
+        if (if (famd == null) !io.exists(famdPath) else plainlyClaimedBy(markdown, famd)) return null
         val name = famdName(object : VaultIo by io {
             override fun read(path: String) = if (path == famdPath) famd else io.read(path)
             override fun readHead(path: String, maxBytes: Int) =
                 if (path == main && markdown != null && markdown.size <= maxBytes) VaultHead(markdown, complete = true) else io.readHead(path, maxBytes)
-        }, path, awaited(), onlyAsked = true) ?: return null
-        return name.takeIf { it.answer.noteSide != FamdSide.NOTE || nameKey(it.answer.note ?: path) != nameKey(path) }
+        }, main, awaited(), onlyAsked = true)
+        // There, and it gave no bytes when the note was opened either: it may be a PDF's that is not here yet. One that was read
+        // then is a conflict, as ever.
+            ?: return if (famd != null || note.diskStamp?.famd != null) null
+            else FamdName(famdPath, listOf(main), null, false, false, FamdOwner(FamdSide.UNCLEAR, 1, unreadable = true), holdsMarks = true)
+        return name.takeIf { it.answer.noteSide != FamdSide.NOTE || nameKey(it.answer.note ?: main) != nameKey(main) }
     }
 
     /** Nothing but the text of [note] is changed by this save: no stroke, paper, box, mark or link. */
     private fun onlyTextEdited(note: OpenNote, document: InkDocument, payloadPatch: ((JsonValue.Obj) -> Unit)?): Boolean {
         if (document.paperStyle != note.document.paperStyle || document.originX != note.document.originX || document.originY != note.document.originY) return false
         if (document.extras.stringify() != note.document.extras.stringify() || !sameStrokes(document, note.document)) return false
-        if (payloadPatch == null) return true
+        val stored = note.storedPayload ?: return false
+        if (payloadPatch == null && note.payload === stored) return true
         val patched = note.payload.deepCopy() as JsonValue.Obj
-        payloadPatch(patched)
-        ch.fasrv.fanotes.desk.keepStoredTextFieldItems(patched, note.payload.array("textFields"))
+        payloadPatch?.invoke(patched)
+        ch.fasrv.fanotes.desk.keepStoredTextFieldItems(patched, stored.array("textFields"))
         fun content(payload: JsonValue.Obj) = payload.fields
             .filter { (key, value) -> key !in listOf("schema", "updatedAt", "pageStats", "ink") && value !is JsonValue.Null && (value as? JsonValue.Arr)?.items?.isEmpty() != true }
             .mapValues { it.value.stringify() }
-        return content(patched) == content(note.payload)
+        return content(patched) == content(stored)
     }
 
     /**
-     * The text of a note whose `X.famd` is not its own (11.6, "writeText: md"): the text file alone is written. It keeps the ink
-     * line it had and gets none, and the `.famd` stays byte for byte, so nothing says that the note claims it.
+     * The text of a note whose `X.famd` is not its own: the text file alone is written. It keeps the ink line it had and gets
+     * no other one, and the `.famd` stays byte for byte, so nothing says that the note claims it.
      */
     private fun saveTextAlone(note: OpenNote, document: InkDocument, text: String, now: String, guardDisk: Boolean, before: ((java.io.File?, List<NoteFileChange>) -> Unit)?): OpenNote {
-        val line = io.read(note.path)?.let { noteInkId(it.decodeToString()) }
-        return savePlainMarkdown(note, document, if (line == null) text else attachNoteInk(text, line), now, guardDisk, before)
+        val had = io.read(note.path)?.let { inkLines(it.decodeToString()) }.orEmpty()
+        val line = had.firstOrNull()
+        // A line the file did not have (a worksheet brings one, or it was pasted) names a drawing that is not there, or the PDF's.
+        val own = if (line == null || inkLines(text).any { it in had }) text else withFreshInkId(text, line)
+        val body = withoutInkLines(own, had)
+        return savePlainMarkdown(note, document, if (line == null) body else attachNoteInk(body, line).removeSuffix("\n"), now, guardDisk, before)
     }
 
     private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean, before: ((java.io.File?, List<NoteFileChange>) -> Unit)?): OpenNote {

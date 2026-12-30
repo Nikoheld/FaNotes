@@ -179,6 +179,7 @@ import {
   readsAsProse,
 } from '../lib/recognitionModeSelection'
 import type { MathSolverAction, MathSolverResult } from '../lib/mathSolver'
+import { readsAsSteps } from '../lib/inkFormula'
 import { polishRecognizedText } from '../lib/recognitionPolish'
 import type { InkInclude, InkRecognitionResult } from '../lib/inkRecognition'
 import { ConversionTokenStrip } from './ConversionTokenStrip'
@@ -521,6 +522,7 @@ import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
 import { hasSameCircle } from '../lib/compassCircle'
 import { detentRadiusMm } from '../lib/compassSnap'
+import { famdRefusalOf, inkRefused, refreshFamdOwner, tellUnsavedInk } from '../lib/famdOwnerGate'
 import {
   MM_PER_INCH,
   asCompassPose,
@@ -2421,6 +2423,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const transcriptNeedsFullRebuildRef = useRef(false)
   /** The user changed ink of this page since it was opened: only then may a reading for the search go into the note. */
   const inkEditedRef = useRef(false)
+  /** The user changed something on this page: a stroke, a section or its title, a layer. False while only the sheet's height or another device did. */
+  const pageEditedRef = useRef(false)
   /** Name of the ink as the file holds it (`inkReadingKey`), taken before the layout moves a point. */
   const openedInkKeyRef = useRef<Promise<string> | null>(null)
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
@@ -3047,8 +3051,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setRevision(revisionRef.current)
   }, [])
 
-  const bumpInkRevision = useCallback((options: { redrawCommitted?: boolean; updateTranscript?: boolean; appendOnly?: boolean } = {}) => {
+  const bumpInkRevision = useCallback((options: { redrawCommitted?: boolean; updateTranscript?: boolean; appendOnly?: boolean; fromFile?: boolean } = {}) => {
     inkRevisionRef.current += 1
+    if (!options.fromFile) pageEditedRef.current = true
     contextualLearningRunRef.current += 1
     if (options.updateTranscript !== false && !options.appendOnly) transcriptNeedsFullRebuildRef.current = true
     if (options.redrawCommitted !== false) committedCanvasDirtyRef.current = true
@@ -4568,7 +4573,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
       openedInkKeyRef.current = null
       setOpenedRevision((current) => current + 1)
-      bumpInkRevision({ updateTranscript: false })
+      bumpInkRevision({ updateTranscript: false, fromFile: true })
       if (edited) setDirty(true)
       updateHistoryState()
       trace(`added ${added.length}${edited ? ' (unsaved union)' : ''}`)
@@ -4594,7 +4599,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // As in applyExternalInk: an undo or redo here must not take the other device's strokes away.
         undoRef.current = undoRef.current.map((step) => carryStepEntries(step, [...step, ...normalized], stepMapsRef.current))
         redoRef.current = redoRef.current.map((step) => carryStepEntries(step, [...step, ...normalized], stepMapsRef.current))
-        bumpInkRevision({ updateTranscript: false })
+        bumpInkRevision({ updateTranscript: false, fromFile: true })
       }
       loadedDrawingJsonRef.current = initialDrawingJson
       loadedPackedRef.current = null
@@ -4748,6 +4753,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       indexedStrokeCountRef.current = handwritingStrokes(strokes).length
       transcriptNeedsFullRebuildRef.current = false
       inkEditedRef.current = false
+      pageEditedRef.current = drawnMeanwhile.length > 0
       openedInkKeyRef.current = canReadPages() ? inkReadingKey(strokes) : null
       setOpenedRevision((current) => current + 1)
       if (raw.detectedRecognitionMode === 'math' || raw.detectedRecognitionMode === 'text') {
@@ -4769,7 +4775,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       inkLoadFailedRef.current = false
       if (!inkPageIsHeavy(strokes)) markInkReadyRef.current()
       clearRecognitionScope()
-      bumpInkRevision({ updateTranscript: false })
+      bumpInkRevision({ updateTranscript: false, fromFile: true })
       setDirty(drawnMeanwhile.length > 0)
       updateHistoryState()
       loadedDrawingIdRef.current = sourceId
@@ -7922,6 +7928,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!section) return
     const next = value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, SECTION_TITLE_MAX)
     if (section.title === next) return
+    pageEditedRef.current = true
     section.title = next
     commitSections([...sectionsRef.current])
     setDirty(true)
@@ -8467,6 +8474,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (event.cancelable) event.preventDefault()
       return traceInkDrop('held')
     }
+    // The handwriting under this name belongs to the PDF or the other note: not one stroke is started.
+    if (inkRefused(notePath)) {
+      if (event.cancelable) event.preventDefault()
+      return traceInkDrop('famd-owner')
+    }
     if (activePointerRef.current !== null) {
       if (activePointerRef.current === event.pointerId) return traceInkDrop('same-active-pointer')
       if (!shouldAllowNewInkPointer(inkSessionRef.current, event, now)) return traceInkDrop('cross-pointer')
@@ -8703,7 +8715,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // inputActive is a dependency: a board mounted inert (keyboard mode showing
   // saved ink) kept a handler that still saw inputActive=false after the pen
   // turned on, and every pen-down was refused until an unrelated grow rebuilt it.
-  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
+  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, notePath, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
 
   /** The tip moves on after the silence guard ended its stroke: that stroke goes on, or a new one starts here. Nothing is dropped. */
   const resumePausedInk = (event: ReactPointerEvent<HTMLElement>) => {
@@ -10470,7 +10482,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     generatedStrokes: SynthesizedInkStroke[],
     result: HandwritingSynthesisResult,
   ) => {
-    if (!generatedStrokes.length) return
+    if (!generatedStrokes.length || inkRefused(notePath)) return
     const nextHeight = Math.max(sourceHeightRef.current, result.pageHeight || sourceHeightRef.current)
     const nextWidth = Math.max(sourceWidthRef.current, result.pageWidth || sourceWidthRef.current)
     if (nextHeight > sourceHeightRef.current || nextWidth > sourceWidthRef.current) {
@@ -11017,6 +11029,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return !handedOverRef.current
   }, [])
 
+  useEffect(() => { void refreshFamdOwner(notePath) }, [notePath])
+  const toldUnsavedRef = useRef(false)
+
   const saveDrawing = useCallback((insertAfterSave: boolean, silent = false) => {
     // Every board save comes through here: autosave, unmount, retry, the
     // buttons, and the transcript pass. None may write a page that is still
@@ -11029,6 +11044,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     if (handedOverRef.current) return Promise.resolve()
     if (!inkPagePersists(strokesRef.current.length, inkRecordExists())) return Promise.resolve()
+    // Nothing the user did waits here, and the page belongs to another note or PDF of the name: there is nothing to write.
+    if (!pageEditedRef.current && famdRefusalOf(notePath)) {
+      setDirty(false)
+      return Promise.resolve()
+    }
     if (!silent) {
       queuedSaveCountRef.current += 1
       setIsSaving(true)
@@ -11050,6 +11070,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // Changes after this point belong to the next write: its wait starts now.
         dirtySinceRef.current = null
         const result = await writeInkPage(payload)
+        toldUnsavedRef.current = false
         takeTextOut(texts)
         takeTitlesOut(titles)
         if (!mountedRef.current) {
@@ -11097,8 +11118,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               kind: 'error',
               text: tooLarge
                 ? 'Diese Seite ist zu groß zum Speichern (über 32 MB Handschrift). Teile die Notiz auf; deine Änderungen bleiben geöffnet.'
-                : 'Handschrift konnte nicht automatisch gespeichert werden – neuer Versuch folgt.',
+                : famdRefusalOf(notePath)?.text ?? 'Handschrift konnte nicht automatisch gespeichert werden – neuer Versuch folgt.',
             })
+            // Once for each time it happens, not at every new try.
+            if (!toldUnsavedRef.current) void tellUnsavedInk(notePath).then((told) => { toldUnsavedRef.current = told })
             if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
             saveRetryTimerRef.current = window.setTimeout(() => {
               saveRetryTimerRef.current = null
@@ -11117,7 +11140,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const queued = saveQueueRef.current.catch(() => {}).then(run)
     saveQueueRef.current = queued
     return queued
-  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, mayWriteInk, onDirtyChange, onInsertMarkdown, saveTextFirst, setDirty, takeTextOut, takeTitlesOut, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
+  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, mayWriteInk, notePath, onDirtyChange, onInsertMarkdown, saveTextFirst, setDirty, takeTextOut, takeTitlesOut, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
 
   useEffect(() => {
     saveLatestRef.current = () => saveDrawing(false, true)
@@ -11396,6 +11419,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     endInkRedo()
     strokesRef.current.push(tap.stroke)
     carryStroke(tap.stroke)
+    pageEditedRef.current = true
     dirtyRef.current = true
   }, [carryStroke])
 
@@ -11614,8 +11638,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           console.warn('Die Stifterkennung ist fehlgeschlagen.', error)
         }
         if (runId !== recognitionRunRef.current) return
+        // Worked steps are text, unless the user has the formula model, which reads them as formulas.
+        const steps = Boolean(ink && requestedMode === 'auto' && !(settings.enhancedMathRecognition && settings.enhancedMathLicenseAccepted) && readsAsSteps(ink))
         // Automatic mode and not clearly prose: the glyph recognizer reads too, and both readings are compared below.
-        if (inkFirst && requestedMode === 'auto' && !(ink && readsAsProse(ink.text, ink)) && !await runClassic()) return
+        if (inkFirst && requestedMode === 'auto' && !steps && !(ink && readsAsProse(ink.text, ink)) && !await runClassic()) return
         if (ink) {
           logInkRecognitionDiagnostics(ink)
           const compact = ink.text.replace(/\s/gu, '')
@@ -11627,7 +11653,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           )
           const letters = inkModeAssessment.letters
           const usableExplicitText = requestedMode === 'text' && (compact.length >= 1 || letters >= 1)
-          if (ink.text && (usableExplicitText || automaticDetection?.mode === 'text' || inkModeAssessment.shouldUseText)) {
+          if (ink.text && (steps || usableExplicitText || automaticDetection?.mode === 'text' || inkModeAssessment.shouldUseText)) {
             recognized = inkRecognitionTokens(ink)
             resolvedMode = 'text'
             value = ink.text
@@ -11774,6 +11800,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const commitTransformedInk = useCallback((next: InkStroke[], settled = false) => {
     selectedStrokeIndexesRef.follow(strokesRef.current, next)
     strokesRef.current = next
+    pageEditedRef.current = true
     committedCanvasDirtyRef.current = true
     scheduleRedraw()
     setDirty(true)
@@ -12245,6 +12272,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     if (!strokes) return
     event.preventDefault()
+    if (inkRefused(notePath)) return
     beginInkEdit()
     pushInkUndo()
     const start = strokesRef.current.length
@@ -14047,6 +14075,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const openTextToHandwriting = () => {
+    if (inkRefused(notePath)) return
     setTextToHandwritingOpen(true)
     if (resourcesRef.current) {
       setResources(resourcesRef.current)

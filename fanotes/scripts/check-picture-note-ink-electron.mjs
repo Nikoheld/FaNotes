@@ -138,7 +138,12 @@ try {
   const column = (width) => page.evaluate((value) => { for (const node of [document.documentElement, ...document.querySelectorAll('[style*="--content-width"]')]) node.style.setProperty('--content-width', `${value}px`) }, width)
   const tool = async (label) => { await page.locator(`.lw-draw-toolbar button[aria-label="${label}"], .lw-draw-toolbar button:has-text("${label}")`).first().click(); await sleep(250) }
 
-  /** One stroke `label` on note `name`; remembers where it lies to the typed text. */
+  /** Where the points of a stroke lie across the page: stays the same when the page grows. */
+  const across = (stroke) => JSON.stringify(stroke.points.map((point) => point.x))
+  /**
+   * One stroke `label` on note `name`; remembers where it lies to the typed text. `erased`: a stroke was just rubbed out
+   * and that may reach the file only after this look at it. Then the number of strokes says nothing, the new stroke does.
+   */
   const write = async (marks, name, label, options = {}) => {
     const { edge = 'middle', x = 640 } = options
     if (edge === 'bottom') await bring('bottom', 800); else await bring('top', 130)
@@ -146,14 +151,15 @@ try {
     const start = { x: edge === 'left' ? box.left + 30 : box.left + x, y: edge === 'bottom' ? box.bottom - (options.lift ?? 30) : edge === 'top' ? box.top + 30 : options.y ?? 660 }
     const points = options.points?.(start, box) ?? Array.from({ length: 10 }, (_, k) => ({ x: start.x + k * 7, y: start.y + k * 0.4 }))
     const probe = options.probe?.(start, box) ?? points[5]
-    const known = strokesOf(name).length
+    const old = strokesOf(name); const known = old.length; const oldAcross = new Set(old.map(across))
+    const arrived = (strokes) => options.erased ? strokes.length > 0 && !oldAcross.has(across(strokes.at(-1))) : strokes.length > known
     await pen(points, options)
     const now = await inkFrom(probe)
     const after = await sheet()
     marks.push({ label, x: probe.x - after.text.x, y: probe.y - after.text.y })
     let saved = null
-    await until(() => { saved = strokesOf(name); return saved.length > known }, `${label} in the file`, 9000).catch(() => {})
-    const count = saved.length > known ? saved.at(-1).points.length : 0
+    await until(() => { saved = strokesOf(name); return arrived(saved) }, `${label} in the file`, 9000).catch(() => {})
+    const count = arrived(saved) ? saved.at(-1).points.length : 0
     const enough = options.enough ?? points.length
     return [...(onPen(now) ? [] : [`${label}: ink ${now === null ? 'not there' : `${now} px off`}`]), ...(count >= enough ? [] : [`${label}: ${count} of ${points.length} points saved`])]
   }
@@ -356,7 +362,7 @@ try {
   for (const name of only(['Werkzeuge', 'Werkzeuge ohne Bild'])) {
     const ok = (what, pass, detail) => reporter.ok(`${name}: ${what}`, pass, detail)
     await open(name)
-    const next = async (what, x) => { const problems = await write([], name, `stroke after ${what}`, { x, y: 700 }); ok(`${what}: the next stroke is under the pen`, problems.length === 0, problems.join(' | ')) }
+    const next = async (what, x, options = {}) => { const problems = await write([], name, `stroke after ${what}`, { x, y: 700, ...options }); ok(`${what}: the next stroke is under the pen`, problems.length === 0, problems.join(' | ')) }
     let marks = []
     let problems = await write(marks, name, 'fast stroke', { edge: 'bottom', gap: 0, points: ({ x, y }) => Array.from({ length: 4 }, (_, k) => ({ x: x - 200 + k * 60, y: y - 40 + k * 20 })), probe: ({ x, y }) => ({ x: x - 200 + 90, y: y - 40 + 30 }), enough: 3 })
     ok('a fast stroke over the bottom edge is whole', problems.length === 0, problems.join(' | '))
@@ -377,7 +383,7 @@ try {
     const left = await inkFrom(spot)
     ok('the eraser takes the ink under it at the bottom edge', left === null || Math.abs(left) > 8, String(left))
     await tool('Schreiben')
-    await next('erasing', 520)
+    await next('erasing', 520, { erased: true })
     // Lasso: a stroke moved to the bottom edge.
     marks = []
     await write(marks, name, 'to be moved', { edge: 'bottom', x: 860, lift: 330 })

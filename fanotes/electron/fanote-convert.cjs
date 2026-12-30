@@ -14,6 +14,7 @@
 //   .fanotes/fanote-aliases.json          { v: 1, aliases } old path -> archive (synced; fanote-aliases.cjs)
 //   .fanotes/legacy-backup/<id>/<path>    every legacy file that was removed or moved into an archive
 
+const { changedName, hiddenEntry, windowsName } = require('./windowsNames.mjs')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
@@ -27,9 +28,9 @@ const { ALIASES_PATH, UNREADABLE, assertReadable, catchUp, claimAlias, dropAlias
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, MAIN_EXTENSIONS, SHARED_INBOX,
-  abs, archivesNamed, arrivedFile, claimsInk, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, folderIdOf, giveUpUndo, hasTypedText, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
+  abs, UNCLEAR, archivesNamed, arrivedFile, claimsInk, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, folderIdOf, giveUpUndo, hasTypedText, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
   listDirFiles, markerIds, missingWhat, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
-  sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, textArchiveOf, underPrefix, unlessMissing, vaultsInUse, waitsForPdf, worksheetsOfFamd, writableDir, writeJsonAtomic,
+  sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, textArchiveOf, underPrefix, unlessMissing, vaultsInUse, waitsForPdf, withArriving, worksheetsOfFamd, writableDir, writeJsonAtomic,
   listCopiesOf,
 } = require('./fanote-import.cjs')
 
@@ -104,6 +105,11 @@ const findFamilies = async (root, scan, claimed, loc, journal) => {
   const skipped = []
   const loose = []
   const sameNames = createSecondListing(scan, loc)
+  // Names that differ only in case or Unicode form are one name (11.3): with a PDF, a text and handwriting among them that are not
+  // written alike, the importer decides, which knows such names.
+  const alike = new Map()
+  for (const g of groups.values()) alike.set(fold(`${g.dir}${g.stem}`), [...(alike.get(fold(`${g.dir}${g.stem}`)) ?? []), g])
+  const mixed = (list) => list.length > 1 && list.some((g) => g.famd) && list.some((g) => g.pdf) && list.some((g) => g.markdown.length)
   for (const key of [...groups.keys()].sort()) {
     const g = groups.get(key)
     g.markdown.sort((a, b) => (a.extension === '.md' ? -1 : b.extension === '.md' ? 1 : a.extension < b.extension ? -1 : 1))
@@ -114,17 +120,26 @@ const findFamilies = async (root, scan, claimed, loc, journal) => {
     let summary = null
     let pdfIsArchive = false
     try {
+      if (scan.arriving?.has(fold(`${g.dir}${g.stem}`))) throw errorOf('EAGAIN', `${g.dir}${g.stem}: the sync is still bringing a file of this name`)
       const failed = all.find((file) => scan.unreadable.has(file.path))
       if (failed) throw errorOf(scan.unreadable.get(failed.path), `${scan.unreadable.get(failed.path)}: ${failed.path}`)
+      let takenIn = false
       if (g.famd) {
         // Also those an item has already: a text that waits for its own conversion keeps its handwriting, and takes it in then.
         const here = MAIN_EXTENSIONS.map((extension) => `${g.dir}${g.stem}${extension}`).filter((relative) => claimed.has(relative) && scan.files.has(relative))
         const order = (relative) => { const at = MAIN_EXTENSIONS.indexOf(splitStem(relative).extension.toLowerCase()); return at < 0 ? MAIN_EXTENSIONS.length : at }
         const paths = [...mains.map((main) => main.file.path), ...here].sort((a, b) => order(a) - order(b))
-        const owner = paths[await companionOwnerOf(loc, paths, g.famd.path, scan.archives)]
-        companionOwner = mains.findIndex((main) => main.file.path === owner)
-        if (mains.length && here.includes(owner)) loose.push(g.famd)
+        const found = await companionOwnerOf(loc, paths, g.famd.path, scan.archives)
+        const owner = paths[found]
+        companionOwner = found === UNCLEAR ? UNCLEAR : mains.findIndex((main) => main.file.path === owner)
+        takenIn = mains.length > 0 && here.includes(owner)
       }
+      if (companionOwner === UNCLEAR || mixed(alike.get(fold(`${g.dir}${g.stem}`)))) {
+        // A note and a PDF of one name, and nobody can say whose the handwriting is: nothing of the name is converted.
+        for (const file of all) skipped.push({ path: file.path, reason: 'same-name' })
+        continue
+      }
+      if (takenIn) loose.push(g.famd)
       if (mains[companionOwner]?.kind === 'markdown' && await waitsForPdf(loc, g.famd.path, g.markdown.map((file) => file.path), { converted: () => converted(g.dir, g.stem) })) {
         companionOwner = -1
         loose.push(g.famd)
@@ -268,6 +283,7 @@ const createConverter = (config = {}) => {
       return Number(info.bavail) * Number(info.bsize)
     }),
     log: config.log || (() => {}),
+    arriving: config.arriving || (() => []),
     onLinkedRepair: config.onLinkedRepair || null,
     knownSyncPaths: config.knownSyncPaths || null,
     previewBudgetMs: config.previewBudgetMs ?? PREVIEW_BUDGET_MS,
@@ -565,7 +581,7 @@ const createConverter = (config = {}) => {
     const scan = await scanVault(root, loc)
     if (scan.duplicates.length) cfg.log('fanote conversion: a name exists in two locations of a linked folder; the first location is used', { paths: scan.duplicates.slice(0, 50) })
     const exclude = normalizePrefixes(options.exclude)
-    const { notes: found, skipped: unread } = await findFamilies(root, scan, claimed, loc, journal)
+    const { notes: found, skipped: unread } = await findFamilies(root, withArriving(scan, cfg.arriving(root)), claimed, loc, journal)
     const skipped = unread.filter(({ path: relative }) => !underPrefix(relative, exclude))
     if (skipped.length) cfg.log('fanote conversion: notes with a file that cannot be read now wait', { paths: skipped.map((item) => item.path).slice(0, 50) })
     const notes = []
@@ -873,10 +889,13 @@ const createConverter = (config = {}) => {
     const { dir, stem } = splitStem(item.mainPath)
     const folder = ink ? dir : `${layout.PDF_SIDE_PREFIX}${dir}`
     // Room for the label, also for the name of the archive it becomes.
-    let short = stem
-    while (Buffer.byteLength(short) > 200) short = [...short].slice(0, -1).join('')
+    const labelled = (number) => changedName(stem, (whole) => {
+      let short = whole
+      while (Buffer.byteLength(whole === stem ? short : windowsName(short)) > 200) short = [...short].slice(0, -1).join('')
+      return `${short} (${ink ? OWN_PAGE : OWN_SIDE}${number === 1 ? '' : ` ${number}`})`
+    })
     for (let number = 1; number < 1000; number += 1) {
-      const name = `${folder}${short} (${ink ? OWN_PAGE : OWN_SIDE}${number === 1 ? '' : ` ${number}`})`
+      const name = `${folder}${labelled(number)}`
       const taken = ink ? [...MAIN_EXTENSIONS, layout.FANOTE_EXTENSION].map((extension) => `${name}${extension}`) : []
       let free = true
       for (const other of taken) if (await exists(await at(root, other, item.mainPath))) free = false
@@ -1146,7 +1165,7 @@ const createConverter = (config = {}) => {
     const claimed = new Set()
     for (const other of journal.items) if (!FINAL_STATES.has(other.state)) for (const relative of filesOf(other)) claimed.add(relative)
     const scan = await scanVault(root, loc)
-    const { notes, skipped, loose } = await findFamilies(root, scan, claimed, loc, journal)
+    const { notes, skipped, loose } = await findFamilies(root, withArriving(scan, cfg.arriving(root)), claimed, loc, journal)
     const ids = new Set()
     // Notes nobody can read now may show any of them.
     if (skipped.length || scan.unreadable.size) ids.add('*')
@@ -1771,7 +1790,7 @@ const createConverter = (config = {}) => {
     const loc = await locatorFor(root)
     const scan = await scanVault(root, loc)
     const prefixes = normalizePrefixes(exclude)
-    const { notes } = await findFamilies(root, scan, claimed, loc, journal)
+    const { notes } = await findFamilies(root, withArriving(scan, cfg.arriving(root)), claimed, loc, journal)
     if (notes.length || claimed.size) await assertReadable(root)
     let bytes = 0
     let largest = 0
@@ -2357,7 +2376,7 @@ const createConverter = (config = {}) => {
       let entries
       try { entries = await fsp.readdir(absDir, { withFileTypes: true }) } catch { return }
       for (const entry of entries) {
-        if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
+        if (hiddenEntry(entry.name) || entry.isSymbolicLink()) continue
         const relative = `${relDir}/${entry.name}`
         if (entry.isDirectory()) await walk(path.join(absDir, entry.name), relative, depth + 1)
         else if (entry.isFile() && layout.isFanotePath(relative)) leftovers.push({ relative, absolute: path.join(absDir, entry.name) })

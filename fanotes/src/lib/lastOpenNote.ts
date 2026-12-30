@@ -1,3 +1,5 @@
+import { originalPath } from '../../electron/windowsNames.mjs'
+
 export const collectNotePaths = (
   entries: Array<{ kind?: string; relativePath?: string; children?: unknown[] }> | null | undefined,
 ): string[] => {
@@ -38,3 +40,10 @@ export const chooseRestoredNote = (
 
 /** Files the main process lets the renderer read and write as text: Markdown and handwriting pages (a PDF note's text lives in its `.famd`). */
 export const isTextNotePath = (path: unknown): path is string => typeof path === 'string' && /\.(?:md|markdown|famd)$/iu.test(path)
+
+/** A path as notes and shared data write it, as the path of the note in this vault (Windows can hold it under another spelling). */
+export const localNotePath = <T extends string | null>(entries: Parameters<typeof collectNotePaths>[0], path: T): T => {
+  if (!path) return path
+  const paths = collectNotePaths(entries)
+  return (paths.includes(path) ? path : paths.find((candidate) => originalPath(candidate) === path) ?? path) as T
+}

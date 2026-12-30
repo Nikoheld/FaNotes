@@ -16,11 +16,11 @@ const { normalizeExcluded } = require('./local-mcp-vault.cjs')
 // user data, where a client can point at it (and the path survives updates of the AppImage).
 const MCP_RUNTIME_FILES = [
   'fanotes-mcp.cjs', 'local-mcp.cjs', 'local-mcp-transport.cjs', 'local-mcp-vault.cjs', 'local-mcp-host.cjs',
-  'german-search.cjs', 'fs-retry.cjs', 'exclusion-list.cjs', 'note-companions.cjs', 'famd.cjs', 'famdV2.mjs', 'famdPack.mjs', 'noteAnnotation.mjs', 'officeSource.mjs',
+  'german-search.cjs', 'fs-retry.cjs', 'exclusion-list.cjs', 'note-companions.cjs', 'famd.cjs', 'famd-owner.cjs', 'famdOwner.mjs', 'famdOwners.mjs', 'famdV2.mjs', 'famdPack.mjs', 'noteAnnotation.mjs', 'officeSource.mjs',
   // .fanote archives: read, and written with their version history.
   'fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs', 'replace-read.cjs', 'replace-read-worker.cjs', 'fanote-history.cjs', 'fanote-zip-pool.cjs', 'fanote-zip-worker.cjs', 'bitmap-png.cjs',
   // Every change keeps the version before it; linked folders are found like in the app.
-  'note-history.cjs', 'noteHistoryPolicy.mjs', 'folder-guard.cjs', 'entry-presence.cjs', 'folder-locations.cjs', 'entry-names.cjs',
+  'note-history.cjs', 'noteHistoryPolicy.mjs', 'folder-guard.cjs', 'entry-presence.cjs', 'folder-locations.cjs', 'entry-names.cjs', 'windowsNames.mjs',
 ]
 
 /** Copies the stdio server files to `<userData>/mcp`; returns the entry path, or '' when that failed. */

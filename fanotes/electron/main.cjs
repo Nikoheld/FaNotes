@@ -100,6 +100,8 @@ const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
 const { replaceRead } = require('./replace-read.cjs')
+const { changedName, hiddenEntry, isWindowsAlias, originalName, originalPath, OriginalPathMap, windowsPath } = require('./windowsNames.mjs')
+const windowsEntry = { windows: process.platform === 'win32' || (process.env.FANOTES_TEST_WINDOWS_NAMES === '1' && Boolean(process.env.FANOTES_TEST_DIALOGS)) }
 const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
 const { refreshLinuxLauncherIcon, refreshWindowsLauncherIcons } = require('./launcher-icons.cjs')
@@ -154,6 +156,7 @@ const {
   inkHasMarks,
   convertFamdDirectory,
   famdEncodingForSave,
+  famdLooksStored,
   parseFamd,
   placeGrownMarks,
   readFamdCompanion,
@@ -185,12 +188,15 @@ const {
   famdSiblingPaths,
   firstFreeName,
   lowerName,
+  nameTaken,
   numberedName,
   stemGroupTaken,
+  withOriginalNames,
 } = require('./note-companions.cjs')
 const goneFiles = require('./gone-files.cjs')
-const { createFamdOwners } = require('./famd-owner.cjs')
+const { createFamdOwners, famdRefusal } = require('./famd-owner.cjs')
 const { famdIsDamaged } = require('./famdDamage.mjs')
+const { newerFamd } = require('./famdOwner.mjs')
 const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -209,6 +215,7 @@ const {
   composeMarkdown: composeMarkdownOffThread,
   inspectDrawing: inspectDrawingOffThread,
   openFile: openFamdOffThread,
+  ownerFacts: famdFactsOffThread,
   rewriteText: rewriteFamdTextOffThread,
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
@@ -625,7 +632,8 @@ const IPC = Object.freeze({
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
   filesGoneWith: 'fanotes:files-gone-with',
-  famdOwner: 'fanotes:famd-owner',
+  famdOwner: 'fanotes:whose-famd',
+  pdfOwnName: 'fanotes:pdf-own-name',
   entryMissing: 'fanotes:entry-missing',
   restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
@@ -801,6 +809,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   lineHeight: 1.72,
   readableLineLength: true,
   contentWidth: 820,
+  storiesEnabled: false,
   showLineNumbers: false,
   spellcheck: true,
   autocorrect: true,
@@ -1808,14 +1817,28 @@ async function ensureInternalVaultDirectory(root) {
   return realInternalDirectory
 }
 
+// Shared documents under `.fanotes/` name notes and folders as every device does. Only the renderer gets local names.
+const localEntryPath = (value) => windowsEntry.windows && typeof value === 'string' ? windowsPath(value) : value
+const sharedEntryPath = (value) => typeof value === 'string' ? originalPath(value) : value
+const booksWithPaths = (books, name) => books.map((book) => ({ ...book, subjectPath: name(book.subjectPath), bookPath: name(book.bookPath) }))
+const toolbarWithPaths = (doc, name) => isPlainObject(doc?.folders)
+  ? { ...doc, folders: Object.fromEntries(Object.entries(doc.folders).map(([folder, assignment]) => [name(folder), assignment])) } : doc
+const subjectsWithPaths = (doc, name) => isPlainObject(doc?.subjects)
+  ? { ...doc, subjects: Object.fromEntries(Object.entries(doc.subjects).map(([key, entry]) => [key, isPlainObject(entry) ? { ...entry, folder: name(entry.folder) } : entry])) } : doc
+
+/** The key of a colour: checked in the form this device can hold, kept under the original name. */
+const colorPath = (rawPath) => {
+  normalizeRelativePath(localEntryPath(rawPath))
+  return originalPath(rawPath.replace(/^\.\//u, '').replace(/\/$/u, ''))
+}
+
 function cleanFolderColorEntries(candidate) {
-  const colors = new Map()
+  const colors = new OriginalPathMap()
   if (!isPlainObject(candidate)) return colors
   for (const [rawPath, rawColor] of Object.entries(candidate).slice(0, MAX_FOLDER_COLOR_ENTRIES)) {
     if (typeof rawColor !== 'string' || !/^#[\da-f]{6}$/i.test(rawColor)) continue
     try {
-      const normalizedPath = normalizeRelativePath(rawPath).split(path.sep).join('/')
-      colors.set(normalizedPath, rawColor.toLowerCase())
+      colors.set(colorPath(rawPath), rawColor.toLowerCase())
     } catch {
       // Invalid or internal paths are ignored without affecting the vault tree.
     }
@@ -1842,10 +1865,10 @@ async function readFolderColors(root, fileName = 'folder-colors.json') {
     const parsed = JSON.parse(raw)
     return cleanFolderColorEntries(isPlainObject(parsed) && isPlainObject(parsed.colors) ? parsed.colors : parsed)
   } catch (error) {
-    if (error?.code === 'ENOENT') return new Map()
+    if (error?.code === 'ENOENT') return new OriginalPathMap()
     if (error instanceof SyntaxError) {
       console.warn('Ordnerfarben konnten nicht gelesen werden:', error?.message ?? error)
-      return new Map()
+      return new OriginalPathMap()
     }
     throw error
   }
@@ -1857,7 +1880,7 @@ async function writeFolderColors(root, colors, fileName = 'folder-colors.json') 
     .filter(([relativePath, color]) => {
       if (typeof color !== 'string' || !/^#[\da-f]{6}$/i.test(color)) return false
       try {
-        return normalizeRelativePath(relativePath).split(path.sep).join('/') === relativePath
+        return colorPath(relativePath) === relativePath
       } catch {
         return false
       }
@@ -1988,7 +2011,7 @@ async function readSubjectBooksFromVault(root) {
 
 async function writeSubjectBooksToVault(root, books) {
   const internalDirectory = await ensureInternalVaultDirectory(root)
-  const list = parseSubjectBooks(books)
+  const list = booksWithPaths(parseSubjectBooks(books), sharedEntryPath)
   const snapshot = `${JSON.stringify({ version: 1, books: list }, null, 2)}\n`
   if (Buffer.byteLength(snapshot, 'utf8') > MAX_SUBJECT_BOOK_BYTES) {
     throw new Error('Zu viele Fachbücher für diesen Vault.')
@@ -2046,7 +2069,9 @@ function mutateFileColors(root, vaultGeneration, mutation) {
 }
 
 /** Moves (or with `to === null` drops) the colour of a path and everything below it. */
-function retargetColorEntries(colors, from, to) {
+function retargetColorEntries(colors, fromPath, toPath) {
+  const from = originalPath(fromPath)
+  const to = toPath === null ? null : originalPath(toPath)
   let changed = false
   for (const [candidate, candidateColor] of [...colors.entries()]) {
     if (candidate !== from && !candidate.startsWith(`${from}/`)) continue
@@ -2918,12 +2943,32 @@ const looseInkStandsAlone = async (famd, note, archiveBeside) => {
   return foreignInk.isForeign(note.relativePath).catch(() => false)
 }
 const looseFile = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then((found) => found.target)
-/** Whose `X.famd` is when a PDF and a text note have one name (famd-owner.cjs). Asks the disk, never a working copy. Only shares ask. */
+/**
+ * The folders one call of the window has listed: a save asks several times whose the handwriting is. A listing is used again only
+ * within that call, for a second at most (a call can wait for a lock), and only while the folder itself says that nothing came,
+ * went or was renamed in it. So every question is asked of the disk as it is then, and a big folder is read once.
+ */
+const callListings = new (require('node:async_hooks').AsyncLocalStorage)()
+const LISTING_MS = 1000
+const foldersNow = async (places) => (await Promise.all(places.map(async (place) => {
+  const info = await fsp.stat(place, { bigint: true })
+  // Whole seconds: a drive (FAT) that does not say so exactly, or at all. There every question lists again.
+  if (info.mtimeNs % 1_000_000_000n === 0n) return `${process.hrtime.bigint()}`
+  return `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}`
+}))).join('\n')
+/** Whose `X.famd` is when a PDF and a text note have one name (famd-owner.cjs). Asks the disk, never a working copy. */
 const famdOwners = createFamdOwners({
   namesIn: async (dir) => {
     const root = await assertCurrentVaultRoot()
     const places = folderLocations.exactPaths(folderLocationMap(root), dir) || [(await resolveVaultPathPhysical(dir, { allowRoot: true, expected: 'directory' })).target]
-    return (await Promise.all(places.map((place) => fsp.readdir(place, { withFileTypes: true })))).flat().filter((entry) => entry.isFile()).map((entry) => entry.name)
+    const known = callListings.getStore()
+    const now = known && await foldersNow(places)
+    const before = known?.get(places.join('\n'))
+    if (before && before.now === now && Date.now() - before.at < LISTING_MS) return before.names
+    const names = Promise.all(places.map((place) => fsp.readdir(place, { withFileTypes: true }))).then((all) => all.flat().filter((entry) => entry.isFile()).map((entry) => entry.name))
+    // `now` is from before the listing: what changed meanwhile makes the next question list again. Questions asked side by side share it.
+    known?.set(places.join('\n'), { now, at: Date.now(), names })
+    return names
   },
   statOf: async (relative) => {
     try {
@@ -2948,8 +2993,64 @@ const famdOwners = createFamdOwners({
     if (summary.error) throw new Error(`Cannot read the archive: ${summary.error}`)
     return summary.kind === 'pdf'
   },
-  writeNew: async () => { throw new Error('Nothing is written here.') },
+  writeNew: async (relative, bytes) => {
+    const { target } = await resolveVaultPathPhysical(relative, { allowMissing: true, expected: 'file' })
+    return queueFileWrite(target, () => atomicWrite(target, bytes, { mode: 0o600, exclusive: true }))
+  },
+  factsOf: async (relative, info) => (info.size >= FAMD_ASYNC_CHARS && info.size <= MAX_FAMD_BYTES ? famdFactsOffThread(await looseFile(relative)) : null),
+  pendingIn: (dir) => arrivingFiles.namesIn(currentVaultPath, dir),
 })
+
+/** The answer for a loose note or a PDF, null when nobody has to ask. A typed archive has handwriting of its own (`inkIsForeign`). */
+async function inkSideOf(notePath, was = undefined) {
+  const now = await famdOwners.ask(notePath)
+  // A save of the text comes before the one of the `.famd`: until then that repeats the text the note had.
+  const asked = now && typeof was === 'string' && now.answer.note !== now.file ? await famdOwners.ask(notePath, { was }) : now
+  return asked && !asked.archive ? asked : null
+}
+
+/** `isForeign` looks for a sign of a PDF in the text of the file: `famdOwners` has read it just now and found none. */
+const knownPlain = (notePath) => (famdOwners.isPlain(companionNotePath(notePath, '.famd')) ? '' : null)
+
+/** Whether the loose `X.famd` is not the handwriting of this note or PDF. */
+async function inkIsForeign(notePath, text = null) {
+  const asked = await famdOwners.ask(notePath)
+  if (!asked) return foreignInk.isForeign(notePath, text ?? knownPlain(notePath))
+  // Beside a typed archive only what is certainly its own is shown with it (docs/FANOTE_FORMAT.md 11.6).
+  return asked.archive ? asked.answer.note !== asked.file : asked.row.show !== 'famd'
+}
+
+const blockedInk = (asked) => famdRefusal({
+  'maybe-hidden': 'Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben. Das PDF hat vielleicht Handschrift, die hier nicht angezeigt wird; sie liegt bei der Notiz.',
+  'name-taken': 'Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben.',
+}[asked.file === asked.entry.pdf ? asked.answer.pdfSays : null] ?? (asked.answer.outcome === 'damaged' && asked.entry.famd?.newer
+  ? 'Die Handschrift unter diesem Namen braucht eine neuere FaNotes-Version. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.'
+  : asked.answer.outcome === 'damaged'
+  ? 'Die Handschrift unter diesem Namen ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.'
+  : asked.answer.outcome === 'unreadable'
+  ? 'Eine Datei mit diesem Namen ist gerade nicht lesbar. Darum lässt sich hier noch nicht von Hand schreiben.'
+  : asked.answer.owner !== 'pdf' ? 'Es gibt noch eine andere Notiz mit diesem Namen. Darum lässt sich in dieser Notiz nicht von Hand schreiben. Unter einem anderen Namen geht es.'
+  : asked.entry.pdf
+  ? 'Es gibt auch ein PDF mit diesem Namen, und die Handschrift unter diesem Namen gehört zu ihm. Darum lässt sich in dieser Notiz nicht von Hand schreiben.'
+  : 'Neben dieser Notiz liegt eine Handschrift mit demselben Namen, die wahrscheinlich zu einem PDF gehört. Benenne die Notiz um, dann kann hier geschrieben werden.'), asked.answer.outcome)
+
+/**
+ * Before the user's ink, box, mark or link goes into the `.famd` of a note or PDF: refuses where it is not its own, and keeps the
+ * file as a conflict copy where nobody can say. Asked again under the lock of the file. Returns what `inkChanged` is told after.
+ */
+async function beforeInkChange(notePath, was = undefined) {
+  const asked = await inkSideOf(notePath, was)
+  if (!asked) return null
+  if (asked.row.write === 'blocked' || asked.row.write === 'refused') throw blockedInk(asked)
+  if (asked.row.write === 'copy-then-famd') await famdOwners.keepCopy(asked, { writing: true })
+  return asked
+}
+const inkChanged = async (asked) => {
+  if (asked?.row.write === 'copy-then-famd' && asked.famdPath) await famdOwners.wrote(asked.famdPath)
+}
+
+/** The files the sync is still bringing (sync-arriving.cjs). */
+const arrivingFiles = require('./sync-arriving.cjs').createArrivingFiles({ directory: () => path.join(app.getPath('userData'), 'sync') })
 
 /**
  * One notice after the repair of archives 2026.12.1-beta.5 put into the vault folder hidden behind a linked folder:
@@ -3254,11 +3355,14 @@ const FANOTE_LOGICAL_EXTENSIONS = ['.md', '.markdown', '.famd', '.pdf', '.story'
 function freeFanoteName(desiredStem, occupied, { folder, kind, legacyExtension }) {
   const labelled = fanoteLayout.isListNameOfOther(folder, desiredStem, kind, legacyExtension)
   for (let number = 1; number <= 10000; number += 1) {
-    const stem = labelled ? `${desiredStem}${fanoteLayout.kindSuffix(kind, number)}` : number === 1 ? desiredStem : `${desiredStem} ${number}`
-    const lower = stem.normalize('NFC').toLocaleLowerCase('de-DE')
-    if (occupied.has(`${lower}${fanoteLayout.FANOTE_EXTENSION}`)) continue
-    if (FANOTE_LOGICAL_EXTENSIONS.some((extension) => occupied.has(`${lower}${extension}`))) continue
-    return `${stem}${fanoteLayout.FANOTE_EXTENSION}`
+    const archive = `${desiredStem}${fanoteLayout.FANOTE_EXTENSION}`
+    const name = labelled || number > 1
+      ? changedName(archive, (whole) => `${whole.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)}${labelled ? fanoteLayout.kindSuffix(kind, number) : ` ${number}`}${fanoteLayout.FANOTE_EXTENSION}`)
+      : archive
+    const stem = name.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
+    if (nameTaken(name, occupied)) continue
+    if (FANOTE_LOGICAL_EXTENSIONS.some((extension) => nameTaken(`${stem}${extension}`, occupied))) continue
+    return name
   }
   throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
 }
@@ -3520,7 +3624,7 @@ async function createFanoteArchive(root, parentTarget, occupiedRoots, normalized
     const archiveName = free ? `${free}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied, note)
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
-    const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
+    const title = originalName(archiveName).slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
     const now = new Date().toISOString()
     const entries = new Map([...entriesFor(title), [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
     const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
@@ -3720,11 +3824,14 @@ async function inkOfArchiveBeside(notePath, famdRelative) {
 /**
  * The `.famd` of a note: `{ target, apart }`. With a loose `X.famd` that is not this typed note's handwriting (`apart`,
  * the importer lists it as unclear) it is the entry in the note's archive, and `target` is null for a loose note. The archive
- * of the name can be that of a PDF: its handwriting is never that of the typed note.
+ * of the name can be that of a PDF: its handwriting is never that of the typed note. `asked`: why.
  */
 async function noteInkFile(notePath) {
-  const famdRelative = companionNotePath(notePath, '.famd')
-  const foreign = await foreignInk.isForeign(notePath)
+  const famdRelative = await famdOwners.famdFor(notePath)
+  const asked = await famdOwners.ask(notePath)
+  // A PDF and a loose note of one name: the one the file is not certainly for has none (docs/FANOTE_FORMAT.md 11.6).
+  if (asked && !asked.archive && asked.row.show !== 'famd') return { target: null, apart: true, asked }
+  const foreign = asked ? asked.archive && asked.answer.note !== asked.file : await foreignInk.isForeign(notePath, knownPlain(notePath))
   if (!foreign) {
     const held = await inkOfArchiveBeside(notePath, famdRelative)
     if (held) return { target: held, apart: true }
@@ -3741,14 +3848,36 @@ async function noteInkFile(notePath) {
 /** The same, for whoever has something to write into it. */
 async function writableNoteInkFile(notePath) {
   const file = await noteInkFile(notePath)
+  if (file.asked) throw blockedInk(file.asked)
   if (!file.target) throw new Error('Neben dieser Notiz liegt eine Handschrift mit demselben Namen, die wahrscheinlich zu einem PDF gehört. Benenne die Notiz um, dann kann hier geschrieben werden.')
   return file
+}
+
+/** The same, for whoever shows, copies or exports it: while nobody can tell whose it is, "none" would be a false answer. */
+async function noteInkToRead(notePath) {
+  const file = await noteInkFile(notePath)
+  if (file.asked?.answer.outcome === 'unreadable') throw new Error(`A file with the name of ${path.basename(notePath)} cannot be read now.`)
+  return file
+}
+
+/**
+ * The loose `.famd` of a loose note or PDF without a second file of its name, `{ target }`, null in it when there is none, and null
+ * when somebody has to be asked. For the statistics of every note in the vault: a few looks at single files instead of the list
+ * of the folder for each note. Another spelling of the name is not found this way: never for what is written or shown as ink.
+ */
+async function loneInkFile(notePath) {
+  const extension = path.extname(notePath)
+  const stem = notePath.slice(0, notePath.length - extension.length)
+  if (!/^\.(?:md|markdown|pdf)$/u.test(extension) || isWindowsAlias(path.basename(notePath))) return null
+  const there = (name) => looseFile(name).then((target) => target, (error) => { if (error?.code === 'ENOENT') return null; throw error })
+  const [own, famd, ...others] = await Promise.all([notePath, `${stem}.famd`, ...['.md', '.markdown', '.pdf', '.fanote'].filter((other) => other !== extension).map((other) => `${stem}${other}`)].map(there))
+  return own && !others.some(Boolean) ? { target: famd } : null
 }
 
 /** The text of a note's `.famd`, or null without one. */
 async function readNoteInkFile(notePath) {
   try {
-    const { target } = await noteInkFile(notePath)
+    const { target } = await noteInkToRead(notePath)
     return target ? (await readRegularFileNoFollow(target, MAX_FAMD_BYTES)).toString('utf8') : null
   } catch (error) {
     if (error?.code === 'ENOENT') return null
@@ -3784,9 +3913,9 @@ const pageStatsByCompanion = new Map()
 // Backup summaries (no content) per companion, keyed by `mtime:size`. The backup browser asks for every note.
 const backupSummaryByCompanion = new Map()
 
-async function loadFamdCompanion(notePath) {
+async function loadFamdCompanion(notePath, file = null) {
   const famdRelative = companionNotePath(notePath, '.famd')
-  const { target, apart } = await noteInkFile(notePath)
+  const { target, apart } = file ?? await noteInkToRead(notePath)
   if (!target) return null
   // A loose file of the name and the archive's own entry are two files.
   const inflightKey = apart ? `${famdRelative}\0archive` : famdRelative
@@ -3808,7 +3937,7 @@ async function loadFamdCompanion(notePath) {
     // while samples are turned into columns instead of one object per point.
     const parsed = info.size >= FAMD_ASYNC_CHARS
       ? await openFamdOffThread(target, MAX_FAMD_BYTES)
-      : await readNoteInkFile(notePath).then((source) => (source ? readFamdCompanion(source) : null))
+      : await (file ? readRegularFileNoFollow(target, MAX_FAMD_BYTES).then((bytes) => bytes.toString('utf8')) : readNoteInkFile(notePath)).then((source) => (source ? readFamdCompanion(source) : null))
     if (!parsed) return null
     if ((famdCompanionGeneration.get(famdRelative) || 0) !== generation) return parsed
     for (const key of [...famdCompanionCache.keys()]) {
@@ -3897,7 +4026,7 @@ async function readNoteRecords(notePath, id) {
     if (!isInsideRoot(root, await fsp.realpath(directory))) throw new Error('unsafe')
     records.push(await readRecordFile(inVault))
   }
-  const { target } = await noteInkFile(notePath)
+  const { target } = await noteInkToRead(notePath)
   if (target && fanoteVaultInstance?.isWorkPath(target)) records.push(await readRecordFile(path.join(path.dirname(target), fanoteLayout.ENTRY.assets, `${id}.json`)))
   return records.filter(Boolean)
 }
@@ -4033,6 +4162,19 @@ async function keepPdfViewStatsLocal(famdRelativePath, content) {
 }
 
 let localPageStatsStore = null
+/** Manual backups of notes whose `X.famd` is not certainly their own: on this device (note-backups-local.cjs). */
+let localNoteBackupsStore = null
+const localNoteBackups = () => {
+  localNoteBackupsStore ??= require('./note-backups-local.cjs').createLocalNoteBackups({ directory: path.join(app.getPath('userData'), 'note-backups'), atomicWrite })
+  return localNoteBackupsStore
+}
+/** All manual backups of a note: those in its own `.famd` and those kept on this device. */
+const backupsWith = async (notePath, stored) => {
+  const local = currentVaultPath ? await localNoteBackups().read(currentVaultPath, notePath) : []
+  const known = new Set((stored ?? []).map((item) => item.id))
+  return local.length ? [...(stored ?? []), ...local.filter((item) => !known.has(item.id))].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)) : stored ?? []
+}
+
 function localPageStats() {
   if (!localPageStatsStore) {
     localPageStatsStore = createLocalPageStats({
@@ -4041,6 +4183,12 @@ function localPageStats() {
     })
   }
   return localPageStatsStore
+}
+
+/** The statistics of a note whose name has a `.famd` that may be a PDF's: on this device only. */
+function keepStatsBeside(markdownRelativePath, content) {
+  const payload = typeof content === 'string' ? incomingPayload(content) : null
+  if (payload?.pageStats && currentVaultPath) localPageStats().set(currentVaultPath, markdownRelativePath.split(path.sep).join('/'), payload.pageStats)
 }
 
 /**
@@ -4075,11 +4223,18 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
   if (!isNoteExtension(extension)) return
   const famdRelativePath = companionNotePath(markdownRelativePath, '.famd')
   if (!options.held) return holdingNotes(extension === '.famd' ? writtenWith(markdownRelativePath) : [famdRelativePath], () => writeFamdCompanion(markdownRelativePath, markdown, ink, { ...options, held: true }))
+  const asked = ink === undefined ? await inkSideOf(markdownRelativePath, options.was) : await beforeInkChange(markdownRelativePath, options.was)
+  // Text and statistics alone leave a file alone that is not certainly this note's.
+  if (ink === undefined && asked?.row.writeText === 'md') return keepStatsBeside(markdownRelativePath, markdown)
   const { target } = await noteInkFile(markdownRelativePath)
   const inkJson = ink !== undefined && typeof options.inkJson === 'string' ? options.inkJson : undefined
   if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown, options.unedited === true)) return
   if (!target) await writableNoteInkFile(markdownRelativePath)
-  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, grownMarks: options.grownMarks, alike: options.alike })
+  const write = async () => {
+    const saved = await writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, grownMarks: options.grownMarks, alike: options.alike })
+    if (ink !== undefined) await inkChanged(asked)
+    return saved
+  }
   if (options.heldQueueTarget === target) return write()
   return queueFileWrite(target, write)
 }
@@ -4122,7 +4277,7 @@ async function proseAlike(famdPath) {
       throw error
     })
     const since = target === null ? null : await fsp.lstat(target).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
-    if (!since?.isFile() || await foreignInk.isForeign(prose)) continue
+    if (!since?.isFile() || await inkIsForeign(prose)) continue
     const text = (await readRegularFileNoFollow(target, noteByteLimit(prose))).toString('utf8')
     // Read only when there is a text file at all: a PDF's handwriting can be large.
     said ??= await readOptionalNoteFile(famdPath).then((before) => (before === null ? null : saysOf(before)))
@@ -4164,7 +4319,7 @@ const inkVersions = createInkVersions()
  */
 async function loadCompanionVersion(notePath) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const { target } = await noteInkFile(notePath)
+    const { target } = await noteInkToRead(notePath)
     const before = target ? await famdFileState(target) : null
     const loaded = await loadFamdCompanion(notePath)
     if (!loaded?.ink || !before) return { loaded }
@@ -4213,6 +4368,7 @@ async function mutateFamdCompanionNow(notePath, mutate) {
   const famdRelative = companionNotePath(notePath, '.famd')
   const { target } = await writableNoteInkFile(notePath)
   return queueFileWrite(target, async () => {
+    const asked = await beforeInkChange(notePath)
     invalidateFamdCompanion(famdRelative)
     await snapshotNoteHistory(markdownPath)
     return rewriteAsRead((withBytes) => famdFileState(target, withBytes), async (since) => {
@@ -4220,6 +4376,8 @@ async function mutateFamdCompanionNow(notePath, mutate) {
       const existingSource = await readNoteInkFile(notePath)
       // Written back with the same encoding, so v2 ink can stay packed.
       const existing = existingSource ? parseFamd(existingSource, { unpack: false }) : { markdown: stripFamdPayload(markdown), payload: emptyFamdPayload() }
+      // Damaged, or written by a later version: a box or mark on an empty payload would replace what is in there.
+      if (existingSource && famdLooksStored(existingSource) && !existing.payload) throw new Error('Die Notiz konnte nicht gelesen werden und wurde nicht überschrieben.')
       const body = stripFamdPayload(markdown || existing.markdown)
       const basePayload = {
         ...(existing.payload || emptyFamdPayload()),
@@ -4240,6 +4398,8 @@ async function mutateFamdCompanionNow(notePath, mutate) {
       const written = await atomicWrite(target, serializeFamd(nextBody, nextPayload, famdEncodingForSave(existingSource)), { encoding: 'utf8', mode: 0o600, keepAttributes: true, unchangedSince: since })
       if (sameInk) inkVersions.sameInk(target, since, written)
       await foreignInk.wrote(notePath)
+      await famdOwners.saved(famdRelative)
+      await inkChanged(asked)
       return next.result
     })
   })
@@ -4318,6 +4478,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     })
   }
   await foreignInk.wrote(markdownRelativePath)
+  await famdOwners.saved(famdRelativePath)
   await keepProseAlike(proseOfInk, body, statisticsOnly)
   return saved
 }
@@ -4390,7 +4551,8 @@ function splitName(name) {
   return { stem: extension ? name.slice(0, -extension.length) : name, extension }
 }
 
-async function siblingNames(parentTarget, excluding = null) {
+/** The names in a folder, in lower case: as on this disk, and as the other devices know them (`own`: see `withOriginalNames`). */
+async function siblingNames(parentTarget, excluding = null, own = null) {
   const directories = Array.isArray(parentTarget) ? parentTarget : [parentTarget]
   let names
   if (directories.length === 1) {
@@ -4413,11 +4575,11 @@ async function siblingNames(parentTarget, excluding = null) {
     const stem = excluding.slice(0, -fanoteLayout.FANOTE_EXTENSION.length).normalize('NFC').toLocaleLowerCase('de-DE')
     for (const extension of ['.md', '.markdown', '.famd', '.pdf', '.story']) names.delete(`${stem}${extension}`)
   }
-  return names
+  return withOriginalNames(names, own)
 }
 
 async function availableName(parentTarget, desiredName, excluding = null, options = null) {
-  const occupied = await siblingNames(parentTarget, excluding)
+  const occupied = await siblingNames(parentTarget, excluding, options?.ownCompanionNames ?? null)
   const currentName = options?.currentName ?? ''
   return firstFreeName(desiredName, occupied, (candidate) => (
     (Boolean(currentName) && entryNameBlocked(currentName, candidate, occupied, options?.ownCompanionNames ?? null))
@@ -4439,6 +4601,21 @@ function physicalAllowed(root, absolutePath) {
 }
 
 /**
+ * Whether `X.famd` goes along with the rename, move or trash of a loose note or PDF. Where nobody can say whose it is, the
+ * conflict copy is kept first; while a file of the name cannot be read, the operation is refused.
+ */
+async function companionsGoWith(operation, relativePath) {
+  if (!isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return true
+  const plan = await famdOwners.before(operation, relativePath)
+  return plan ? plan.follow : !await foreignInk.isForeign(relativePath)
+}
+
+/** `companionPaths` with the name the handwriting has on this disk (`famdFor`). Asked while the note itself may be gone already. */
+const companionsHere = async (relativePath) => (path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' || !companionPaths(relativePath).length
+  ? companionPaths(relativePath)
+  : [await famdOwners.famdFor(relativePath)])
+
+/**
  * Move every prose or `.famd` sibling that belongs to this note. Missing siblings are skipped. A sibling that cannot
  * be moved (Windows: locked by OneDrive, a virus scanner or the indexer, after the retries) would leave the ink under
  * the old name, split from its note: the siblings moved so far go back and the error is thrown, so the caller can
@@ -4447,7 +4624,7 @@ function physicalAllowed(root, absolutePath) {
 async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, destinationDir) {
   if (!isNoteExtension(path.extname(oldRelativePath).toLocaleLowerCase('en-US'))) return
   const moved = []
-  for (const oldCompanion of companionPaths(oldRelativePath)) {
+  for (const oldCompanion of await companionsHere(oldRelativePath)) {
     const nextCompanion = companionNotePath(nextRelativePath, path.extname(oldCompanion).toLocaleLowerCase('en-US'))
     let companion
     try {
@@ -4522,8 +4699,12 @@ async function followImportedNote(root, moves) {
  * Whether a loose `X.famd` beside the archive of a text or PDF note is this note's handwriting (the app shows it with
  * the note until the import puts it into the archive). Not when a loose note of the name is there as well.
  */
-async function hasLooseCompanion(archived) {
-  if (!archived || await foreignInk.isForeign(archived.logical) || !['markdown', 'pdf'].includes(archived.kind)) return false
+async function hasLooseCompanion(archived, operation) {
+  if (!archived || !['markdown', 'pdf'].includes(archived.kind)) return false
+  const asked = archived.kind === 'markdown' ? await famdOwners.ask(archived.logical, { operation: true }) : null
+  if (asked?.archive && asked.answer.outcome === 'damaged') return (await famdOwners.before(operation, archived.logical)).follow
+  if (asked) return Boolean(asked.famdPath) && asked.archive && asked.answer.note === asked.file
+  if (await foreignInk.isForeign(archived.logical)) return false
   const there = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then(() => true, () => false)
   const famd = companionNotePath(archived.logical, '.famd')
   if (!await there(famd)) return false
@@ -4532,7 +4713,7 @@ async function hasLooseCompanion(archived) {
 }
 
 /** Version history follows a renamed or moved note (and its `.famd`/prose companions) or every note of a folder. */
-async function relocateHistoryFor(root, oldRelativePath, nextRelativePath, isDirectory) {
+async function relocateHistoryFor(root, oldRelativePath, nextRelativePath, isDirectory, companions = true) {
   try {
     const { relocateNoteHistory } = require('./note-history.cjs')
     if (isDirectory) {
@@ -4543,7 +4724,10 @@ async function relocateHistoryFor(root, oldRelativePath, nextRelativePath, isDir
     // The versions of an archive are kept under its own path, beside the text versions under the logical one.
     if (extension !== fanoteLayout.FANOTE_EXTENSION && !isNoteExtension(extension)) return
     await relocateNoteHistory(root, oldRelativePath, nextRelativePath)
+    await localNoteBackups().move(root, oldRelativePath, nextRelativePath)
     if (extension === fanoteLayout.FANOTE_EXTENSION) return
+    // The history of an `X.famd` that stays, stays.
+    if (!companions) return
     for (const oldCompanion of companionPaths(oldRelativePath)) {
       await relocateNoteHistory(root, oldCompanion, companionNotePath(nextRelativePath, path.extname(oldCompanion).toLocaleLowerCase('en-US')))
     }
@@ -4553,19 +4737,19 @@ async function relocateHistoryFor(root, oldRelativePath, nextRelativePath, isDir
 }
 
 /** The history paths a trashed entry owns: the note and its companions, or the whole folder. */
-async function historyOwnedBy(root, relativePath, isDirectory) {
+async function historyOwnedBy(root, relativePath, isDirectory, companions = true) {
   const { historyFoldersFor } = require('./note-history.cjs')
-  const paths = isDirectory ? [relativePath] : (isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US')) ? [relativePath, ...companionPaths(relativePath)] : [])
+  const paths = isDirectory ? [relativePath] : (isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US')) ? [relativePath, ...(companions ? companionPaths(relativePath) : [])] : [])
   const folders = []
   for (const owned of paths) folders.push(...await historyFoldersFor(root, owned, isDirectory))
   return folders
 }
 
 /** Snapshot items (internal, best effort) for the history and PDF OCR / page-text sidecars of an entry. */
-async function trashSidecarUndoItems(root, relativePath, isDirectory) {
+async function trashSidecarUndoItems(root, relativePath, isDirectory, companions = true) {
   const items = []
   try {
-    for (const folder of await historyOwnedBy(root, relativePath, isDirectory)) {
+    for (const folder of await historyOwnedBy(root, relativePath, isDirectory, companions)) {
       items.push({ relativePath: `${INTERNAL_VAULT_DIRECTORY}/history/${folder.name}`, absolutePath: folder.directory, internal: true })
     }
   } catch (error) {
@@ -4614,10 +4798,11 @@ async function copyFolderCompanions(root, fromPath, toPath, generation) {
   await step('Seitentext', () => copySidecars(root, pageTextStore.DIRECTORY, pageTextStore, fromPath, toPath))
   await step('Verlauf', () => require('./note-history.cjs').copyNoteHistory(root, fromPath, toPath, true))
   const copyColors = (colors) => {
+    const from = originalPath(fromPath)
     let changed = false
     for (const [candidate, color] of [...colors.entries()]) {
-      if (candidate !== fromPath && !candidate.startsWith(`${fromPath}/`)) continue
-      const next = `${toPath}${candidate.slice(fromPath.length)}`
+      if (candidate !== from && !candidate.startsWith(`${from}/`)) continue
+      const next = `${originalPath(toPath)}${candidate.slice(from.length)}`
       if (colors.has(next)) continue
       colors.set(next, color)
       changed = true
@@ -4630,7 +4815,7 @@ async function copyFolderCompanions(root, fromPath, toPath, generation) {
 
 async function trashNoteCompanions(relativePath) {
   if (!isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
-  for (const oldCompanion of companionPaths(relativePath)) {
+  for (const oldCompanion of await companionsHere(relativePath)) {
     try {
       // Only a file on disk: an archive of this name is another note.
       const companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
@@ -4659,7 +4844,7 @@ function cleanCachedTreeEntries(candidate, parentPath = '', depth = 0, state = {
     if (state.entries > MAX_TREE_CACHE_ENTRIES || !isPlainObject(entry)) throw new Error('Der Dateibaum-Cache ist zu groß oder ungültig.')
     if (
       typeof entry.name !== 'string' || !entry.name || entry.name.length > 255 ||
-      entry.name.startsWith('.') || entry.name.includes('/') || entry.name.includes('\\') || entry.name.includes('\0')
+      hiddenEntry(entry.name) || entry.name.includes('/') || entry.name.includes('\\') || entry.name.includes('\0')
     ) throw new Error('Der Dateibaum-Cache enthält einen ungültigen Namen.')
     const expectedPath = parentPath ? `${parentPath}/${entry.name}` : entry.name
     if (entry.relativePath !== expectedPath || !['file', 'folder'].includes(entry.kind)) {
@@ -4811,7 +4996,7 @@ async function collectMarkdownFiles(root, directory, output, depth = 0, logicalD
     const scanReal = mapped ? await fsp.realpath(scan).catch(() => null) : containRoot
     if (mapped && !scanReal) continue
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || seen.has(entry.name)) continue
+      if (hiddenEntry(entry.name) || seen.has(entry.name)) continue
       const absolutePath = path.join(scan, entry.name)
       const info = await fsp.lstat(absolutePath).catch(() => null)
       if (!info || info.isSymbolicLink()) continue
@@ -4947,6 +5132,7 @@ function getVaultSearchIndex(root) {
       path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' && famdSiblingPaths(relativePath).some((sibling) => has(sibling))
     ),
     companionPath: (relativePath) => (path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' ? null : companionNotePath(relativePath, '.famd')),
+    fellowPaths: (relativePath) => (path.extname(relativePath).toLocaleLowerCase('en-US') === '.pdf' ? ['.md', '.markdown'] : ['.pdf']).map((extension) => companionNotePath(relativePath, extension)),
     titleOf: (file) => splitName(path.basename(file.absolutePath)).stem,
     readNote: (file) => readSearchableNote(file),
     listReadings: () => inkReadings().keys(),
@@ -5183,7 +5369,7 @@ const PDF_SIDE_PAGES_KIND = 'fanotes-pdf-side-pages'
 
 function pdfSideSegments(logicalPath) {
   const segments = String(logicalPath || '').split('/').filter(Boolean)
-  if (segments.some((segment) => segment === '.' || segment === '..' || segment.startsWith('.') || segment.includes('\\') || segment.includes('\0'))) {
+  if (segments.some((segment) => segment === '.' || segment === '..' || hiddenEntry(segment) || segment.includes('\\') || segment.includes('\0'))) {
     throw new Error('Ungültiger Pfad für leere PDF-Seiten.')
   }
   return segments
@@ -5669,7 +5855,7 @@ function handle(channel, listener) {
     const startedAt = performance.now()
     try {
       const savedIn = currentVaultPath
-      const result = await windowCalls.run(windowCallCount += 1, () => listener(event, ...args))
+      const result = await windowCalls.run(windowCallCount += 1, () => callListings.run(new Map(), () => listener(event, ...args)))
       await assertSavedInVault(channel, args, savedIn)
       audit.ipcDone(channel, args, startedAt, result)
       writeCapture.settled(write)
@@ -6726,6 +6912,8 @@ function registerIpcHandlers() {
     if (outside) return externalMarkdownRead(outside)
     await ensureBootstrap()
     assertMarkdownPath(relativePath)
+    // `X.famd` beside `X.pdf` is asked for as the PDF's text: a note's or an unclear one is not shown there.
+    if (/\.famd$/iu.test(relativePath) && await inkIsForeign(normalizeRelativePath(relativePath).split(path.sep).join('/'))) return ''
     try {
       const { target } = await resolveVaultPath(relativePath, { expected: 'file' })
       const buffer = await readRegularFileNoFollow(target, noteByteLimit(relativePath))
@@ -6781,6 +6969,13 @@ function registerIpcHandlers() {
         await ensureBootstrap()
         assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
         const allowCreateFamd = path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd'
+        const asked = allowCreateFamd ? await inkSideOf(normalizedRelativePath) : null
+        if (asked && asked.row.write !== 'famd') {
+          // The PDF of this name has no file of its own: its statistics stay on this device, nothing else is taken.
+          const kept = await keepPdfViewStatsLocal(normalizedRelativePath, content)
+          if (kept) return kept
+          throw blockedInk(asked)
+        }
         const { root: resolvedRoot, target } = await resolveVaultPath(normalizedRelativePath, {
           allowMissing: allowCreateFamd,
           expected: 'file',
@@ -6825,7 +7020,8 @@ function registerIpcHandlers() {
           }
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           // Whose the handwriting beside it is shows in the text it was written with: asked before that text changes.
-          await foreignInk.isForeign(normalizedRelativePath)
+          await inkIsForeign(normalizedRelativePath)
+          const was = (await inkSideOf(normalizedRelativePath))?.entry.notes.find((note) => note.file === path.basename(normalizedRelativePath))?.text
           if (path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd') {
             invalidateFamdCompanion(normalizedRelativePath)
           }
@@ -6920,6 +7116,7 @@ function registerIpcHandlers() {
             heldQueueTarget,
             alike,
             statisticsOnly: unchanged,
+            was,
             // Also when a tab is closed or the app quits: those saves carry the statistics of a note nobody typed in.
             unedited: sameText && companionInk === undefined,
             ...(expect && isFamdFile ? { versions: [...expect, heldVersion(written)] } : {}),
@@ -6973,7 +7170,7 @@ function registerIpcHandlers() {
       expected: 'directory',
       asContent: true,
     })
-    let desiredName = safeEntryName(preferredName, localizeText('Unbenannte Notiz', currentUiLanguage()))
+    let desiredName = safeEntryName(preferredName, localizeText('Unbenannte Notiz', currentUiLanguage()), windowsEntry)
     const requestedExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
     // As for a rename: only a known suffix is an extension; in "1.2 Kinematik" or "Dr. Meier" the dot belongs to the name.
     if (!TREE_EXTENSIONS.has(requestedExtension)) desiredName += '.md'
@@ -6994,7 +7191,7 @@ function registerIpcHandlers() {
       let fileHandle
       let created = false
       try {
-        const title = splitName(candidate).stem
+        const title = splitName(originalName(candidate)).stem
         fileHandle = await fsp.open(
           absolutePath,
           fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0),
@@ -7033,7 +7230,7 @@ function registerIpcHandlers() {
       expected: 'directory',
       asContent: true,
     })
-    const desiredName = safeEntryName(preferredName, localizeText('Neuer Ordner', currentUiLanguage()))
+    const desiredName = safeEntryName(preferredName, localizeText('Neuer Ordner', currentUiLanguage()), windowsEntry)
     const folderRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
     let candidate = await availableName(folderRoots.mapped ? folderRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
@@ -7132,7 +7329,7 @@ function registerIpcHandlers() {
     const walk = async (directory, prefix, depth) => {
       if (depth > 4 || out.length > 20000) return
       for (const entry of await fsp.readdir(directory, { withFileTypes: true })) {
-        if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+        if (entry.isSymbolicLink() || hiddenEntry(entry.name)) continue
         const relative = prefix ? `${prefix}/${entry.name}` : entry.name
         if (entry.isDirectory()) await walk(path.join(directory, entry.name), relative, depth + 1)
         else if (entry.isFile() && /\.(?:json|md)$/iu.test(entry.name)) out.push(relative)
@@ -7259,12 +7456,33 @@ function registerIpcHandlers() {
   }
 
   handle(IPC.filesGoneWith, (_event, relativePath) => (typeof relativePath === 'string' ? goneFiles.take(relativePath) : null))
-  handle(IPC.famdOwner, async (_event, relativePath) => {
+  // With an `operation` ('share', 'duplicate') the conflict copy is kept first where the table wants one, and it is refused while
+  // a file of the name cannot be read. `copyTo`: the duplicate gets a damaged file byte for byte.
+  handle(IPC.famdOwner, async (_event, relativePath, operation, copyTo) => {
     if (typeof relativePath !== 'string' || !isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return null
     await ensureBootstrap()
-    const asked = await famdOwners.ask(normalizeRelativePath(relativePath).split(path.sep).join('/'))
-    // A typed archive has handwriting of its own.
-    return asked && !asked.archive ? { outcome: asked.answer.outcome, withFamd: asked.row.share.endsWith('with-famd') } : null
+    const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
+    if (operation === 'share' || operation === 'duplicate') await holdingNote(companionNotePath(notePath, '.famd'), async () => {
+      const plan = await famdOwners.before(operation, notePath)
+      if (operation !== 'duplicate' || !plan?.follow || plan.asked.answer.outcome !== 'damaged' || typeof copyTo !== 'string') return
+      assertNotePath(copyTo)
+      const from = await looseFile(plan.asked.famdPath)
+      const { target: to } = await resolveVaultPathPhysical(companionNotePath(normalizeRelativePath(copyTo).split(path.sep).join('/'), '.famd'), { allowMissing: true, expected: 'file' })
+      await atomicWrite(to, await readRegularFileNoFollow(from, MAX_FAMD_BYTES), { mode: 0o600, exclusive: true })
+    })
+    const asked = await inkSideOf(notePath)
+    if (!asked) return null
+    const { answer, row, pdfPath } = asked
+    const says = row.write === 'famd' || row.write === 'copy-then-famd' ? null
+      : asked.file === asked.entry.pdf ? answer.pdfSays
+      : answer.outcome === 'damaged' ? (asked.entry.famd?.newer ? 'newer' : 'damaged')
+        : answer.outcome === 'unreadable' ? 'unreadable' : answer.outcome === 'pdf-not-here' ? 'pdf-not-here' : answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
+    return { outcome: answer.outcome, says, withFamd: row.share.endsWith('with-famd'), pdfPath }
+  })
+  handle(IPC.pdfOwnName, async (_event, relativePath) => {
+    await ensureBootstrap()
+    if (typeof relativePath !== 'string' || path.extname(relativePath).toLocaleLowerCase('en-US') !== '.pdf') return null
+    return famdOwners.pdfNameFor(normalizeRelativePath(relativePath).split(path.sep).join('/'))
   })
   handle(IPC.renameEntry, (_event, relativePath, nextName, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
@@ -7284,9 +7502,9 @@ function registerIpcHandlers() {
         throw new Error('Der Vault wurde während des Umbenennens verändert.')
       }
       const archived = resolvedEntry.fanote ?? null
-      const looseInk = await hasLooseCompanion(archived)
+      const looseInk = await hasLooseCompanion(archived, 'rename')
       // Handwriting of the name that is not this note's stays where it is.
-      const companionsFollow = archived ? looseInk : !await foreignInk.isForeign(logicalIdentity(root, target))
+      const companionsFollow = archived ? looseInk : await companionsGoWith('rename', logicalIdentity(root, target))
       // Working copies at or below the entry are packed and closed first: the archive must hold every edit.
       await releaseFanoteSessions(root, target)
 
@@ -7294,11 +7512,11 @@ function registerIpcHandlers() {
       if (!info.isFile() && !info.isDirectory()) throw new Error('Dieser Eintrag kann nicht umbenannt werden.')
       const parentTarget = path.dirname(target)
       const currentName = path.basename(target)
-      let desiredName = safeEntryName(nextName, currentName)
+      let desiredName = safeEntryName(nextName, currentName, windowsEntry)
 
       if (archived) {
         // A note in an archive keeps its kind: `Neu.md` or `Neu` renames `X.fanote` to `Neu.fanote`.
-        desiredName = `${fanoteStemFromName(safeEntryName(nextName, path.basename(archived.logical)))}${fanoteLayout.FANOTE_EXTENSION}`
+        desiredName = `${fanoteStemFromName(safeEntryName(nextName, path.basename(archived.logical), windowsEntry))}${fanoteLayout.FANOTE_EXTENSION}`
       } else if (info.isFile()) {
         const oldExtension = path.extname(currentName).toLocaleLowerCase('en-US')
         const newExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
@@ -7314,14 +7532,15 @@ function registerIpcHandlers() {
         if (!textNote && MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Datei wird durch Umbenennen nicht zur Notiz. Importiere sie stattdessen.')
       }
 
-      if (desiredName === currentName) return relativePath
+      // Also when only the name on this disk differs: for the other devices it is the same one.
+      if (originalName(desiredName) === originalName(currentName)) return relativePath
       const currentExtension = path.extname(currentName).toLocaleLowerCase('en-US')
       const guardCompanions = info.isFile() && isNoteExtension(currentExtension)
       const uniqueName = archived
         ? freeFanoteName(desiredName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), await siblingNames(parentTarget, currentName), { folder: archived.logical.split('/').slice(0, -1).join('/'), kind: archived.kind, legacyExtension: archived.legacyExtension })
         : await availableName(parentTarget, desiredName, currentName, guardCompanions ? {
           currentName,
-          ownCompanionNames: new Set(companionPaths(currentName).map((item) => lowerName(path.basename(item)))),
+          ownCompanionNames: new Set((companionsFollow ? companionPaths(currentName) : []).map((item) => lowerName(path.basename(item)))),
         } : null)
       const destination = path.join(parentTarget, uniqueName)
       if (!physicalAllowed(root, destination)) throw new Error('Das Umbenennungsziel liegt außerhalb des Vaults.')
@@ -7337,23 +7556,14 @@ function registerIpcHandlers() {
       if (info.isFile() && companionsFollow) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, path.dirname(destination), target, destination)
       if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
-      await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
+      await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory(), companionsFollow || Boolean(archived))
       if (info.isDirectory()) {
         const map = folderLocationMap(root)
         const renamed = folderLocations.retargetMap(map, oldRelativePath, nextRelativePath)
         if (renamed !== map) rememberFolderLocationMap(root, renamed)
       }
       try {
-        await mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-          let changed = false
-          for (const [candidate, candidateColor] of [...colors.entries()]) {
-            if (candidate !== oldRelativePath && !candidate.startsWith(`${oldRelativePath}/`)) continue
-            colors.delete(candidate)
-            colors.set(candidate === oldRelativePath ? nextRelativePath : `${nextRelativePath}${candidate.slice(oldRelativePath.length)}`, candidateColor)
-            changed = true
-          }
-          return changed
-        })
+        await mutateFolderColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, oldRelativePath, nextRelativePath))
       } catch (error) {
         console.warn('Ordnerfarben konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
       }
@@ -7363,10 +7573,10 @@ function registerIpcHandlers() {
         console.warn('Dokumentfarben konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
       }
       if (info.isDirectory()) {
-        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Werkzeugleisten-Profile konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
         })
-        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Fächerzuordnung konnte nach dem Umbenennen nicht nachgeführt werden:', error?.message ?? error)
         })
       }
@@ -7395,11 +7605,14 @@ function registerIpcHandlers() {
       await releaseFanoteSessions(root, target)
       if (root !== initial.root || target !== initial.target) throw new Error('Der Vault wurde während des Duplizierens verändert.')
       const copyWord = localizeText('Kopie', currentUiLanguage())
-      let base = path.basename(target)
-      for (const word of new Set([copyWord, 'Kopie', 'Copy'])) {
-        const stripped = base.replace(new RegExp(` ${word.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?: \\d+)?$`, 'u'), '').trim()
-        if (stripped) base = stripped
-      }
+      const copyName = changedName(path.basename(target), (whole) => {
+        let base = whole
+        for (const word of new Set([copyWord, 'Kopie', 'Copy'])) {
+          const stripped = base.replace(new RegExp(` ${word.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?: \\d+)?$`, 'u'), '').trim()
+          if (stripped) base = stripped
+        }
+        return `${base} ${copyWord}`
+      })
       let destination = ''
       let files = 0
       // Every copied note is a note of its own: no two get the same moment of creation.
@@ -7424,7 +7637,7 @@ function registerIpcHandlers() {
       // folder this call created is ever removed.
       let created = false
       for (let attempt = 0; attempt < 50 && !created; attempt += 1) {
-        const candidate = path.join(path.dirname(target), await availableName(path.dirname(target), `${base} ${copyWord}`))
+        const candidate = path.join(path.dirname(target), await availableName(path.dirname(target), copyName))
         if (!physicalAllowed(root, candidate)) throw new Error('Das Ziel liegt außerhalb des Vaults.')
         if (candidate === target || candidate.startsWith(`${target}${path.sep}`)) throw new Error('Der Ordner kann nicht in sich selbst kopiert werden.')
         try {
@@ -7466,9 +7679,9 @@ function registerIpcHandlers() {
         throw new Error('Der Vault wurde während des Verschiebens verändert.')
       }
       const archived = resolvedEntry.fanote ?? null
-      const looseInk = await hasLooseCompanion(archived)
+      const looseInk = await hasLooseCompanion(archived, 'move')
       // Handwriting of the name that is not this note's stays where it is.
-      const companionsFollow = archived ? looseInk : !await foreignInk.isForeign(logicalIdentity(root, target))
+      const companionsFollow = archived ? looseInk : await companionsGoWith('move', logicalIdentity(root, target))
       await releaseFanoteSessions(root, target)
 
       const info = await fsp.lstat(target)
@@ -7496,10 +7709,11 @@ function registerIpcHandlers() {
       const guardCompanions = info.isFile() && isNoteExtension(noteExtension)
       let desiredName = currentName
       if (restoreName !== undefined) {
-        if (safeEntryName(restoreName, '') !== restoreName || (info.isFile() && path.extname(restoreName) !== path.extname(oldRelativePath))) {
+        const restored = safeEntryName(restoreName, '', windowsEntry)
+        if (originalName(restored) !== originalName(restoreName) || (info.isFile() && path.extname(restoreName) !== path.extname(oldRelativePath))) {
           throw new Error('Dieser Name ist nicht erlaubt.')
         }
-        desiredName = archived ? `${fanoteStemFromName(restoreName)}${fanoteLayout.FANOTE_EXTENSION}` : restoreName
+        desiredName = archived ? `${fanoteStemFromName(restored)}${fanoteLayout.FANOTE_EXTENSION}` : restored
       }
       const uniqueName = archived
         ? freeFanoteName(desiredName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied, { folder: destRelative, kind: archived.kind, legacyExtension: archived.legacyExtension })
@@ -7521,7 +7735,7 @@ function registerIpcHandlers() {
       if (info.isFile() && companionsFollow) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, destDir, target, destination)
       if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
-      await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
+      await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory(), companionsFollow || Boolean(archived))
       if (info.isDirectory()) {
         const map = folderLocationMap(root)
         const moved = folderLocations.retargetMap(map, oldRelativePath, nextRelativePath)
@@ -7529,16 +7743,7 @@ function registerIpcHandlers() {
       }
 
       try {
-        await mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-          let changed = false
-          for (const [candidate, candidateColor] of [...colors.entries()]) {
-            if (candidate !== oldRelativePath && !candidate.startsWith(`${oldRelativePath}/`)) continue
-            colors.delete(candidate)
-            colors.set(candidate === oldRelativePath ? nextRelativePath : `${nextRelativePath}${candidate.slice(oldRelativePath.length)}`, candidateColor)
-            changed = true
-          }
-          return changed
-        })
+        await mutateFolderColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, oldRelativePath, nextRelativePath))
       } catch (error) {
         console.warn('Ordnerfarben konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
       }
@@ -7548,10 +7753,10 @@ function registerIpcHandlers() {
         console.warn('Dokumentfarben konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
       }
       if (info.isDirectory()) {
-        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Werkzeugleisten-Profile konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
         })
-        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+        await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, originalPath(oldRelativePath), originalPath(nextRelativePath))).catch((error) => {
           console.warn('Fächerzuordnung konnte nach dem Verschieben nicht nachgeführt werden:', error?.message ?? error)
         })
       }
@@ -7588,9 +7793,9 @@ function registerIpcHandlers() {
       const trashedRelativePath = archived ? archived.logical : logicalIdentity(root, target)
       const trashedFileRelativePath = logicalIdentity(root, target)
       const trashedInfo = await fsp.lstat(target)
-      const looseInk = await hasLooseCompanion(archived)
+      const looseInk = await hasLooseCompanion(archived, 'trash')
       // Handwriting of the name that is not this note's stays where it is.
-      const companionsFollow = archived ? looseInk : !await foreignInk.isForeign(logicalIdentity(root, target))
+      const companionsFollow = archived ? looseInk : await companionsGoWith('trash', logicalIdentity(root, target))
       // Keep a private copy for a short undo window (null when too large: no undo is offered).
       // The PDF side pages and the folder/file colours go with the entry, so undo brings them back too.
       const undoItems = []
@@ -7601,20 +7806,21 @@ function registerIpcHandlers() {
           if (sideInfo && !sideInfo.isSymbolicLink()) undoItems.push({ relativePath: path.relative(root, sideTarget).split(path.sep).join('/'), absolutePath: sideTarget, internal: true })
         } catch { /* no side pages to keep */ }
       }
-      undoItems.push(...await trashSidecarUndoItems(root, trashedRelativePath, trashedInfo.isDirectory()))
+      undoItems.push(...await trashSidecarUndoItems(root, trashedRelativePath, trashedInfo.isDirectory(), companionsFollow || Boolean(archived)))
       const undoMeta = { folderColors: [], fileColors: [], folderLocations: [], textVersions: null }
-      try { undoMeta.textVersions = { path: trashedRelativePath, folder: trashedInfo.isDirectory(), kept: await require('./note-history.cjs').versionIdsOf(await historyOwnedBy(root, trashedRelativePath, trashedInfo.isDirectory())) } } catch { /* the history stays as it is then */ }
+      try { undoMeta.textVersions = { path: trashedRelativePath, folder: trashedInfo.isDirectory(), companions: companionsFollow || Boolean(archived), kept: await require('./note-history.cjs').versionIdsOf(await historyOwnedBy(root, trashedRelativePath, trashedInfo.isDirectory(), companionsFollow || Boolean(archived))) } } catch { /* the history stays as it is then */ }
       // A linked (external) folder keeps its mapping through undo.
       if (trashedInfo.isDirectory()) undoMeta.folderLocations = folderLocations.entriesWithin(folderLocationMap(root), trashedRelativePath)
       try {
-        const inside = (candidate) => candidate === trashedRelativePath || candidate.startsWith(`${trashedRelativePath}/`)
+        const trashedName = originalPath(trashedRelativePath)
+        const inside = (candidate) => candidate === trashedName || candidate.startsWith(`${trashedName}/`)
         undoMeta.folderColors = [...(await readFolderColors(root)).entries()].filter(([candidate]) => inside(candidate))
         undoMeta.fileColors = [...(await readFileColors(root)).entries()].filter(([candidate]) => inside(candidate))
       } catch { /* colours are cosmetic */ }
       undoToken = await trashUndo.snapshot(trashUndoDir(), [
         { relativePath: trashedFileRelativePath, absolutePath: target },
         ...(companionsFollow && trashedInfo.isFile() && isNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))
-          ? (await Promise.all(companionPaths(trashedRelativePath).map(async (rel) => {
+          ? (await Promise.all((await companionsHere(trashedRelativePath)).map(async (rel) => {
             try { return { relativePath: rel, absolutePath: (await resolveVaultPathPhysical(rel, { expected: 'file' })).target } } catch { return null }
           }))).filter(Boolean)
           : []),
@@ -7649,17 +7855,9 @@ function registerIpcHandlers() {
       await cleanup('side pages', async () => { if (!archived) await trashPdfSidePages(root, trashedRelativePath, trashedInfo.isDirectory()) })
       // The version history stays: for the undo, for a note taken back out of the system trash, and in the list of histories
       // without a note. It may also hold versions of an earlier note of that name.
-      await cleanup('folder colours', () => mutateFolderColors(root, requestedVaultGeneration, (colors) => {
-        let changed = false
-        for (const candidate of [...colors.keys()]) {
-          if (candidate !== trashedRelativePath && !candidate.startsWith(`${trashedRelativePath}/`)) continue
-          colors.delete(candidate)
-          changed = true
-        }
-        return changed
-      }))
+      await cleanup('folder colours', () => mutateFolderColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, trashedRelativePath, null)))
       await cleanup('file colours', () => mutateFileColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, trashedRelativePath, null)))
-      await cleanup('subjects', () => mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, trashedRelativePath, null)))
+      await cleanup('subjects', () => mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => schoolSubjects.retargetSubjectFolders(doc, originalPath(trashedRelativePath), null)))
       await cleanup('PDF text', () => rewritePdfOcrSidecars(root, trashedRelativePath, null))
       await cleanup('page text', () => rewritePageTextSidecars(root, trashedRelativePath, null))
       return undoToken
@@ -7679,9 +7877,9 @@ function registerIpcHandlers() {
         const root = await assertCurrentVaultRoot()
         // Another note may have had the name meanwhile: its versions are not this note's.
         if (meta?.textVersions) {
-          const { path: trashed, folder, kept } = meta.textVersions
+          const { path: trashed, folder, kept, companions = true } = meta.textVersions
           try {
-            for (const { notePath } of await historyOwnedBy(root, trashed, folder)) await require('./note-history.cjs').setLaterApart(root, notePath, kept.find((item) => item.path === notePath)?.ids ?? [])
+            for (const { notePath } of await historyOwnedBy(root, trashed, folder, companions)) await require('./note-history.cjs').setLaterApart(root, notePath, kept.find((item) => item.path === notePath)?.ids ?? [])
           } catch (error) {
             console.warn('FaNotes: Verlauf konnte nach dem Rückgängigmachen nicht getrennt werden:', error?.message ?? error)
           }
@@ -7881,6 +8079,12 @@ function registerIpcHandlers() {
       console.warn('FaNotes: an empty handwriting page was not written over stored strokes.')
       return savedResult()
     }
+    // Before the record of the drawing: where the file is not certainly this note's or PDF's, nothing of it is written.
+    if (typeof payload.noteRelativePath === 'string' && payload.noteRelativePath.trim()) {
+      const notePath = normalizeRelativePath(payload.noteRelativePath).split(path.sep).join('/')
+      await beforeInkChange(notePath)
+      await keepPdfFrame(notePath)
+    }
     if (png) await queueFileWrite(imagePath, async () => atomicWrite(imagePath, png, { mode: 0o600 }))
     await queueFileWrite(dataPath, async () => {
       if (await keepOtherRecord(dataPath, payload.noteRelativePath)) await atomicWrite(dataPath, payload.drawingJson, { encoding: 'utf8', mode: 0o600 })
@@ -7999,24 +8203,47 @@ function registerIpcHandlers() {
   // Which frame a PDF note's ink lives in (see src/lib/pdfFrame.ts). A note written before the rotation fix has ink
   // without a marker and stays in the legacy frame; `record` stores the frame in the note once, so it is not
   // re-guessed after the first stroke of a blank note is saved.
-  handle(IPC.resolvePdfFrame, async (_event, relativePath, record) => {
+  /** PDF -> the frame its page is shown in, while its file does not say it. It is written with the first ink, box or mark (`keepPdfFrame`). */
+  const framesNotKept = new Map()
+  const holdsPlaced = (payload) => Boolean(payload) && (
+    inkHasMarks(payload.ink)
+    || payloadHoldsPlacedText(payload) // the renderer's noteHoldsPlacedContent uses the same check
+  )
+  const writePdfFrame = (notePath, frame) => mutateFamdCompanion(notePath, () => ({ payload: { pdfFrame: frame === 'legacy' ? 1 : 2 } }))
+  /** Before something somebody drew or set is saved on a PDF. Opening one writes nothing. */
+  const keepPdfFrame = async (notePath) => {
+    const frame = framesNotKept.get(notePath)
+    if (!frame) return
+    const source = await readNoteInkFile(notePath)
+    const payload = source ? parseFamd(source, { unpack: false }).payload : null
+    const known = payload?.pdfFrame === 1 || payload?.pdfFrame === 2
+    // Ink that came from elsewhere meanwhile and does not say its frame is in the old one.
+    if (!known && !(frame === 'page' && holdsPlaced(payload))) await writePdfFrame(notePath, frame)
+    framesNotKept.delete(notePath)
+  }
+
+  // `later`: the window shows the PDF in the frame `record`; nothing is written until something is placed on it.
+  handle(IPC.resolvePdfFrame, async (_event, relativePath, record, later) => {
     await ensureBootstrap()
     const notePath = assertPdfSideNotePath(relativePath)
     const root = await assertCurrentVaultRoot()
+    // Without handwriting of its own (a note has the name) there is no frame to keep.
+    const asked = await inkSideOf(notePath)
+    if (asked && asked.row.show !== 'famd') return { frame: 'page', marked: false }
     // Loose handwriting beside the archive of the PDF is not what the page shows (`inkOfArchiveBeside`).
     const source = await readNoteInkFile(notePath).catch(() => null)
     const payload = source ? parseFamd(source, { unpack: false }).payload : null
     if (payload?.pdfFrame === 1 || payload?.pdfFrame === 2) return { frame: payload.pdfFrame === 1 ? 'legacy' : 'page', marked: true }
     let sideExists = false
     try { sideExists = (await fsp.lstat((await pdfSideFileFor(root, notePath)).target)).isFile() } catch { /* no side pages */ }
-    const holds = Boolean(payload) && (
-      inkHasMarks(payload.ink)
-      || payloadHoldsPlacedText(payload) // the renderer's noteHoldsPlacedContent uses the same check
-    )
+    const holds = holdsPlaced(payload)
     const frame = record === 'legacy' || record === 'page' ? record : (holds || sideExists ? 'legacy' : 'page')
-    if (record === 'legacy' || record === 'page') {
-      await mutateFamdCompanion(notePath, () => ({ payload: { pdfFrame: record === 'legacy' ? 1 : 2 } }))
+    // Drawn on before the window had looked at every page of the PDF: then it is written now.
+    if (later === true && (record === 'legacy' || (record === 'page' && !holds && !sideExists))) {
+      framesNotKept.set(notePath, record)
+      return { frame, marked: false }
     }
+    if (record === 'legacy' || record === 'page') await writePdfFrame(notePath, record)
     return { frame, marked: record === 'legacy' || record === 'page' }
   })
 
@@ -8032,6 +8259,8 @@ function registerIpcHandlers() {
     if (!parsed.payload || parsed.payload.ink?.kind !== PDF_SIDE_PAGES_KIND || !Array.isArray(parsed.payload.ink.ink)) {
       throw new Error('Die leeren PDF-Seiten sind ungültig.')
     }
+    // Side pages without a frame of the PDF would stand for the old one. They are the PDF's also where `X.famd` is not.
+    await keepPdfFrame(notePath).catch((error) => { if (error?.code !== 'famd-owner') throw error })
     // The conversion holds the PDF while it takes its side pages along.
     return holdingNote(notePath, async () => {
       const root = await assertCurrentVaultRoot()
@@ -8084,6 +8313,8 @@ function registerIpcHandlers() {
     const famdRelative = companionNotePath(notePath, '.famd')
     const { loaded, inkVersion } = await loadCompanionVersion(notePath)
     if (!loaded?.ink) {
+      const asked = await inkSideOf(notePath)
+      if (asked?.row.show === 'none') return null
       const markdownPath = noteMarkdownSourcePath(notePath)
       return recordInkOfNote(notePath, null, noteInkMarkerId(loaded?.markdown ?? await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))))
     }
@@ -8149,15 +8380,23 @@ function registerIpcHandlers() {
     // The statistics page asks for every note. A stat is cheap; parsing a companion with ink is not.
     const famdRelative = companionNotePath(notePath, '.famd')
     let signature = null
+    const lone = await loneInkFile(notePath).catch(() => null)
     try {
-      const { target } = await noteInkFile(notePath)
+      const { target } = lone ?? await noteInkFile(notePath)
       const info = target ? await statRegularFileNoFollow(target, MAX_FAMD_BYTES) : null
       if (info) signature = `${info.mtimeMs}:${info.size}`
     } catch { signature = null }
     if (!signature) return currentVaultPath ? localPageStats().get(currentVaultPath, notePath) : null
     const known = signature ? pageStatsByCompanion.get(famdRelative) : null
-    if (known && known.signature === signature) return known.pageStats
-    const loaded = await loadFamdCompanion(notePath)
+    if (lone && known?.signature === signature) return known.pageStats
+    const alone = lone && await loadFamdCompanion(notePath, { target: lone.target, apart: false })
+    // Handwriting on a PDF that is not here under this very name: that is asked.
+    const plain = alone && (path.extname(notePath) === '.pdf' || !alone.ink?.pdfLayout) ? alone : null
+    // Of a note whose file may be a PDF's they are kept on this device (`keepStatsBeside`).
+    const beside = !plain && (await inkSideOf(notePath))?.row.writeText === 'md' ? localPageStats().get(currentVaultPath, notePath) : null
+    if (beside) return beside
+    if (!plain && known && known.signature === signature) return known.pageStats
+    const loaded = plain ?? await loadFamdCompanion(notePath)
     const pageStats = loaded?.pageStats ?? null
     if (signature) {
       pageStatsByCompanion.delete(famdRelative)
@@ -8215,7 +8454,7 @@ function registerIpcHandlers() {
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
-    const own = (list) => parseNoteLinks(list).map((link) => ({ ...link, sourcePath: notePath }))
+    const own = (list) => parseNoteLinks(list).map((link) => ({ ...link, sourcePath: sharedEntryPath(notePath) }))
     const links = own(rawLinks)
     return mutateFamdCompanion(notePath, ({ payload }) => {
       const next = own(mergeListById(own(rawBase), links, own(payload.noteLinks), { moves: LINK_PLACE_FIELDS }))
@@ -8229,7 +8468,7 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const loaded = await loadFamdCompanion(notePath)
-    return loaded?.noteBackups ?? []
+    return backupsWith(notePath, loaded?.noteBackups)
   })
 
   handle(IPC.readNoteBackupSummary, async (_event, relativePath) => {
@@ -8237,6 +8476,13 @@ function registerIpcHandlers() {
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
+    const summaryOf = (list) => {
+      const entries = list.map((snapshot) => ({ id: snapshot.id, createdAt: snapshot.createdAt, ...(snapshot.label ? { label: snapshot.label } : {}), chars: snapshot.content.length }))
+      return entries.length ? { notePath, entries } : null
+    }
+    if (currentVaultPath && (await localNoteBackups().read(currentVaultPath, notePath).catch(() => [])).length) {
+      return summaryOf(await backupsWith(notePath, (await loadFamdCompanion(notePath).catch(() => null))?.noteBackups))
+    }
     const famdRelative = companionNotePath(notePath, '.famd')
     let signature = null
     try {
@@ -8252,13 +8498,7 @@ function registerIpcHandlers() {
     const raw = await readNoteInkFile(notePath).catch(() => null)
     if (raw && raw.includes('noteBackups')) {
       const loaded = await loadFamdCompanion(notePath)
-      const entries = (loaded?.noteBackups ?? []).map((snapshot) => ({
-        id: snapshot.id,
-        createdAt: snapshot.createdAt,
-        ...(snapshot.label ? { label: snapshot.label } : {}),
-        chars: snapshot.content.length,
-      }))
-      summary = entries.length ? { notePath, entries } : null
+      summary = summaryOf(loaded?.noteBackups ?? [])
     }
     backupSummaryByCompanion.delete(famdRelative)
     backupSummaryByCompanion.set(famdRelative, { signature, summary })
@@ -8277,12 +8517,13 @@ function registerIpcHandlers() {
       // No payload was found: there is no such file, or it is damaged (also emptied or filled with zeros by a power cut).
       const source = await readNoteInkFile(notePath)
       const companion = path.extname(notePath).toLocaleLowerCase('en-US') !== '.famd'
-      if (typeof source === 'string' && (loaded?.damaged || famdIsDamaged(source, { parseFamd, companion }))) throw new Error('The handwriting of the note is damaged.')
+      if (typeof source === 'string' && (loaded?.damaged || newerFamd(source) || famdIsDamaged(source, { parseFamd, companion }))) throw new Error('The handwriting of the note is damaged.')
     }
     if (!loaded) {
       const localStats = currentVaultPath ? localPageStats().get(currentVaultPath, notePath) : null
-      return localStats
-        ? { ink: null, pageStats: localStats, paperStyle: null, noteLinks: [], noteBackups: [], textFields: [], annotations: [] }
+      const kept = await backupsWith(notePath, []).catch(() => [])
+      return localStats || kept.length
+        ? { ink: null, pageStats: localStats, paperStyle: null, noteLinks: [], noteBackups: kept, textFields: [], annotations: [] }
         : null
     }
     const famdRelative = companionNotePath(notePath, '.famd')
@@ -8298,10 +8539,10 @@ function registerIpcHandlers() {
     }
     return {
       ink: ink && { ...ink, inkVersion },
-      pageStats: loaded.pageStats ?? null,
+      pageStats: ((await inkSideOf(notePath))?.row.writeText === 'md' ? localPageStats().get(currentVaultPath, notePath) : null) ?? loaded.pageStats ?? null,
       paperStyle: isPaperStyle(loaded.paperStyle) ? loaded.paperStyle : null,
       noteLinks: loaded.noteLinks ?? [],
-      noteBackups: loaded.noteBackups ?? [],
+      noteBackups: await backupsWith(notePath, loaded.noteBackups).catch(() => loaded.noteBackups ?? []),
       textFields: loaded.textFields ?? [],
       annotations: loaded.annotations ?? [],
     }
@@ -8314,10 +8555,25 @@ function registerIpcHandlers() {
     assertNotePath(notePath)
     const own = (list) => parseNoteBackups(list).map((snapshot) => ({ ...snapshot, notePath }))
     const backups = own(rawBackups)
-    return mutateFamdCompanion(notePath, ({ payload }) => {
-      const next = own(mergeListById(own(rawBase), backups, own(payload.noteBackups)))
+    const vault = currentVaultPath
+    const kept = own(await localNoteBackups().read(vault, notePath))
+    // A backup is text: it needs no place in a file that is, or may be, the handwriting of a PDF.
+    const asked = await inkSideOf(notePath)
+    if (asked && (asked.row.write !== 'famd' || asked.row.writeText === 'md')) {
+      return holdingNote(companionNotePath(notePath, '.famd'), async () => {
+        const loaded = await loadFamdCompanion(notePath).catch(() => null)
+        const next = own(mergeListById(own(rawBase), backups, own(await backupsWith(notePath, loaded?.noteBackups))))
+        await localNoteBackups().write(vault, notePath, next)
+        return next
+      })
+    }
+    const written = await mutateFamdCompanion(notePath, ({ payload }) => {
+      const known = new Set((payload.noteBackups ?? []).map((item) => item.id))
+      const next = own(mergeListById(own(rawBase), backups, own([...(payload.noteBackups ?? []), ...kept.filter((item) => !known.has(item.id))])))
       return { payload: { noteBackups: next }, result: next }
     })
+    if (kept.length) await localNoteBackups().write(vault, notePath, [])
+    return written
   })
 
   handle(IPC.writeNoteTextFields, async (_event, relativePath, rawFields) => {
@@ -8326,6 +8582,7 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const fields = parseNoteTextFields(rawFields)
+    await keepPdfFrame(notePath)
     return mutateFamdCompanion(notePath, () => ({ payload: { textFields: fields }, result: fields }))
   })
 
@@ -8343,6 +8600,7 @@ function registerIpcHandlers() {
       const loaded = await loadFamdCompanion(notePath)
       return loaded ? (loaded.textFields ?? []) : null
     }
+    await keepPdfFrame(notePath)
     return mutateFamdCompanion(notePath, ({ payload }) => {
       const merged = applyNoteTextFieldOps(payload.textFields, payload.textFieldTombstones, ops, Date.now())
       return { payload: { textFields: merged.fields, textFieldTombstones: merged.tombstones }, result: merged.fields }
@@ -8355,6 +8613,7 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const list = parseNoteAnnotations(rawList)
+    await keepPdfFrame(notePath)
     return mutateFamdCompanion(notePath, ({ payload }) => {
       const next = parseNoteAnnotations(mergeAnnotations(parseNoteAnnotations(rawBase), list, parseNoteAnnotations(payload.annotations)))
       return { payload: { annotations: next }, result: next }
@@ -8366,20 +8625,20 @@ function registerIpcHandlers() {
     await ensureBootstrap({ allowOnboarding: true })
     if (currentOnboardingRequired) return []
     const root = await assertCurrentVaultRoot()
-    return readSubjectBooksFromVault(root)
+    return booksWithPaths(await readSubjectBooksFromVault(root), localEntryPath)
   })
 
   handle(IPC.writeSubjectBooks, async (_event, rawBooks) => {
     await ensureBootstrap()
     const root = await assertCurrentVaultRoot()
-    return writeSubjectBooksToVault(root, rawBooks)
+    return booksWithPaths(await writeSubjectBooksToVault(root, rawBooks), localEntryPath)
   })
 
   handle(IPC.readToolbarProfiles, async () => {
     await ensureBootstrap({ allowOnboarding: true })
     if (currentOnboardingRequired) return { version: 1 }
     const root = await assertCurrentVaultRoot()
-    return readToolbarProfilesFromVault(root)
+    return toolbarWithPaths(await readToolbarProfilesFromVault(root), localEntryPath)
   })
 
   handle(IPC.writeToolbarProfiles, async (_event, rawDocument) => {
@@ -8387,14 +8646,14 @@ function registerIpcHandlers() {
     if (typeof rawDocument !== 'object' || rawDocument === null || Array.isArray(rawDocument)) throw new Error('Ungültige Werkzeugleisten-Profile.')
     const requestedVaultGeneration = currentVaultGeneration
     const root = await assertCurrentVaultRoot()
-    const document = { ...rawDocument, version: 1 }
-    return mutateToolbarProfiles(root, requestedVaultGeneration, () => document)
+    const document = toolbarWithPaths({ ...rawDocument, version: 1 }, sharedEntryPath)
+    return toolbarWithPaths(await mutateToolbarProfiles(root, requestedVaultGeneration, () => document), localEntryPath)
   })
 
   handle(IPC.readSchoolSubjects, async () => {
     await ensureBootstrap({ allowOnboarding: true })
     if (currentOnboardingRequired) return schoolSubjects.normalizeSubjects(null)
-    return readSchoolSubjectsFromVault(await assertCurrentVaultRoot())
+    return subjectsWithPaths(await readSchoolSubjectsFromVault(await assertCurrentVaultRoot()), localEntryPath)
   })
 
   // The renderer sends the entries it changed; the file's other entries (other devices, Kanti+) stay as they are.
@@ -8403,13 +8662,13 @@ function registerIpcHandlers() {
     if (typeof rawEntries !== 'object' || rawEntries === null || Array.isArray(rawEntries)) throw new Error('Ungültige Fächerzuordnung.')
     const requestedVaultGeneration = currentVaultGeneration
     const root = await assertCurrentVaultRoot()
-    const incoming = schoolSubjects.normalizeSubjects({ subjects: rawEntries }).subjects
-    return mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => {
+    const incoming = subjectsWithPaths(schoolSubjects.normalizeSubjects({ subjects: rawEntries }), sharedEntryPath).subjects
+    return subjectsWithPaths(await mutateSchoolSubjects(root, requestedVaultGeneration, (doc) => {
       if (!Object.keys(incoming).length) return null
       const subjects = { ...doc.subjects }
       for (const [key, entry] of Object.entries(incoming)) subjects[key] = { ...(subjects[key] || {}), ...entry }
       return { ...doc, subjects }
-    })
+    }), localEntryPath)
   })
 
   handle(IPC.importSubjectBook, async (_event, rawSubjectPath) => {
@@ -8879,10 +9138,23 @@ function registerIpcHandlers() {
   async function readOfficeSourceOf(pdfRelativePath) {
     try {
       const text = await readNoteInkFile(pdfRelativePath)
-      return text ? parseOfficeSource(parseFamd(text).payload?.officeSource) : null
+      const source = text ? parseOfficeSource(parseFamd(text).payload?.officeSource) : null
+      return source && { ...source, path: sharedEntryPath(source.path) }
     } catch {
       return null
     }
+  }
+
+  /** `officeSource.path` is in the synced note and holds the original names. This is the file of that name here. */
+  async function officeFileOf(source) {
+    if (!windowsEntry.windows) return source.path
+    let local = ''
+    for (const name of source.path.split('/')) {
+      const folder = await resolveVaultPath(local, { allowRoot: true, expected: 'directory', asContent: true }).then(({ target }) => fsp.readdir(target)).catch(() => [])
+      const here = folder.find((entry) => originalName(entry).normalize('NFC') === name.normalize('NFC')) ?? localEntryPath(name)
+      local = local ? `${local}/${here}` : here
+    }
+    return local
   }
 
   /** The PDF note already made from this Office file (newest conversion wins), or null. */
@@ -8899,7 +9171,7 @@ function registerIpcHandlers() {
       } catch { exists = false }
       if (!exists) continue
       const source = await readOfficeSourceOf(candidate)
-      if (!source || source.path !== relativePath) continue
+      if (!source || source.path !== sharedEntryPath(relativePath)) continue
       if (!best || (source.convertedAt ?? '') >= (best.source.convertedAt ?? '')) best = { pdfPath: candidate, source }
     }
     if (best) return best
@@ -8932,7 +9204,7 @@ function registerIpcHandlers() {
       if (!recordedExists.has(source.path)) {
         let exists = false
         try {
-          const { target } = await resolveVaultPath(source.path, { allowMissing: true, expected: 'file' })
+          const { target } = await resolveVaultPath(await officeFileOf(source), { allowMissing: true, expected: 'file' })
           exists = (await fsp.lstat(target)).isFile()
         } catch { exists = false }
         recordedExists.set(source.path, exists)
@@ -8943,12 +9215,12 @@ function registerIpcHandlers() {
           current.sha256 = crypto.createHash('sha256').update(await readRegularFileNoFollow(current.target, officeConvert.MAX_OFFICE_BYTES)).digest('hex')
         } catch { /* size and mtime decide */ }
       }
-      if (!officeSourceMatches(source, relativePath, recordedExists.get(source.path), current ?? undefined)) continue
+      if (!officeSourceMatches(source, sharedEntryPath(relativePath), recordedExists.get(source.path), current ?? undefined)) continue
       if (!best || (source.convertedAt ?? '') >= (best.source.convertedAt ?? '')) best = { pdfPath: candidate, source }
     }
-    if (best && current && best.source.path !== relativePath) {
+    if (best && current && best.source.path !== sharedEntryPath(relativePath)) {
       // Found by content, not by path: point the link at the file's current name so the next lookup is exact.
-      const healed = { ...best.source, path: relativePath }
+      const healed = { ...best.source, path: sharedEntryPath(relativePath) }
       try {
         await mutateFamdCompanion(best.pdfPath, () => ({ payload: { officeSource: healed } }))
         best = { ...best, source: healed }
@@ -8964,7 +9236,7 @@ function registerIpcHandlers() {
       if (isDirectory || !format) return
       const linked = await findLinkedOfficePdf(oldPath, format)
       if (!linked) return
-      const next = retargetOfficeSource(linked.source, linked.source.path, nextPath)
+      const next = retargetOfficeSource(linked.source, linked.source.path, sharedEntryPath(nextPath))
       if (next) await mutateFamdCompanion(linked.pdfPath, () => ({ payload: { officeSource: next } }))
     } catch (error) {
       console.warn('FaNotes: Office-Verknüpfung konnte nicht nachgeführt werden:', error?.message ?? error)
@@ -9070,7 +9342,7 @@ function registerIpcHandlers() {
     validateWorksheetBytes(converted.pdf, '.pdf')
     const { entry, archive: createdAsArchive } = await writeOfficePdf(relativePath, format, converted.pdf, writeContext)
     assertVaultWriteContext(writeContext.vaultPath, writeContext.vaultGeneration)
-    const source = { path: relativePath, size: info.size, mtimeMs: Math.round(info.mtimeMs), engine: converted.engine, convertedAt: new Date().toISOString(), ...(sha256 ? { sha256 } : {}) }
+    const source = { path: sharedEntryPath(relativePath), size: info.size, mtimeMs: Math.round(info.mtimeMs), engine: converted.engine, convertedAt: new Date().toISOString(), ...(sha256 ? { sha256 } : {}) }
     try {
       try {
         await mutateFamdCompanion(entry.relativePath, () => ({ payload: { officeSource: source } }))
@@ -9113,11 +9385,12 @@ function registerIpcHandlers() {
     const source = await readOfficeSourceOf(pdfPath)
     if (!source) return null
     let info = null
+    const sourcePath = await officeFileOf(source)
     try {
-      const { target } = await resolveVaultPath(source.path, { allowMissing: true, expected: 'file' })
+      const { target } = await resolveVaultPath(sourcePath, { allowMissing: true, expected: 'file' })
       info = await fsp.lstat(target)
     } catch { info = null }
-    return { sourcePath: source.path, engine: source.engine, fallback: source.engine === 'builtin', missing: !info?.isFile(), changed: info?.isFile() ? officeSourceChanged(source, info) : false }
+    return { sourcePath, engine: source.engine, fallback: source.engine === 'builtin', missing: !info?.isFile(), changed: info?.isFile() ? officeSourceChanged(source, info) : false }
   })
 
   handle(IPC.importWorksheetFromData, async (_event, payload) => {
@@ -9147,6 +9420,8 @@ function registerIpcHandlers() {
   handle(IPC.listNoteHistory, async (_event, relativePath, options) => {
     await ensureBootstrap()
     const normalized = historyPathOf(relativePath)
+    // Asked for as the PDF's: versions of a file that is a note's, or may be, are not shown as its own. They stay where they are.
+    if (/\.famd$/iu.test(normalized) && await inkIsForeign(normalized)) return []
     const { listNoteHistory } = require('./note-history.cjs')
     const root = await assertCurrentVaultRoot()
     const texts = await listNoteHistory(root, normalized, Date.now(), await textNoteAt(root, normalized))
@@ -10116,7 +10391,7 @@ function registerIpcHandlers() {
       }
       await keepBeforeSync(relativePath, next)
     },
-  }))
+  }), { arriving: (vaultId, paths) => arrivingFiles.set(vaultId, paths) })
   // .fanote conversion (docs/FANOTE_FORMAT.md 11). The working-copy layer gives the preview renderer and the busy check
   // (fanoteConversionHooks); the note lock is the same queue sync writes use. Converting back and exporting in the old
   // format first pack and close every open working copy, so no session outlives its archive.
@@ -10152,6 +10427,7 @@ function registerIpcHandlers() {
       log: (message, detail) => console.warn(`FaNotes: ${message}`, detail ? JSON.stringify(detail) : ''),
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
       isCurrentVault: (root) => root === currentVaultPath,
+      arriving: (root) => arrivingFiles.of(root),
       onWriting: (root, paths) => importerFiles.add(root, paths),
       replaceArchive: async (root, archive, write) => {
         const file = root === currentVaultPath ? await fanoteArchiveAbsolute(root, archive, { allowMissing: true }).catch(() => null) : null
@@ -10221,7 +10497,7 @@ function registerIpcHandlers() {
         await queueFileWrite(data, () => atomicWrite(data, `${JSON.stringify(checked, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 }))
       },
       atomicWrite, companionNotePath, ensureInternalAssetsDirectory, ensurePdfSideDirectory, invalidateFamdCompanion, pdfSideFileFor,
-      noteInkFile, queueFileWrite, rememberNoteWrite, resolveVaultPath, writableNoteInkFile, stripBom, stripFamdPayload, toLf, validateWorksheetBytes, validateWorksheetDocument,
+      beforeInkChange, inkChanged, noteInkFile: noteInkToRead, queueFileWrite, rememberNoteWrite, resolveVaultPath, writableNoteInkFile, stripBom, stripFamdPayload, toLf, validateWorksheetBytes, validateWorksheetDocument,
       worksheetIdsFromMarkdown, worksheetsDirectoryFor,
     },
   })

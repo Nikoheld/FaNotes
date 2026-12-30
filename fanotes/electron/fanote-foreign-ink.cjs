@@ -33,7 +33,7 @@ const createForeignInk = ({ find, readText, statOf, looseMayWait, decide, now = 
     if (await find(notePath)) {
       // Loose itself: only handwriting on a PDF is not the note's, and that says so or has no text of the note in it.
       const written = looseMayWait() ? text ?? await readText(file.target) : null
-      foreign = written !== null && (written.includes('"pdfFrame"') || !hasTypedText(written)) && await decide(file.root, famd)
+      foreign = written !== null && (written.includes('"pdfFrame"') || written.includes('"pdfLayout"') || !hasTypedText(written)) && await decide(file.root, famd)
     } else foreign = await decide(file.root, famd)
     known.delete(key)
     known.set(key, { signature, foreign, at: now() })

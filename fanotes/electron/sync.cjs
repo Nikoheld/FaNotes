@@ -458,12 +458,12 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
       }
       return false
     },
-    async scan(expectedVaultId) {
+    async scan(expectedVaultId, complete = false) {
       const root = await currentRoot(expectedVaultId)
       // A session layer that cannot pack must not stop the sync: the working copy keeps the edits, and the archive
       // on disk is simply as of the last pack.
       await Promise.resolve().then(() => beforeScan(root)).catch(() => undefined)
-      return scanVault(root, await linkedFolderMap(folderLocations(root)))
+      return scanVault(root, await linkedFolderMap(folderLocations(root)), complete)
     },
     /** Linked folders that are offline now: what is missing under them is not gone, and nothing may be written there. */
     async unavailable(expectedVaultId) {
@@ -623,15 +623,16 @@ const SYNC_CHANNELS = Object.freeze({
   stat: 'fanotes:sync-stat',
   vaultMark: 'fanotes:sync-vault-mark',
   otherStateNames: 'fanotes:sync-other-state-names',
+  arriving: 'fanotes:sync-arriving',
   readState: 'fanotes:sync-read-state',
   writeState: 'fanotes:sync-write-state',
   readSecrets: 'fanotes:sync-read-secrets',
   writeSecrets: 'fanotes:sync-write-secrets',
 })
 
-function registerSyncIpc(handle, host) {
+function registerSyncIpc(handle, host, { arriving = () => undefined } = {}) {
   handle(SYNC_CHANNELS.vaultId, () => host.vaultId())
-  handle(SYNC_CHANNELS.scan, (_event, expectedVaultId) => host.scan(expectedVaultId))
+  handle(SYNC_CHANNELS.scan, (_event, expectedVaultId, complete) => host.scan(expectedVaultId, complete === true))
   handle(SYNC_CHANNELS.read, (_event, relativePath, expectedVaultId) => host.read(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId, expect) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId, expect))
   handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId, expect) => host.remove(relativePath, expectedVaultId, expect))
@@ -639,6 +640,7 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.stat, (_event, relativePath, expectedVaultId) => host.stat(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.vaultMark, (_event, expectedVaultId) => host.vaultMark(expectedVaultId))
   handle(SYNC_CHANNELS.otherStateNames, (_event, name, exceptId) => host.otherStateNames(name, exceptId))
+  handle(SYNC_CHANNELS.arriving, (_event, paths, vaultId) => arriving(vaultId, paths))
   handle(SYNC_CHANNELS.readState, (_event, vaultId) => host.readState(vaultId))
   handle(SYNC_CHANNELS.writeState, (_event, vaultId, json) => host.writeState(vaultId, json))
   handle(SYNC_CHANNELS.readSecrets, (_event, slot) => host.readSecrets(slot))

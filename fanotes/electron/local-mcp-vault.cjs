@@ -863,6 +863,28 @@ const createVault = ({ root, excluded = [], folders = {}, newNotes = null, versi
     }
   }
 
+  const archiveSummary = async (file) => {
+    const summary = await fanote()?.store.peekFanote(await resolveReal(file))
+    if (!summary || summary.error || !summary.kind) throw new Error('Cannot read the archive.')
+    return summary
+  }
+  /** Whether `X.famd` is the handwriting of this PDF while a typed note has its name too (docs/FANOTE_FORMAT.md 11.3). */
+  const famdOwners = require('./famd-owner.cjs').createFamdOwners({
+    namesIn: async (dir) => (await Promise.all((await placesOf(dir)).map((place) => fsp.readdir(path.join(place.base, ...place.segments))))).flat(),
+    statOf: async (file) => {
+      const real = await resolveReal(file).catch((error) => { if (error?.code === 'not_found') return null; throw error })
+      return real ? fsp.stat(real) : null
+    },
+    readText: async (file) => (await readTextFile(file)).text,
+    readBytes: async () => { throw new Error('This server keeps no copies.') },
+    writeNew: async () => { throw new Error('This server keeps no copies.') },
+    archiveText: async (file) => {
+      const summary = await archiveSummary(file)
+      return summary.kind === 'markdown' ? (await readArchiveText(`${file.replace(/\.fanote$/iu, '')}${summary.legacyExtension || '.md'}`)).text : null
+    },
+    pdfArchive: async (file) => (await archiveSummary(file)).kind === 'pdf',
+  })
+
   /** The text of one note. Returns null when the path is a story folder. */
   const noteContent = async (rel) => {
     const kind = kindOfName(rel)
@@ -884,7 +906,8 @@ const createVault = ({ root, excluded = [], folders = {}, newNotes = null, versi
       const stem = rel.replace(/\.pdf$/iu, '')
       const companions = []
       if (archived?.summary.entries.includes('note.famd') && !isExcluded(`${stem}.famd`)) companions.push(`${stem}.famd`)
-      for (const extension of archived ? [] : ['.famd', '.md']) {
+      const inkIsOther = !archived && await famdOwners.ask(rel).then((asked) => Boolean(asked) && asked.row.show !== 'famd', () => true)
+      for (const extension of archived ? [] : inkIsOther ? ['.md'] : ['.famd', '.md']) {
         if (await fsp.stat(await resolveReal(`${stem}${extension}`).catch(() => '')).then((stat) => stat.isFile()).catch(() => false)) {
           if (!isExcluded(`${stem}${extension}`)) companions.push(`${stem}${extension}`)
         }

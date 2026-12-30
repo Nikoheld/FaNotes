@@ -200,7 +200,11 @@ class FamdOwnerSyncTest {
         w.store(w.a).rename("Blatt.md", "Notiz")
         w.a.engine.notifyLocalChange()
         w.settle()
-        w.assertEverywhere(listOf("Blatt (Konflikt h).famd", "Blatt.pdf", "Notiz.famd", "Notiz.md"))
+        // The computer keeps the file a minute longer beside the PDF that stays (11.6): what an arriving delete may take.
+        for ((name, files) in w.everywhere()) assertEquals(
+            listOf("Blatt (Konflikt h).famd", "Blatt.famd", "Blatt.pdf", "Notiz.famd", "Notiz.md").filter { it != "Blatt.famd" || name == "desktop" },
+            files.map { it.replace(Regex("Konflikt [0-9a-f]{8}"), "Konflikt h") }, name,
+        )
         val copy = w.b.vault.walkFiles().single { it.path.startsWith("Blatt (Konflikt") }.path
         assertTrue(before.contentEquals(w.b.bytes(copy)))
     }

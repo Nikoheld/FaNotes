@@ -1,3 +1,4 @@
+import { originalName, originalPath, hiddenEntry } from '../electron/windowsNames.mjs'
 import { detachWorksheet } from './lib/detachWorksheet'
 import {
   Archive,
@@ -216,7 +217,7 @@ import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
 import { UnsavedAtCloseDialog, UnsavedRecoveryDialog } from './components/UnsavedWorkDialogs'
 import { clearNoteTextFieldRescue, foldNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
-import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
+import { chooseRestoredNote, collectNotePaths, localNotePath, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
 import { chooseStartSurface } from './lib/dashboardLayout'
 import {
@@ -451,6 +452,7 @@ import { useBackgroundReading } from './lib/useBackgroundReading'
 import { noteOcrDemand } from './lib/docSearch/ocrShared'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
+import { inkRefused, onFamdRefusal, refreshFamdOwner } from './lib/famdOwnerGate'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
 import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
@@ -648,7 +650,9 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
 type LostShareSources = { links: string[]; people: string[]; waiting?: string }
 type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; folderPins: string[]; shareBindings: PublicShareBinding[]; shareSources: LostShareSources; session: number }
 /** `notice`: a wide box for a sentence or two with a button; `stay`: until it is closed. */
-type ToastNotice = 'notice' | 'stay'
+/** `why`: why something did not happen, with the way out under it; the next one takes its place. */
+type ToastNotice = 'notice' | 'stay' | 'why'
+const WHY: ToastNotice = 'why'
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; brief?: boolean; notice?: ToastNotice; action?: { label: string; run: () => void } }
 /** `pending`: the session was opened for a note switch and its saved page has not been read yet (the board takes no stroke into an empty page meanwhile). */
 type DrawingSession = NoteOverlaySession<DrawingLibraryDocument> & { pending?: boolean }
@@ -699,7 +703,7 @@ const NoteTabButton = memo(function NoteTabButton({
     <div
       ref={tabRef}
       className={`note-tab ${active ? 'active' : ''} ${inSplit ? 'in-split' : ''} ${pinned ? 'is-pinned' : ''} ${preview ? 'is-preview' : ''} ${hold ? `is-${hold}` : ''} ${dropSide ? `drop-${dropSide}` : ''} ${isExternalNotePath(path) ? 'is-outside' : ''}`}
-      title={isExternalNotePath(path) ? (externalNoteTooltip(path) || title) : path}
+      title={isExternalNotePath(path) ? (externalNoteTooltip(path) || title) : originalPath(path)}
       role="presentation"
       draggable
       onDragStart={(event) => {
@@ -840,7 +844,7 @@ const INITIAL_UPDATE_STATE: UpdateState = {
   updateChannel: 'stable',
 }
 
-const stripExtension = (name: string) => name.replace(/\.(md|markdown|famd|pdf)$/i, '')
+const stripExtension = (name: string) => originalName(name).replace(/\.(md|markdown|famd|pdf)$/i, '')
 function collectTreePaths(entries: VaultEntry[], files = false, out: string[] = []): string[] {
   for (const entry of entries) {
     if (!files || entry.kind !== 'folder') out.push(entry.relativePath)
@@ -2596,13 +2600,13 @@ export default function App({ startupBootstrap }: AppProps) {
     // A trivial hint ("open a note first") lasts about a second and never stacks: the next one replaces it.
     const brief = kind === 'info' && !action && isBriefHint(message)
     setToasts((current) => {
-      const kept = current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind) && !(brief && item.brief))
+      const kept = current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind) && !(notice === 'why' && item.notice === 'why') && !(brief && item.brief))
       // The oldest make room, but not one that waits to be closed.
       const passing = kept.filter((item) => item.notice !== 'stay').slice(-3)
       return [...kept.filter((item) => item.notice === 'stay' || passing.includes(item)), { id, kind, message, ...(action ? { action } : {}), ...(brief ? { brief: true } : {}), ...(notice ? { notice } : {}) }]
     })
     if (notice === 'stay') return
-    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : brief ? briefHintMs(message) : kind === 'error' ? 6500 : 4000)
+    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action || notice === 'why' ? UNDO_TOAST_MS : brief ? briefHintMs(message) : kind === 'error' ? 6500 : 4000)
   }, [])
 
   const { paths: folderPins, store: pinStore } = useFolderPins(bootstrap?.vaultPath, toast)
@@ -4735,7 +4739,7 @@ export default function App({ startupBootstrap }: AppProps) {
     pages: () => document.querySelector('.unified-note-view.is-main-pane .unified-paper.is-pdf-note')
       ?? document.querySelector('.unified-paper.is-pdf-note'),
     read: latestNoteContent,
-    write: (path, content) => updateContentForRef.current(path, content),
+    write: (path, content) => { if (!inkRefused(path)) updateContentForRef.current(path, content) },
   }), [latestNoteContent])
 
   /** `atLast` is awaited right before the note goes off the screen, after everything that takes time. */
@@ -5751,6 +5755,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (path === splitPathRef.current) splitEditorRef.current?.flushChanges()
       return noteContentFlushed(path)
     },
+    localPath: (path) => localNotePath(treeRef.current, path),
     resolveLink: (href, source) => {
       const link = parseHyperlink(href)
       const path = link?.kind === 'note' && !isExternalNotePath(source) ? resolveNoteLinkPath(link.target, link.anchor, source, treeRef.current) : null
@@ -5846,9 +5851,11 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const sourceTab = tabsRef.current.find((item) => item.path === path)
       const sourceMarkdown = stripFamdPayload(sourceTab?.content ?? await window.fanotes.readFile(path))
-      const ink = await readNoteInk(path, sourceMarkdown)
-      const links = window.fanotes.readNoteLinks ? await window.fanotes.readNoteLinks(path) : []
-      const paper = window.fanotes.readNotePaperStyle ? await window.fanotes.readNotePaperStyle(path) : null
+      // A damaged `.famd` goes along byte for byte once the duplicate is written. The web app has the strokes beside it.
+      const damaged = (await window.fanotes.famdOwner?.(path, 'duplicate'))?.outcome === 'damaged'
+      const ink = damaged && !isWeb ? null : await readNoteInk(path, sourceMarkdown)
+      const links = damaged ? [] : window.fanotes.readNoteLinks ? await window.fanotes.readNoteLinks(path) : []
+      const paper = !damaged && window.fanotes.readNotePaperStyle ? await window.fanotes.readNotePaperStyle(path) : null
       const parent = parentPath(path)
       const stem = duplicatePreferredStem(fileName(path), translateUiText('Kopie'))
       vaultStructureRevisionRef.current += 1
@@ -5914,7 +5921,8 @@ export default function App({ startupBootstrap }: AppProps) {
         }))).catch(() => undefined)
       }
       let textFields: NoteTextField[] = []
-      if (path === activePathRef.current) {
+      if (damaged) await window.fanotes.famdOwner!(path, 'duplicate', created.relativePath)
+      else if (path === activePathRef.current) {
         await flushNoteTextFieldsRef.current()
         textFields = noteTextFieldsRef.current
       } else if (window.fanotes.readNoteCompanion) {
@@ -6440,7 +6448,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const companion = typeof snapshot.companion === 'string' ? snapshot.companion : ''
     // A markdown snapshot stores the text. Its .famd companion, or a PDF
     // snapshot that is the .famd file itself, carries the handwriting.
-    const ink = parseFamd(companion || raw).payload?.ink
+    // The handwriting of this name belongs to the PDF or another note: only the text can come back into this one.
+    const owner = await window.fanotes.famdOwner?.(path)
+    const ink = owner?.says ? null : parseFamd(companion || raw).payload?.ink
     return { text: stripFamdPayload(raw), ink: ink && typeof ink === 'object' && !Array.isArray(ink) ? ink as Record<string, unknown> : null }
   }, [])
 
@@ -6754,6 +6764,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Öffne zuerst eine Notiz, um eine Verlinkung zu setzen.', 'info')
       return
     }
+    if (inkRefused(activePathRef.current)) return
     setTextFieldPlacing(false)
     setNoteLinkPlacing((current) => !current)
   }, [toast])
@@ -6764,6 +6775,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Öffne zuerst eine Notiz, um ein Textfeld einzufügen.', 'info')
       return
     }
+    if (inkRefused(activePathRef.current)) return
     if (textFieldsReadOnlyRef.current) {
       toast('Diese geteilte Notiz kannst du nur lesen.', 'info')
       return
@@ -6777,6 +6789,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const fillFormField = useCallback((hit: PdfFormHit): boolean => {
     const path = activePathRef.current
     if (!path) return false
+    if (inkRefused(path)) return true
     const boxes = noteTextFieldsRef.current
     const existing = textBoxOfFormField(boxes, hit.field, hit.page)
     if (textFieldsReadOnlyRef.current && (!existing || existing.form?.kind === 'check')) {
@@ -6832,7 +6845,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** An answer of the AI as a text box below the place it is about (handwriting, a picture, a PDF page). Returns an undo. */
   const insertAiTextBox = useCallback((text: string, below: { left: number; top: number; width: number; height: number }) => {
     const path = activePathRef.current
-    if (!path || textFieldsReadOnlyRef.current || noteTextFieldsRef.current.length >= 200) return null
+    if (!path || textFieldsReadOnlyRef.current || noteTextFieldsRef.current.length >= 200 || inkRefused(path)) return null
     const field = answerTextField(unifiedPaperRef.current, isPdfNotePath(path), text, below)
     if (!field) return null
     rememberNoteTextFields(path, [...noteTextFieldsRef.current, field], true)
@@ -6843,7 +6856,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const sectionTitleToTextBox = useCallback((title: string, place: { x: number; y: number; aspect: number }) => {
     const path = activePathRef.current
     // Boxes not read yet: a list written now would stand for the whole list of the note.
-    if (!path || isPdfNotePath(path) || textFieldsReadOnlyRef.current || !textFieldBasesRef.current.has(path) || noteTextFieldsRef.current.length >= 200) return null
+    if (!path || isPdfNotePath(path) || textFieldsReadOnlyRef.current || !textFieldBasesRef.current.has(path) || noteTextFieldsRef.current.length >= 200 || inkRefused(path)) return null
     const placed = placeNoteTextField({ page: 1, ...place })
     const field: NoteTextField = { ...placed, y: Math.max(0, Math.min(1, place.y)), text: title, fontSize: 20, bold: true }
     rememberNoteTextFields(path, [...noteTextFieldsRef.current, field], true)
@@ -7027,7 +7040,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [noteLinkStyle, persistNoteLinks, refreshTree, toast])
 
   const followPlacedNoteLink = useCallback(async (link: NoteLinkRecord) => {
-    const target = activateNoteLink(link)
+    const target = localNotePath(treeRef.current, activateNoteLink(link))
     const source = activePathRef.current
     if (!target || !source) return
     // The visit history records the jump; Zurück (Alt+←) returns to the source.
@@ -7721,6 +7734,23 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     return nextPath
   }, [changeNoteText, flushDocumentLayers, followRenamedPath, noteContentFlushed, toast, updateContentFor])
+
+  // A PDF and a note of one name (docs/FANOTE_FORMAT.md 11.6): why the first stroke did not start, and the way out. Never without the tap.
+  useEffect(() => onFamdRefusal(({ text, pdfPath }) => {
+    toast(text, 'info', pdfPath && window.fanotes.pdfOwnName ? {
+      label: uiText('Dem PDF einen eigenen Namen geben', 'Give the PDF its own name'),
+      run: () => {
+        void (async () => {
+          const name = await window.fanotes.pdfOwnName?.(pdfPath)
+          if (name) await renameEntry(pdfPath, name)
+        })().catch((error: unknown) => toast(error instanceof Error ? error.message : uiText('Das PDF konnte nicht umbenannt werden.', 'The PDF could not be renamed.'), 'error'))
+      },
+    } : undefined, WHY)
+  }), [renameEntry, toast])
+  useEffect(() => {
+    void refreshFamdOwner(activeTab?.path)
+    void refreshFamdOwner(splitTab?.path)
+  }, [activeTab?.path, splitTab?.path, tree])
 
   nameFreshNoteRef.current = async (path, stem) => {
     // Its last words and its statistics are written first: a write still under way would look for the old name.
@@ -10420,6 +10450,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
 
   const importImageBytes = useCallback(async (file: File, at?: { x: number; y: number }, besideBox?: string) => {
+    // On a PDF the picture is a line of its `.famd`, which can be the note's of that name. In a note it is a line of the text.
+    if (isPdfNotePath(activePathRef.current ?? '') && inkRefused(activePathRef.current)) return
     // A picture is stored in the note format; for a file outside the vault the person decides first.
     if (!await ensureNoteFormatRef.current('picture')) return
     if (!window.fanotes.importWorksheetFromData) {
@@ -11280,7 +11312,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [isWeb])
 
   const oneNoteFolders = useMemo(() => oneNoteDialogOpen
-    ? [...folderPaths(tree)].filter((entry) => !entry.split('/').some((segment) => segment.startsWith('.') || /\.story$/iu.test(segment)))
+    ? [...folderPaths(tree)].filter((entry) => !entry.split('/').some((segment) => hiddenEntry(segment) || /\.story$/iu.test(segment)))
     : [], [oneNoteDialogOpen, tree])
 
   const finishOneNoteImport = useCallback((result: OneNoteImportResult) => {
@@ -11315,8 +11347,10 @@ export default function App({ startupBootstrap }: AppProps) {
     // The id stays `import-pdf-note`: the Android command parity test and saved palette history know it.
     { id: 'import-pdf-note', label: 'Importieren', detail: 'PDF, Word, PowerPoint, Excel, Bilder, HTML, Markdown, Text und .fanote-Dateien', group: 'Dateien', keywords: 'import importieren pdf word docx doc rtf odt powerpoint pptx ppt odp excel xlsx xls ods bild html htm webseite markdown text fanote datei', icon: <FileInput size={15} />, run: () => void importFiles() },
     { id: 'new-folder', label: 'Neuer Ordner', detail: 'Fach auf oberster Ebene anlegen', group: 'Dateien', icon: <FolderPlus size={15} />, run: () => void createFolder() },
-    { id: 'new-story', label: 'Neue Geschichte', detail: 'Schreibmodus mit Seiten, Kapiteln und Szenen', group: 'Dateien', keywords: 'geschichte roman buch schreiben story novel writing kapitel', icon: <BookOpen size={15} />, run: () => void createStory() },
-    { id: 'import-story', label: 'Geschichte importieren …', detail: 'Word (.docx), Markdown oder Text als Geschichte öffnen', group: 'Dateien', keywords: 'import docx word markdown geschichte roman story', icon: <BookOpen size={15} />, run: () => setStoryImportParent('') },
+    ...(settings.storiesEnabled ? [
+      { id: 'new-story', label: 'Neue Geschichte', detail: 'Schreibmodus mit Seiten, Kapiteln und Szenen', group: 'Dateien', keywords: 'geschichte roman buch schreiben story novel writing kapitel', icon: <BookOpen size={15} />, run: () => void createStory() },
+      { id: 'import-story', label: 'Geschichte importieren …', detail: 'Word (.docx), Markdown oder Text als Geschichte öffnen', group: 'Dateien', keywords: 'import docx word markdown geschichte roman story', icon: <BookOpen size={15} />, run: () => setStoryImportParent('') },
+    ] : []),
     { id: 'new-subfolder', label: 'Unterordner anlegen', detail: activeTab ? (parentPath(activeTab.path) ? uiFormat('In {p1}', 'In {p1}', { p1: parentPath(activeTab.path) }) : 'Auf der obersten Ebene') : 'Rechtsklick auf einen Ordner oder hier nach dem Öffnen einer Notiz', group: 'Dateien', keywords: 'unterordner ordner verschachteln fach', icon: <FolderPlus size={15} />, run: () => void createFolder(activeTab ? parentPath(activeTab.path) || undefined : undefined) },
     { id: 'save', label: 'Aktuelle Notiz speichern', detail: 'Text, Handschrift und Arbeitsblätter sichern', shortcut: 'Strg+S', group: 'Dateien', icon: <Save size={15} />, run: () => { void saveCurrentWork(true) } },
     { id: 'whats-new', label: 'Was ist neu', detail: 'Neuigkeiten dieser Version ansehen', group: 'Navigation', keywords: 'neu neuigkeiten version release changelog news', icon: <Sparkles size={15} />, run: whatsNew.openManually },
@@ -11416,7 +11450,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Strg+Umschalt+B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Strg+Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [openSearch, openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [openSearch, openStudy, settings.storiesEnabled, createStory, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
   const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
   // ---- Add-ons -------------------------------------------------------------
@@ -12242,8 +12276,8 @@ export default function App({ startupBootstrap }: AppProps) {
     onCreateNote: (parent) => createNote(parent, true),
     onCreateFolder: (parent) => createFolder(parent, true),
     onImportPdf: importFiles,
-    onCreateStory: (parent) => void createStory(parent),
-    onImportStory: window.fanotes?.storyCreate ? (parent) => setStoryImportParent(parent ?? '') : undefined,
+    onCreateStory: settings.storiesEnabled ? (parent) => void createStory(parent) : undefined,
+    onImportStory: settings.storiesEnabled && window.fanotes?.storyCreate ? (parent) => setStoryImportParent(parent ?? '') : undefined,
     onAttachBook: attachBookToSubject,
     onDetachBook: detachBookFromSubject,
     onToggleLocalOnly: (folder) => applySettings({ ...settingsRef.current, syncExcludedFolders: toggleSyncPrefix(settingsRef.current.syncExcludedFolders, folder) }),
@@ -12962,6 +12996,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           inputDisabled={drawingOpen || activeEntryMutating || activeHeld}
                           quotes={readPdfMarks(activeTab.content)}
                           onEditMarks={(edit) => {
+                            if (edit.kind !== 'undo' && edit.kind !== 'redo' && inkRefused(activeTab.path)) return true
                             const note = noteName(activeTab.path)
                             const apply = () => {
                               const path = pathOfNote(note)
@@ -13167,7 +13202,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 >
                 <header className="split-pane-head">
                   {splitTab.kind === 'pdf' || isPdfNotePath(splitTab.path) ? <File aria-hidden="true" size={13} /> : <Files aria-hidden="true" size={13} />}
-                  <strong data-i18n-ignore="" title={splitTab.path}>{splitTab.title}</strong>
+                  <strong data-i18n-ignore="" title={originalPath(splitTab.path)}>{splitTab.title}</strong>
                   {splitTab.content !== splitTab.savedContent && <i className="dirty-dot" title={uiText('Noch nicht gespeichert', 'Not saved yet')} />}
                   <button type="button" title="Notizen tauschen (Strg+Umschalt+\)" aria-label="Notizen tauschen" onClick={() => void swapSplitPanes()}><ArrowLeftRight size={14} /></button>
                   <button type="button" title={splitLayout.orientation === 'columns' ? 'Untereinander anordnen' : 'Nebeneinander anordnen'} aria-label={splitLayout.orientation === 'columns' ? 'Untereinander anordnen' : 'Nebeneinander anordnen'} onClick={toggleSplitOrientation}>{splitLayout.orientation === 'columns' ? <Rows2 size={14} /> : <Columns2 size={14} />}</button>
@@ -13199,6 +13234,7 @@ export default function App({ startupBootstrap }: AppProps) {
                             onCopyPageLink={isWeb ? undefined : (page) => copyPdfPageLink(splitTab.path, page)}
                             quotes={readPdfMarks(splitTab.content)}
                             onEditMarks={(edit) => {
+                              if (edit.kind !== 'undo' && edit.kind !== 'redo' && inkRefused(splitTab.path)) return true
                               const note = noteName(splitTab.path)
                               const apply = () => {
                                 const path = pathOfNote(note)
@@ -13339,7 +13375,7 @@ export default function App({ startupBootstrap }: AppProps) {
       {whatsNew.openVersion && <Suspense fallback={null}><SafeBoundary name="Neuigkeiten"><WhatsNewCard version={whatsNew.openVersion} onClose={whatsNew.close} /></SafeBoundary></Suspense>}
       {paletteOpen && <Suspense fallback={null}><SafeBoundary name="Befehlspalette"><CommandPalette actions={paletteMode === 'shortcuts' ? shortcutOverviewActions : paletteActions} mode={paletteMode} rankNotes={rankNotesForPalette} activePath={activePath} onOpenNote={(path) => void openNote(path)} onOpenNoteInSplit={(path) => void openInSplit(path)} onClose={closePalette} /></SafeBoundary></Suspense>}
       <ProfileOverviewPublisher settings={settings} account={syncState.account} authHeaders={() => syncEngine.authHeaders()} />
-      {storyImportParent !== undefined && <Suspense fallback={null}><SafeBoundary name="Import" fallbackTitle="Der Import ist abgestürzt"><StoryImportDialog onImport={(story) => importStoryFile(story)} onClose={() => setStoryImportParent(undefined)} /></SafeBoundary></Suspense>}
+      {settings.storiesEnabled && storyImportParent !== undefined && <Suspense fallback={null}><SafeBoundary name="Import" fallbackTitle="Der Import ist abgestürzt"><StoryImportDialog onImport={(story) => importStoryFile(story)} onClose={() => setStoryImportParent(undefined)} /></SafeBoundary></Suspense>}
       {writingPath && (
         <Suspense fallback={<div className="editor-module-loading"><LoaderCircle className="spin" size={20} /><span>Schreibmodus wird geladen …</span></div>}>
           <SafeBoundary name="Schreiben" fallbackTitle="Der Schreibmodus ist abgestürzt">
@@ -13485,7 +13521,7 @@ export default function App({ startupBootstrap }: AppProps) {
         </div>
       )}
       {!isWeb && isPdfActive && activeTab && window.fanotes.readOfficeSource && <OfficeSourceNotice path={activeTab.path} onReconvert={(source) => void reconvertOffice(source)} />}
-      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.filter((item) => item.kind !== 'error' || !closeGuard.active).map((item) => <div className={`toast ${item.kind}${item.brief ? ' is-brief' : ''}${item.notice ? ' is-notice' : ''}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}{!item.brief && <button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button>}</div>)}</div>
+      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.filter((item) => item.kind !== 'error' || !closeGuard.active).map((item) => <div className={`toast ${item.kind}${item.brief ? ' is-brief' : ''}${item.notice ? ' is-notice' : ''}${item.notice === 'why' ? ' is-why' : ''}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}{!item.brief && <button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button>}</div>)}</div>
       {toolbarDialog?.kind === 'customize' && (
         <Suspense fallback={null}>
           <ToolbarCustomizeDialog

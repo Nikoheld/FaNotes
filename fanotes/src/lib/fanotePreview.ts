@@ -1,3 +1,4 @@
+import { originalName } from '../../electron/windowsNames.mjs'
 /**
  * Renderer side of `preview.pdf` for .fanote notes (docs/FANOTE_FORMAT.md 6). The main process asks when a note's
  * preview is stale and the note has been idle; the answer is a PDF made by the existing export code, or null.
@@ -28,7 +29,7 @@ const withinLimit = <T,>(work: Promise<T>, limitMs: number): Promise<T | null> =
 
 const INK_OR_PICTURE = /<!--\s*fanotes-(?:ink|worksheet):/u
 
-const titleOf = (path: string) => (path.split('/').pop() ?? path).replace(/\.(?:md|markdown|famd|pdf)$/iu, '')
+const titleOf = (path: string) => originalName(path.split('/').pop() ?? path).replace(/\.(?:md|markdown|famd|pdf)$/iu, '')
 
 const windowInBackground = () => typeof document !== 'undefined' && (document.hidden || !document.hasFocus())
 

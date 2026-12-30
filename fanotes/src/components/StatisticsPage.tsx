@@ -165,7 +165,8 @@ export function StatisticsPage({ settings, update, syncState }: {
   }, [reload])
 
   const working = progress && progress.phase !== 'done'
-  const phaseLabel = progress?.phase === 'history' ? 'Verlauf wird gelesen' : progress?.phase === 'stories' ? 'Geschichten werden gelesen' : 'Notizen werden gelesen'
+  const visibleKinds = KIND_LABELS.filter(({ kind }) => settings.storiesEnabled || kind !== 'story')
+  const phaseLabel = progress?.phase === 'history' ? 'Verlauf wird gelesen' : settings.storiesEnabled && progress?.phase === 'stories' ? 'Geschichten werden gelesen' : 'Notizen werden gelesen'
 
   return (
     <div className="statistics-page" aria-busy={working ? true : undefined}>
@@ -222,7 +223,7 @@ export function StatisticsPage({ settings, update, syncState }: {
                 <div><dt>Handschrift-Striche</dt><dd>{fmt.n(stats.writing.strokes)}</dd></div>
                 <div><dt>Schreibzeit mit Stift</dt><dd>{fmt.duration(stats.writing.penMs)}</dd></div>
                 <div><dt>Wörter in Notizen</dt><dd>{fmt.n(stats.writing.wordsInNotes)}</dd></div>
-                <div><dt>Wörter in Geschichten</dt><dd>{fmt.n(stats.writing.storyWords)}</dd></div>
+                {settings.storiesEnabled && <div><dt>Wörter in Geschichten</dt><dd>{fmt.n(stats.writing.storyWords)}</dd></div>}
               </dl>
             </div>
           </>
@@ -232,14 +233,14 @@ export function StatisticsPage({ settings, update, syncState }: {
       <Card icon={<Layers size={16} />} title="Vault" id="settings-stat-vault">
         {stats ? (
           <>
-            <div className="stat-kinds" role="img" aria-label={`${uiSentence('Notizen nach Art', 'Notes by type')}: ${KIND_LABELS.map((item) => `${item.label} ${stats.kinds[item.kind].count}`).join(', ')}`}>
-              {KIND_LABELS.map((item) => {
+            <div className="stat-kinds" role="img" aria-label={`${uiSentence('Notizen nach Art', 'Notes by type')}: ${visibleKinds.map((item) => `${item.label} ${stats.kinds[item.kind].count}`).join(', ')}`}>
+              {visibleKinds.map((item) => {
                 const share = stats.totals.files ? (stats.kinds[item.kind].count / stats.totals.files) * 100 : 0
                 return share > 0 ? <span key={item.kind} style={{ width: `${share}%`, background: item.color }} /> : null
               })}
             </div>
             <ul className="stat-kind-list">
-              {KIND_LABELS.map((item) => (
+              {visibleKinds.map((item) => (
                 <li key={item.kind}><i style={{ background: item.color }} /><span>{item.label}</span><b>{fmt.n(stats.kinds[item.kind].count)}</b><small>{fmt.bytes(stats.kinds[item.kind].bytes)}</small></li>
               ))}
             </ul>

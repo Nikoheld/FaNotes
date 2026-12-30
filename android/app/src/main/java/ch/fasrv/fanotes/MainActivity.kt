@@ -1627,6 +1627,7 @@ fun FaNotesScreen(
                 splitRows = model.effectiveSplitRows(),
                 focus = desk["focus"] == "on",
                 penOpen = !showText,
+                storiesEnabled = desk["stories-enabled"] == "on",
                 bookOpen = model.bookOpen.collectAsStateWithLifecycle().value,
                 workRequests = model.workRequestsAllowed.collectAsStateWithLifecycle().value,
             ) { id ->

@@ -16,6 +16,7 @@
 import type { Stroke } from '../../../src/types'
 import type { AutomaticRecognitionResult, RecognitionToken } from '../../../src/lib/recognition'
 import { assessNeuralTextModeCandidate, hasDecisiveMathLayout, readsAsProse } from '../lib/recognitionModeSelection'
+import { readsAsSteps } from '../lib/inkFormula'
 import { readPageLines } from '../lib/pageReading'
 import { polishRecognizedText } from '../lib/recognitionPolish'
 import { groupMathInkLines } from '../lib/mathInkSelection'
@@ -229,7 +230,7 @@ const recognize = async (page: Page & { mode: Preference; lastMode: Mode; includ
       // Cancelled by the app (it refuses further model calls): do not start the slow fallback.
       if (merging || /abgebrochen/u.test(neuralError)) throw error
     }
-    const enough = page.mode === 'text' ? Boolean(reading?.text.trim()) : Boolean(reading && readsAsProse(reading.text, reading))
+    const enough = page.mode === 'text' ? Boolean(reading?.text.trim()) : Boolean(reading && (readsAsProse(reading.text, reading) || readsAsSteps(reading)))
     if (!enough && !merging) await runClassic()
   }
   const detected = automatic as AutomaticRecognitionResult | null
@@ -239,7 +240,7 @@ const recognize = async (page: Page & { mode: Preference; lastMode: Mode; includ
     const compact = reading.text.replace(/\s/gu, '')
     const assessment = assessNeuralTextModeCandidate(reading.text, page.language, reading, detected)
     const usableExplicitText = (page.mode === 'text' || merging) && (compact.length >= 1 || assessment.letters >= 1)
-    if (reading.text && (usableExplicitText || detected?.mode === 'text' || assessment.shouldUseText)) {
+    if (reading.text && (usableExplicitText || readsAsSteps(reading) || detected?.mode === 'text' || assessment.shouldUseText)) {
       resolvedMode = 'text'
       value = reading.text
       confidence = reading.confidence

@@ -8,10 +8,13 @@ import type { NoteTab, VaultEntry } from '../types'
 import { companionNotePath, isPdfNotePath } from './famd'
 import { isExternalNotePath } from './externalNote'
 import { noteAfterMove } from './noteMoves'
+import { nameKey } from '../../electron/famdOwner.mjs'
+import { changedPath, originalPath } from '../../electron/windowsNames.mjs'
 import { conflictCopyPath } from './sync/engine'
 import { numberedVariant } from './sync/conflicts'
 import { mergeArrivedText } from './arrivedText'
 import { keepTypedVersion } from './tabSaveFlow'
+import { fanoteMigration } from './fanote/migrationClient'
 import { stepOver, stepRuns } from './noteInsert/stepGate'
 import {
   companionToFollow,
@@ -128,7 +131,7 @@ type Job = {
   /** Only this note: its look waited for a step of an inserted note (stepGate.ts) and is made now, whatever runs. */
   only?: string
 }
-type TreeSnapshot = { present: Set<string>; signatures: Map<string, FileSignature> }
+type TreeSnapshot = { present: Set<string>; signatures: Map<string, FileSignature>; /** Old name -> the note the conversion made of it under another one. */ former: Map<string, string>; /** Old names of notes whose archive cannot be opened yet: an old file has its name. */ waiting: Set<string> }
 
 export const isMissingFileError = (error: unknown) => /ENOENT|no such file|nicht gefunden/iu.test(error instanceof Error ? error.message : String(error ?? ''))
 const fileNameOf = (path: string) => path.split('/').pop() ?? path
@@ -151,15 +154,19 @@ const snapshotTree = async (): Promise<TreeSnapshot | null> => {
   try {
     const present = new Set<string>()
     const signatures = new Map<string, FileSignature>()
+    const former = new Map<string, string>()
+    const waiting = new Set<string>()
     const walk = (entries: VaultEntry[]) => {
       for (const entry of entries) {
         present.add(entry.relativePath)
+        for (const old of entry.formerPaths ?? []) former.set(old, entry.relativePath)
+        for (const old of entry.waitingPaths ?? []) waiting.add(old)
         if (entry.kind === 'folder') walk(entry.children ?? [])
         else signatures.set(entry.relativePath, { modifiedAt: entry.modifiedAt, size: entry.size })
       }
     }
     walk(await window.fanotes.getTree())
-    return { present, signatures }
+    return { present, signatures, former, waiting }
   } catch {
     return null
   }
@@ -169,6 +176,11 @@ const snapshotTree = async (): Promise<TreeSnapshot | null> => {
 const TREE_SETTLE_MS = 2000
 /** When a tab saved during every look at its file, the next look waits this long. */
 const LOOK_AGAIN_MS = 400
+/**
+ * A converted note whose archive cannot be opened yet: the old file of that name is converted next, as a rule. So long the tab stays
+ * open for typing (what is typed waits, and is in the recovery of unsaved work); then it goes on in a note of its own.
+ */
+const CONVERTED_WAIT_MS = 8000
 const pathsIn = (entries: VaultEntry[]): string[] => entries.flatMap((entry) => (entry.kind === 'folder' ? pathsIn(entry.children ?? []) : [entry.relativePath]))
 
 const signaturesIn = (entries: VaultEntry[], wanted: ReadonlySet<string>) => {
@@ -194,6 +206,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   const enqueueRef = useRef<(job: Job) => Promise<void>>(async () => undefined)
   /** The text of a held tab that was already saved as a conflict copy, so closing twice does not write two copies. */
   const parkedRef = useRef(new Map<string, string>())
+  /** Since when a tab waits for the archive its note became. */
+  const waitingSinceRef = useRef(new Map<string, number>())
 
   const dropUnsaved = (path: string) => {
     const { pendingWrites, saveTimers } = depsRef.current
@@ -223,9 +237,12 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const sync = window.fanotes.sync
     if (!sync) return null
     const at = new Date()
-    const first = conflictCopyPath(conflictCopyBase(notePath), conflictDeviceName(depsRef.current.deviceName(), window.fanotes.platform), at)
+    const copyName = (number: number) => changedPath(conflictCopyBase(notePath), (name) => {
+      const first = conflictCopyPath(name, conflictDeviceName(depsRef.current.deviceName(), window.fanotes.platform), at)
+      return number === 1 ? first : numberedVariant(first, number)
+    })
     for (let number = 1; number < 1000; number += 1) {
-      const candidate = number === 1 ? first : numberedVariant(first, number)
+      const candidate = copyName(number)
       const taken = await sync.read(candidate).then(() => true, () => false)
       if (taken) continue
       await sync.write(candidate, new TextEncoder().encode(text.endsWith('\n') ? text : `${text}\n`), at.getTime())
@@ -246,6 +263,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     try {
       const stale = snapshot?.present.has(pair.from) || await fileExists(pair.from)
       if (!stale || await fileExists(pair.to)) return
+      // Beside a PDF of that name it can be the PDF's: it stays there (docs/FANOTE_FORMAT.md 11.6).
+      const key = nameKey(from)
+      if (!snapshot || [...snapshot.present].some((path) => folderOf(path) === folderOf(from) && isPdfNotePath(path) && nameKey(path) === key)) return
       let current = pair.from
       if (folderOf(pair.from) !== folderOf(pair.to)) current = await window.fanotes.moveEntry(current, folderOf(pair.to))
       if (fileNameOf(current) !== fileNameOf(pair.to)) await window.fanotes.renameEntry(current, fileNameOf(pair.to))
@@ -257,13 +277,18 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   /** The one file a vanished note was renamed to, or null when there is none or more than one. */
   const findRenameTarget = async (tab: NoteTab, job: Job, snapshot: TreeSnapshot): Promise<string | null> => {
     const added = job.change?.added ?? []
-    if (!added.length) return null
-    const candidates = renameCandidates({
+    const taken = depsRef.current.tabsRef.current.map((open) => open.path)
+    // The conversion gave the note another name because a PDF has its own (`X.md` is `X (2).fanote` now). The list of the vault says so,
+    // also when nothing else does: a save that found no file looks here before the watcher names the new one.
+    const converted = snapshot.former.get(originalPath(tab.path))
+    // Its archive is there and cannot be opened yet: no other note is this one, also when it holds the same text.
+    if (snapshot.waiting.has(originalPath(tab.path))) return null
+    const candidates = converted && !taken.includes(converted) ? [converted] : !added.length ? [] : renameCandidates({
       from: tab.path,
       added,
       before: job.before.get(tab.path) ?? null,
       after: snapshot.signatures,
-      taken: depsRef.current.tabsRef.current.map((open) => open.path),
+      taken,
     })
     if (!candidates.length) return null
     // A PDF note has no text of its own to compare; its signature has to be unique.
@@ -277,13 +302,22 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     return verified.length === 1 ? verified[0] : null
   }
 
+  /** `snapshot` null: a note of its own, nothing of the old name goes along. */
   const followRename = async (from: string, to: string, snapshot: TreeSnapshot | null): Promise<boolean> => {
     const d = depsRef.current
     // Ink and text fields still belong to the old path: save them there first; the companion then follows.
     if (d.activePathRef.current === from && !await d.flushDocumentLayers()) return false
-    await followCompanion(from, to, snapshot)
+    if (snapshot) await followCompanion(from, to, snapshot)
     d.settleTyping(from)
     const moved = d.retargetOpenNote(from, to)
+    // Paused because the file was gone: it is found. What was typed and saved nowhere goes along, also without a waiting save.
+    waitingSinceRef.current.delete(from)
+    if ((d.holdsRef.current[to] ?? d.holdsRef.current[from])?.kind === 'deleted') {
+      d.setHold(from, null)
+      d.setHold(to, null)
+      const tab = d.tabsRef.current.find((candidate) => candidate.path === to)
+      if (tab && !moved.length && tab.content !== tab.savedContent) moved.push([to, tab.content])
+    }
     d.toast('Eine geöffnete Notiz wurde ausserhalb von FaNotes umbenannt. Der Tab folgt der Datei.', 'info')
     await d.refreshTree().catch(() => undefined)
     await Promise.all(moved.map(([path, content]) => d.saveContent(path, content)))
@@ -336,7 +370,10 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     // A tab locked for a conflict resolution is reloaded by it when it is over (and checked again then).
     if (hold?.kind === 'archive' || hold?.kind === 'resolving') return
     const content = d.pendingWrites.current.get(path) ?? tab.content
-    const decision = decideTabReconcile({
+    if (disk?.exists) waitingSinceRef.current.delete(path)
+    // Gone, and the vault's list says by now what the conversion made of it: looked at again, although the tab is paused already.
+    const listed = Boolean(snapshot && (snapshot.former.has(originalPath(path)) || snapshot.waiting.has(originalPath(path))))
+    const decision = hold?.kind === 'deleted' && disk && !disk.exists && listed ? { action: 'deleted' as const } : decideTabReconcile({
       content,
       savedContent: tab.savedContent,
       ownWrites: d.ownWritesRef.current.get(path),
@@ -397,6 +434,27 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       case 'deleted': {
         const target = snapshot ? await findRenameTarget(tab, job, snapshot) : null
         if (target && await followRename(path, target, snapshot)) return
+        if (snapshot?.waiting.has(originalPath(path))) {
+          const since = waitingSinceRef.current.get(path) ?? Date.now()
+          waitingSinceRef.current.set(path, since)
+          if (Date.now() - since < CONVERTED_WAIT_MS) { lookAgain(path, job); return }
+        }
+        // Converted under another name, and nobody can say that the note there is this one: what was typed becomes a note of its own
+        // at once, and the tab goes on in it. Nothing is written into the other one, and no key is lost.
+        const typed = depsRef.current.pendingWrites.current.get(path) ?? depsRef.current.tabsRef.current.find((candidate) => candidate.path === path)?.content
+        if (listed && typed !== undefined && !sameNoteText(typed, tab.savedContent)) {
+          const own = await writeConflictCopy(path, typed).catch(() => null)
+          if (own) {
+            // That file is the tab's own save. Else the next look takes it for somebody else's edit and pauses the tab in the middle of a word.
+            const written = typed.endsWith('\n') ? typed : `${typed}\n`
+            const { ownWritesRef, setTabs, tabsRef } = depsRef.current
+            ownWritesRef.current.set(path, rememberOwnWrite(ownWritesRef.current.get(path), written))
+            const saved = (candidate: NoteTab): NoteTab => (candidate.path === path ? { ...candidate, savedContent: written } : candidate)
+            tabsRef.current = tabsRef.current.map(saved)
+            setTabs((current) => current.map(saved))
+            if (await followRename(path, own, null)) return
+          }
+        }
         putOnHold(path, { kind: 'deleted', at: Date.now() })
         if (hold?.kind !== 'deleted') d.toast('Eine geöffnete Notiz wurde ausserhalb von FaNotes gelöscht. Ihr Text bleibt im Tab erhalten.', 'info')
       }
@@ -446,6 +504,16 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       else lookAgain(path, job)
     }
   }
+  /** A tab paused because its file is gone looks again when anything in the vault changed: its note can have been converted meanwhile. */
+  const lookAtPaused = () => {
+    const d = depsRef.current
+    const paused = d.tabsRef.current.map((tab) => tab.path).filter((path) => d.holdsRef.current[path]?.kind === 'deleted' && !isExternalNotePath(path))
+    if (paused.length) void enqueueRef.current({ change: normalizeVaultChange({ added: [], removed: [], changed: paused }), before: new Map() })
+  }
+  const lookAtPausedRef = useRef(lookAtPaused)
+  lookAtPausedRef.current = lookAtPaused
+  // The conversion reports each step and its end; the watcher comes up to a second later.
+  useEffect(() => fanoteMigration.subscribe(() => lookAtPausedRef.current()), [])
   const runJobRef = useRef(runJob)
   runJobRef.current = runJob
 
@@ -462,6 +530,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     return window.fanotes.onVaultChanged((raw) => {
       const change = normalizeVaultChange(raw)
       const d = depsRef.current
+      lookAtPausedRef.current()
       const implicated = implicatedTabPaths(d.tabsRef.current.map((tab) => tab.path).filter((path) => noteFamily(path) !== ''), change)
       if (!implicated.length) return
       // The tree is swapped for the new one as soon as the app has fetched it: take the old signatures now.
@@ -484,6 +553,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   const treeShown = useCallback((tree: VaultEntry[]) => {
     const earlier = shownTreeRef.current
     shownTreeRef.current = tree
+    lookAtPausedRef.current()
     const inVault = () => depsRef.current.tabsRef.current.filter((tab) => noteFamily(tab.path) !== '' && !isExternalNotePath(tab.path))
     const openPaths = () => inVault().filter((tab) => tab.popout).map((tab) => tab.path)
     const tabs = inVault().map((tab) => tab.path)

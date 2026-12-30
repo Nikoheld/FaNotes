@@ -5,6 +5,7 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const v2codec = require('./famdV2.mjs')
 const famdPack = require('./famdPack.mjs')
+const { unknownFamdHeader } = require('./famdOwner.mjs')
 const noteAnnotation = require('./noteAnnotation.mjs')
 const { parseOfficeSource } = require('./officeSource.mjs')
 
@@ -493,7 +494,7 @@ function inkHasMarks(value, depth = 0) {
 }
 
 function famdLooksStored(source) {
-  return typeof source === 'string' && (source.includes('fanotes-famd:v1') || source.includes('fanotes-famd:v2'))
+  return typeof source === 'string' && (source.includes('fanotes-famd:v1') || source.includes('fanotes-famd:v2') || unknownFamdHeader(source))
 }
 
 /**

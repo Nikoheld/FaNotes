@@ -6,6 +6,7 @@
  * carries the old paths (`formerPaths`), so a link that names `Skript.pdf` still finds the PDF.
  */
 
+const { originalPath, OriginalPathMap } = require('./windowsNames.mjs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 
@@ -18,7 +19,7 @@ const isFormerPath = (value) => typeof value === 'string' && value.length <= MAX
 
 /** Archive path -> old paths of the note in it. A missing or damaged file means no aliases. */
 async function readFormerPaths(root) {
-  const former = new Map()
+  const former = new OriginalPathMap()
   try {
     const file = path.join(root, ...ALIASES_PATH.split('/'))
     if ((await fsp.lstat(file)).size > MAX_ALIASES_BYTES) return former
@@ -32,7 +33,8 @@ async function readFormerPaths(root) {
 
 /**
  * Adds `formerPaths` to the notes of a tree that have one. Only listed notes get it, so whatever the file says, it leads
- * to nothing the tree does not show; and a PDF's old path only fits a PDF.
+ * to nothing the tree does not show; and a PDF's old path only fits a PDF. An archive with an old file of its name beside it
+ * cannot be opened until that file is converted: its old paths are `waitingPaths`, for a tab that waits for it, never for a link.
  */
 function applyFormerPaths(entries, former) {
   if (!former.size) return entries
@@ -40,8 +42,11 @@ function applyFormerPaths(entries, former) {
     if (entry.kind === 'folder') applyFormerPaths(entry.children ?? [], former)
     else if (entry.archivePath && entry.archivePath !== entry.relativePath) {
       // The tablet notes every converted note; the name the note has anyway is no former one.
-      const paths = former.get(entry.archivePath)?.filter((old) => old !== entry.relativePath && /\.pdf$/iu.test(old) === (entry.extension === 'pdf'))
+      const paths = former.get(entry.archivePath)?.filter((old) => old !== originalPath(entry.relativePath) && /\.pdf$/iu.test(old) === (entry.extension === 'pdf'))
       if (paths?.length) entry.formerPaths = paths
+    } else if (entry.besideOldFile) {
+      const paths = former.get(entry.archivePath)
+      if (paths?.length) entry.waitingPaths = paths
     }
   }
   return entries
