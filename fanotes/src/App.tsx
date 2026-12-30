@@ -9521,9 +9521,16 @@ export default function App({ startupBootstrap }: AppProps) {
     flushPaperViewMemory()
     // A file that is back (a drive was plugged in again) ends the pause of its tab.
     await Promise.all(Object.keys(tabHoldsRef.current).map((path) => checkTabPathRef.current?.(path)))
+    // The step owns the board until it hands back any strokes drawn meanwhile. A slow handover is not a
+    // failed save. Main asks whether to keep waiting even if the renderer hangs. Extend its timer only once.
+    let firstWait = true
+    while (!sessionEnding && !await insertStepDone()) {
+      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving', waitingForInsert: firstWait }).catch(() => undefined)
+      firstWait = false
+    }
     const settings = flushSettings()
     const savers = runCloseSavers()
-    const stepDone = await insertStepDone(sessionEnding ? 1_500 : 6_000)
+    const stepDone = !sessionEnding || await insertStepDone(1_500)
     if (!stepDone) waitNoLonger()
     const parts = { ink: true, worksheets: true, fields: true, done: false }
     const layers = Promise.all([
