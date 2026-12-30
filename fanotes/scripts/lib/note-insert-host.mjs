@@ -68,6 +68,8 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
     for (const name of fs.readdirSync(directory)) if (name.startsWith(`${id}.`)) await remove(path.join(directory, name))
   }
   const host = {
+    beforeInkChange: async () => null,
+    inkChanged: async () => {},
     ready: async () => {}, internalDirectory: '.fanotes', worksheetFormats: formats, pickFile: async () => null, vaultNoteFor: async () => null,
     vaultRoot: async () => vault, pending,
     assertNotePath: (value) => { if (typeof value !== 'string' || value.split('/').includes('..') || path.isAbsolute(value)) throw new Error('bad path'); return value },

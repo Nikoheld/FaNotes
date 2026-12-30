@@ -452,6 +452,7 @@ import { useBackgroundReading } from './lib/useBackgroundReading'
 import { noteOcrDemand } from './lib/docSearch/ocrShared'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
+import { inkRefused, onFamdRefusal, refreshFamdOwner } from './lib/famdOwnerGate'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
 import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
@@ -649,7 +650,9 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
 type LostShareSources = { links: string[]; people: string[]; waiting?: string }
 type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; folderPins: string[]; shareBindings: PublicShareBinding[]; shareSources: LostShareSources; session: number }
 /** `notice`: a wide box for a sentence or two with a button; `stay`: until it is closed. */
-type ToastNotice = 'notice' | 'stay'
+/** `why`: why something did not happen, with the way out under it; the next one takes its place. */
+type ToastNotice = 'notice' | 'stay' | 'why'
+const WHY: ToastNotice = 'why'
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; brief?: boolean; notice?: ToastNotice; action?: { label: string; run: () => void } }
 /** `pending`: the session was opened for a note switch and its saved page has not been read yet (the board takes no stroke into an empty page meanwhile). */
 type DrawingSession = NoteOverlaySession<DrawingLibraryDocument> & { pending?: boolean }
@@ -2597,13 +2600,13 @@ export default function App({ startupBootstrap }: AppProps) {
     // A trivial hint ("open a note first") lasts about a second and never stacks: the next one replaces it.
     const brief = kind === 'info' && !action && isBriefHint(message)
     setToasts((current) => {
-      const kept = current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind) && !(brief && item.brief))
+      const kept = current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind) && !(notice === 'why' && item.notice === 'why') && !(brief && item.brief))
       // The oldest make room, but not one that waits to be closed.
       const passing = kept.filter((item) => item.notice !== 'stay').slice(-3)
       return [...kept.filter((item) => item.notice === 'stay' || passing.includes(item)), { id, kind, message, ...(action ? { action } : {}), ...(brief ? { brief: true } : {}), ...(notice ? { notice } : {}) }]
     })
     if (notice === 'stay') return
-    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : brief ? briefHintMs(message) : kind === 'error' ? 6500 : 4000)
+    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action || notice === 'why' ? UNDO_TOAST_MS : brief ? briefHintMs(message) : kind === 'error' ? 6500 : 4000)
   }, [])
 
   const { paths: folderPins, store: pinStore } = useFolderPins(bootstrap?.vaultPath, toast)
@@ -4736,7 +4739,7 @@ export default function App({ startupBootstrap }: AppProps) {
     pages: () => document.querySelector('.unified-note-view.is-main-pane .unified-paper.is-pdf-note')
       ?? document.querySelector('.unified-paper.is-pdf-note'),
     read: latestNoteContent,
-    write: (path, content) => updateContentForRef.current(path, content),
+    write: (path, content) => { if (!inkRefused(path)) updateContentForRef.current(path, content) },
   }), [latestNoteContent])
 
   /** `atLast` is awaited right before the note goes off the screen, after everything that takes time. */
@@ -5848,9 +5851,11 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const sourceTab = tabsRef.current.find((item) => item.path === path)
       const sourceMarkdown = stripFamdPayload(sourceTab?.content ?? await window.fanotes.readFile(path))
-      const ink = await readNoteInk(path, sourceMarkdown)
-      const links = window.fanotes.readNoteLinks ? await window.fanotes.readNoteLinks(path) : []
-      const paper = window.fanotes.readNotePaperStyle ? await window.fanotes.readNotePaperStyle(path) : null
+      // A damaged `.famd` goes along byte for byte once the duplicate is written. The web app has the strokes beside it.
+      const damaged = (await window.fanotes.famdOwner?.(path, 'duplicate'))?.outcome === 'damaged'
+      const ink = damaged && !isWeb ? null : await readNoteInk(path, sourceMarkdown)
+      const links = damaged ? [] : window.fanotes.readNoteLinks ? await window.fanotes.readNoteLinks(path) : []
+      const paper = !damaged && window.fanotes.readNotePaperStyle ? await window.fanotes.readNotePaperStyle(path) : null
       const parent = parentPath(path)
       const stem = duplicatePreferredStem(fileName(path), translateUiText('Kopie'))
       vaultStructureRevisionRef.current += 1
@@ -5916,7 +5921,8 @@ export default function App({ startupBootstrap }: AppProps) {
         }))).catch(() => undefined)
       }
       let textFields: NoteTextField[] = []
-      if (path === activePathRef.current) {
+      if (damaged) await window.fanotes.famdOwner!(path, 'duplicate', created.relativePath)
+      else if (path === activePathRef.current) {
         await flushNoteTextFieldsRef.current()
         textFields = noteTextFieldsRef.current
       } else if (window.fanotes.readNoteCompanion) {
@@ -6442,7 +6448,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const companion = typeof snapshot.companion === 'string' ? snapshot.companion : ''
     // A markdown snapshot stores the text. Its .famd companion, or a PDF
     // snapshot that is the .famd file itself, carries the handwriting.
-    const ink = parseFamd(companion || raw).payload?.ink
+    // The handwriting of this name belongs to the PDF or another note: only the text can come back into this one.
+    const owner = await window.fanotes.famdOwner?.(path)
+    const ink = owner?.says ? null : parseFamd(companion || raw).payload?.ink
     return { text: stripFamdPayload(raw), ink: ink && typeof ink === 'object' && !Array.isArray(ink) ? ink as Record<string, unknown> : null }
   }, [])
 
@@ -6756,6 +6764,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Öffne zuerst eine Notiz, um eine Verlinkung zu setzen.', 'info')
       return
     }
+    if (inkRefused(activePathRef.current)) return
     setTextFieldPlacing(false)
     setNoteLinkPlacing((current) => !current)
   }, [toast])
@@ -6766,6 +6775,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Öffne zuerst eine Notiz, um ein Textfeld einzufügen.', 'info')
       return
     }
+    if (inkRefused(activePathRef.current)) return
     if (textFieldsReadOnlyRef.current) {
       toast('Diese geteilte Notiz kannst du nur lesen.', 'info')
       return
@@ -6779,6 +6789,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const fillFormField = useCallback((hit: PdfFormHit): boolean => {
     const path = activePathRef.current
     if (!path) return false
+    if (inkRefused(path)) return true
     const boxes = noteTextFieldsRef.current
     const existing = textBoxOfFormField(boxes, hit.field, hit.page)
     if (textFieldsReadOnlyRef.current && (!existing || existing.form?.kind === 'check')) {
@@ -6834,7 +6845,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** An answer of the AI as a text box below the place it is about (handwriting, a picture, a PDF page). Returns an undo. */
   const insertAiTextBox = useCallback((text: string, below: { left: number; top: number; width: number; height: number }) => {
     const path = activePathRef.current
-    if (!path || textFieldsReadOnlyRef.current || noteTextFieldsRef.current.length >= 200) return null
+    if (!path || textFieldsReadOnlyRef.current || noteTextFieldsRef.current.length >= 200 || inkRefused(path)) return null
     const field = answerTextField(unifiedPaperRef.current, isPdfNotePath(path), text, below)
     if (!field) return null
     rememberNoteTextFields(path, [...noteTextFieldsRef.current, field], true)
@@ -6845,7 +6856,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const sectionTitleToTextBox = useCallback((title: string, place: { x: number; y: number; aspect: number }) => {
     const path = activePathRef.current
     // Boxes not read yet: a list written now would stand for the whole list of the note.
-    if (!path || isPdfNotePath(path) || textFieldsReadOnlyRef.current || !textFieldBasesRef.current.has(path) || noteTextFieldsRef.current.length >= 200) return null
+    if (!path || isPdfNotePath(path) || textFieldsReadOnlyRef.current || !textFieldBasesRef.current.has(path) || noteTextFieldsRef.current.length >= 200 || inkRefused(path)) return null
     const placed = placeNoteTextField({ page: 1, ...place })
     const field: NoteTextField = { ...placed, y: Math.max(0, Math.min(1, place.y)), text: title, fontSize: 20, bold: true }
     rememberNoteTextFields(path, [...noteTextFieldsRef.current, field], true)
@@ -7723,6 +7734,23 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     return nextPath
   }, [changeNoteText, flushDocumentLayers, followRenamedPath, noteContentFlushed, toast, updateContentFor])
+
+  // A PDF and a note of one name (docs/FANOTE_FORMAT.md 11.6): why the first stroke did not start, and the way out. Never without the tap.
+  useEffect(() => onFamdRefusal(({ text, pdfPath }) => {
+    toast(text, 'info', pdfPath && window.fanotes.pdfOwnName ? {
+      label: uiText('Dem PDF einen eigenen Namen geben', 'Give the PDF its own name'),
+      run: () => {
+        void (async () => {
+          const name = await window.fanotes.pdfOwnName?.(pdfPath)
+          if (name) await renameEntry(pdfPath, name)
+        })().catch((error: unknown) => toast(error instanceof Error ? error.message : uiText('Das PDF konnte nicht umbenannt werden.', 'The PDF could not be renamed.'), 'error'))
+      },
+    } : undefined, WHY)
+  }), [renameEntry, toast])
+  useEffect(() => {
+    void refreshFamdOwner(activeTab?.path)
+    void refreshFamdOwner(splitTab?.path)
+  }, [activeTab?.path, splitTab?.path, tree])
 
   nameFreshNoteRef.current = async (path, stem) => {
     // Its last words and its statistics are written first: a write still under way would look for the old name.
@@ -10422,6 +10450,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
 
   const importImageBytes = useCallback(async (file: File, at?: { x: number; y: number }, besideBox?: string) => {
+    // On a PDF the picture is a line of its `.famd`, which can be the note's of that name. In a note it is a line of the text.
+    if (isPdfNotePath(activePathRef.current ?? '') && inkRefused(activePathRef.current)) return
     // A picture is stored in the note format; for a file outside the vault the person decides first.
     if (!await ensureNoteFormatRef.current('picture')) return
     if (!window.fanotes.importWorksheetFromData) {
@@ -12966,6 +12996,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           inputDisabled={drawingOpen || activeEntryMutating || activeHeld}
                           quotes={readPdfMarks(activeTab.content)}
                           onEditMarks={(edit) => {
+                            if (edit.kind !== 'undo' && edit.kind !== 'redo' && inkRefused(activeTab.path)) return true
                             const note = noteName(activeTab.path)
                             const apply = () => {
                               const path = pathOfNote(note)
@@ -13203,6 +13234,7 @@ export default function App({ startupBootstrap }: AppProps) {
                             onCopyPageLink={isWeb ? undefined : (page) => copyPdfPageLink(splitTab.path, page)}
                             quotes={readPdfMarks(splitTab.content)}
                             onEditMarks={(edit) => {
+                              if (edit.kind !== 'undo' && edit.kind !== 'redo' && inkRefused(splitTab.path)) return true
                               const note = noteName(splitTab.path)
                               const apply = () => {
                                 const path = pathOfNote(note)
@@ -13489,7 +13521,7 @@ export default function App({ startupBootstrap }: AppProps) {
         </div>
       )}
       {!isWeb && isPdfActive && activeTab && window.fanotes.readOfficeSource && <OfficeSourceNotice path={activeTab.path} onReconvert={(source) => void reconvertOffice(source)} />}
-      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.filter((item) => item.kind !== 'error' || !closeGuard.active).map((item) => <div className={`toast ${item.kind}${item.brief ? ' is-brief' : ''}${item.notice ? ' is-notice' : ''}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}{!item.brief && <button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button>}</div>)}</div>
+      <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.filter((item) => item.kind !== 'error' || !closeGuard.active).map((item) => <div className={`toast ${item.kind}${item.brief ? ' is-brief' : ''}${item.notice ? ' is-notice' : ''}${item.notice === 'why' ? ' is-why' : ''}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}{!item.brief && <button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button>}</div>)}</div>
       {toolbarDialog?.kind === 'customize' && (
         <Suspense fallback={null}>
           <ToolbarCustomizeDialog

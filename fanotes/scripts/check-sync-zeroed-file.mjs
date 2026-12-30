@@ -224,7 +224,10 @@ try {
   await sync(B, A, C)
   for (const [name, bytes] of [['the device that sent zeros', hostB.bytes('Skizze.famd')], ['the device with the good file', onA.bytes('Skizze.famd')], ['the new device', hostC.bytes('Skizze.famd')]]) ok(`written again: ${name} has it`, same(bytes, again), say(bytes))
 
-  // ── A version that a newer app wrote is not damaged: it is taken or waits as it always did ──
+  // ── A version that a newer app wrote is not damaged ──
+  // It counts as whole ('present') since #2430, although this app cannot read its payload: such a file goes from device to device
+  // byte for byte and is never rewritten. Before, it counted as unreadable, and a loose v2 file waited until this app was newer too.
+  // What is cut off or zeroed is found as ever, and a change on both sides keeps both versions.
   const newer = (version) => {
     const text = famd.serializeFamd('# Von einer neueren App\n', { ...famd.emptyFamdPayload(at), ink }, version)
     const json = text.slice(text.indexOf('\n{') + 1).trimEnd().replace(/"schema":"[^"]*"/u, '"schema":"fanotes-famd-v7"')
@@ -244,7 +247,8 @@ try {
     for (const [file, bytes] of [[loose, newer(version)], [packed, await archive(newer(version))]]) {
       const cut = file === packed ? await archive(newer(version).slice(0, -200)) : newer(version).slice(0, -200)
       const mine = onA.bytes(file)
-      ok(`newer ${version}, ${file}: this app cannot read it`, famd.noteSyncKind(file, bytes) === 'unreadable', famd.noteSyncKind(file, bytes))
+      ok(`newer ${version}, ${file}: it counts as whole`, famd.noteSyncKind(file, bytes) === 'present' && (await judgeNote(file, bytes)).kind === 'present', famd.noteSyncKind(file, bytes))
+      for (const [what, damaged] of [['cut off', cut], ['zeros', zeroed(bytes)], ['half zeros', zeroed(bytes, Math.floor(bytes.length / 2))]]) ok(`newer ${version}, ${file}: ${what}, it counts as damaged`, famd.noteSyncKind(file, damaged) === 'unreadable' && isUnreadable(await judgeNote(file, damaged)), famd.noteSyncKind(file, damaged))
       await sendDamaged(B, file, cut)
       await sync(A)
       ok(`newer ${version}, ${file}: cut off, it does not replace the good file`, same(onA.bytes(file), mine), say(onA.bytes(file)))
@@ -252,10 +256,24 @@ try {
       const before = told()
       await sendDamaged(B, file, bytes)
       await sync(A)
-      // A loose v2 file cannot be taken apart here to be compared: it waits, and is tried again, until this app is newer too.
-      if (version === 'v2' && file === loose) ok(`newer ${version}, ${file}: whole, it waits and the file here stays`, same(onA.bytes(file), mine) && A.getState().log.some((entry) => /später erneut versucht/u.test(entry.text)), say(onA.bytes(file)))
-      else ok(`newer ${version}, ${file}: whole, it arrives`, same(onA.bytes(file), bytes), say(onA.bytes(file)))
+      ok(`newer ${version}, ${file}: whole, it arrives`, same(onA.bytes(file), bytes), say(onA.bytes(file)))
       ok(`newer ${version}, ${file}: nothing calls it damaged`, told() <= before)
+      // Zeros in place of it here: the whole one comes back.
+      onA.put(file, zeroed(bytes))
+      await sync(A, A)
+      ok(`newer ${version}, ${file}: zeros here get the whole one back`, same(onA.bytes(file), bytes), say(onA.bytes(file)))
+    }
+    // Changed on both sides: this app cannot put the two together, so both stay, each whole.
+    const both = `Beide ${version}.famd`
+    onA.put(both, good.get('Skizze.famd'))
+    await sync(A, B)
+    const [here, there] = [contents('hier').get('Skizze.famd'), newer(version)]
+    onA.put(both, here)
+    hostB.put(both, there)
+    await sync(B, A, B, A)
+    for (const [device, list, read] of [['here', onA.list(), onA.bytes], ['the other device', hostB.list(), hostB.bytes]]) {
+      const kept = list.filter((other) => path.basename(other).startsWith(`Beide ${version}`)).map((other) => read(other))
+      ok(`newer ${version}, changed on both sides, ${device}: both versions are kept, one as a conflict copy`, kept.length === 2 && [here, there].every((bytes) => kept.some((other) => same(other, bytes))), list.filter((other) => other.includes('Beide')).join(', '))
     }
   }
 

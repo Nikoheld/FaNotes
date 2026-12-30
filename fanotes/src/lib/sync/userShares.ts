@@ -1252,17 +1252,17 @@ export class UserShareManager {
 
   /** Asked before each sync of the share. Without an answer nothing is sent this time, or a share could get the ink of another note. */
   private async askWhoseInk(entry: Opened) {
-    const foreign = await this.isInkOfAnother(entry)
+    const foreign = await this.isInkOfAnother(entry, 'share')
     if (foreign === null) return
     if (foreign) this.withoutInk.add(entry.view.sourcePath!)
     else this.withoutInk.delete(entry.view.sourcePath!)
   }
 
   /** Null: a share for which this is no question. */
-  private async isInkOfAnother(entry: Opened) {
+  private async isInkOfAnother(entry: Opened, operation?: 'share') {
     const { role, kind, sourcePath, vault } = entry.view
     if (role !== 'owner' || kind !== 'note' || vault !== 'here' || !sourcePath || !/\.(?:md|markdown|pdf)$/iu.test(sourcePath) || this.archiveOfShare(entry)) return null
-    return inkIsOfAnother(sourcePath)
+    return inkIsOfAnother(sourcePath, operation)
   }
 
   private rootFor(entry: Opened): { dir: string; family: Set<string> | null; logical?: Set<string> } | null {

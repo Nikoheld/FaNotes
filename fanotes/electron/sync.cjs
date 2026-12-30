@@ -623,13 +623,14 @@ const SYNC_CHANNELS = Object.freeze({
   stat: 'fanotes:sync-stat',
   vaultMark: 'fanotes:sync-vault-mark',
   otherStateNames: 'fanotes:sync-other-state-names',
+  arriving: 'fanotes:sync-arriving',
   readState: 'fanotes:sync-read-state',
   writeState: 'fanotes:sync-write-state',
   readSecrets: 'fanotes:sync-read-secrets',
   writeSecrets: 'fanotes:sync-write-secrets',
 })
 
-function registerSyncIpc(handle, host) {
+function registerSyncIpc(handle, host, { arriving = () => undefined } = {}) {
   handle(SYNC_CHANNELS.vaultId, () => host.vaultId())
   handle(SYNC_CHANNELS.scan, (_event, expectedVaultId, complete) => host.scan(expectedVaultId, complete === true))
   handle(SYNC_CHANNELS.read, (_event, relativePath, expectedVaultId) => host.read(relativePath, expectedVaultId))
@@ -639,6 +640,7 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.stat, (_event, relativePath, expectedVaultId) => host.stat(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.vaultMark, (_event, expectedVaultId) => host.vaultMark(expectedVaultId))
   handle(SYNC_CHANNELS.otherStateNames, (_event, name, exceptId) => host.otherStateNames(name, exceptId))
+  handle(SYNC_CHANNELS.arriving, (_event, paths, vaultId) => arriving(vaultId, paths))
   handle(SYNC_CHANNELS.readState, (_event, vaultId) => host.readState(vaultId))
   handle(SYNC_CHANNELS.writeState, (_event, vaultId, json) => host.writeState(vaultId, json))
   handle(SYNC_CHANNELS.readSecrets, (_event, slot) => host.readSecrets(slot))

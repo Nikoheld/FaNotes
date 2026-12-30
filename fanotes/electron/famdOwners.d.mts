@@ -4,10 +4,12 @@ export type AskedOwner = { answer: OwnerAnswer; entry: OwnerEntry; row: OwnerRow
 export type FamdOwners = {
   ask: (relative: string, options?: { was?: string; operation?: boolean }) => Promise<AskedOwner | null>
   before: (operation: 'rename' | 'move' | 'delete' | 'trash' | 'duplicate' | 'convert' | 'import' | 'share', relative: string) => Promise<{ follow: boolean; asked: AskedOwner } | null>
-  keepCopy: (asked: AskedOwner) => Promise<string | null>
+  keepCopy: (asked: AskedOwner, options?: { writing?: boolean }) => Promise<string | null>
   pdfNameFor: (pdfRelative: string) => Promise<string | null>
   wrote: (famdPath: string) => Promise<void>
   saved: (famdPath: string) => Promise<void>
+  /** The `.famd` of a note or PDF by the name it has on this disk. */
+  famdFor: (relative: string) => Promise<string>
   isPlain: (famdPath: string) => boolean
 }
 export type OwnerFiles = {

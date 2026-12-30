@@ -42,6 +42,7 @@
  *   listReadings()         -> { has(inkKey) }   (optional)
  *   listPdfSidecars()      -> Map<relativePath, fingerprint string>            (OCR sidecar state per PDF)
  *   companionPath(rel)     -> relative path of the companion `.famd` or null
+ *   fellowPaths(rel)       -> optional: the paths of the PDF or the typed notes that share its name
  *   isShadowedFamd(rel, has) -> true when a `.famd` is only the companion of another listed note
  *   listDrawings()         -> [{ id, fingerprint }]
  *   readDrawing(id)        -> { title, dataRelativePath, transcript, inkKey, readKey } | null
@@ -272,9 +273,11 @@ const createVaultSearchIndex = (deps) => {
       if (file.kind === 'stat-only') continue
       if (deps.isShadowedFamd(file.relativePath, (candidate) => byPath.has(candidate))) continue
       const companion = deps.companionPath(file.relativePath)
+      // Whose the `.famd` is changes with the other note or PDF of its name (docs/FANOTE_FORMAT.md 11.3).
+      const fellows = companion && byPath.has(companion) ? (deps.fellowPaths?.(file.relativePath) ?? []).filter((other) => byPath.has(other)).map((other) => `|${stat(byPath.get(other))}`).join('') : ''
       const fingerprint = file.kind === 'pdf'
-        ? `${stat(file)}|${stat(companion ? byPath.get(companion) : null)}|${sidecars.get(file.relativePath) ?? '-'}`
-        : `${stat(file)}|${companion ? stat(byPath.get(companion)) : '-'}`
+        ? `${stat(file)}|${stat(companion ? byPath.get(companion) : null)}|${sidecars.get(file.relativePath) ?? '-'}${fellows}`
+        : `${stat(file)}|${companion ? stat(byPath.get(companion)) : '-'}${fellows}`
       const key = `note:${file.relativePath}`
       const known = records.get(key)
       if (current(known, fingerprint)) {
