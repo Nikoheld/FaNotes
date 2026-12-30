@@ -7,8 +7,9 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
-const { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, isLaterInk, isSavedInk, joinSidePages, restoreBatch } = require('./unsaved-work.cjs')
+const { APART, batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, isLaterInk, isSavedInk, joinSidePages, restoreBatch } = require('./unsaved-work.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
+const beta8 = require('../scripts/fixtures/unsaved-work-beta8.cjs')
 
 const temporary = (t) => {
   const directory = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-unsaved-'))
@@ -19,14 +20,18 @@ const failure = (code) => Object.assign(new Error(`${code}: failed`), { code })
 const text = (notePath, content, base, extra = {}) => ({ kind: 'text', key: `text\0${notePath}`, path: notePath, data: { content }, ...(base !== undefined ? { base } : {}), ...extra })
 const ink = (notePath, stamp, base) => ({ kind: 'ink', key: `ink\0${notePath}`, path: notePath, data: { id: 'ink-1', title: 'T', drawingJson: JSON.stringify({ updatedAt: stamp, strokes: [1] }) }, ...(base !== undefined ? { base } : {}) })
 
+/** The same page with what was known of the note it was drawn on, whose text was `words`. */
+const drawnOn = (item, words) => ({ ...item, data: { ...item.data, madeOn: proseFacts(words) } })
 /** A vault in memory with the handlers a restore uses. */
 const { parseFamd, serializeFamd } = require('./famd.cjs')
+const { proseFacts } = require('./ink-identity.cjs')
 const { composeSidePages, readSidePages } = require('./side-pages-save.cjs')
 const { isUnreadableSidePages, judgeSidePages } = require('./sidePagesMerge.mjs')
 const fakeVault = (files = {}, { readOnly = [] } = {}) => {
   const vault = { files: { ...files }, ink: {}, side: {}, fields: [], worksheets: {} }
   const io = {
     copyName: (stem) => `${stem} (wiederhergestellt)`,
+    noteFacts: async (notePath) => (notePath in vault.files ? proseFacts(vault.files[notePath]) : null),
     noteExists: async (notePath) => notePath in vault.files,
     readText: async (notePath) => { if (!(notePath in vault.files)) throw failure('ENOENT'); return vault.files[notePath] },
     writeText: async (notePath, content) => { if (readOnly.includes(notePath)) throw failure('EACCES'); vault.files[notePath] = content },
@@ -54,6 +59,7 @@ test('the reason of a failed write is one of the fixed words', () => {
   assert.equal(failureReason(failure('EIO')), 'offline')
   assert.equal(failureReason(new Error('etwas anderes')), 'other')
   assert.equal(failureReason(null), 'slow')
+  assert.equal(failureReason(new Error('NOTE_UNSURE: nobody can say whether a.md is the note this handwriting was made on.')), 'unclear')
 })
 
 test('strokes for a note whose own handwriting is damaged become a copy beside it; another failed read keeps them stored', async () => {
@@ -119,6 +125,43 @@ test('a sealed batch stays when the same session saves again', (t) => {
   assert.deepEqual(createUnsavedStore({ directory }).list().map((batch) => batch.items[0].path), ['a.md'])
 })
 
+test('a book in a window of its own closes with its own work: the pages of the main window are neither forgotten nor stored twice', (t) => {
+  const directory = temporary(t)
+  const store = createUnsavedStore({ directory })
+  const page = (key) => ({ ...text(`${key}.md`, key, ''), key })
+  const left = () => createUnsavedStore({ directory }).list().flatMap((batch) => batch.items.map((item) => item.path)).sort()
+  assert.equal(store.keep('m', { vaultPath: '/v', items: [page('m')], owner: 'main' }), true)
+  assert.equal(store.keep('b', { vaultPath: '/v', items: [page('b')], owner: 'book' }), true)
+  store.save({ vaultPath: '/v', items: [page('b')], owner: 'book' })
+  assert.deepEqual(left(), ['b.md', 'm.md'], 'each once')
+  assert.equal(store.sessionIds('book').length, 1)
+  store.sealSession('book')
+  // The main window goes on: a later state of its page takes the place of the one before, and saved it goes.
+  store.keep('m', { vaultPath: '/v', items: [{ ...page('m'), data: { content: 'neuer' } }], owner: 'main' })
+  assert.deepEqual(left(), ['b.md', 'm.md'], 'still once')
+  store.keep('m', { vaultPath: '/v', items: [], owner: 'main' })
+  assert.deepEqual(left(), ['b.md'], 'the page of the main window is saved, what the book left behind stays')
+  store.discardSession('book')
+  assert.deepEqual(left(), ['b.md'])
+})
+
+test('the main window asks for both: its batch takes the place of what the book had stored, once', (t) => {
+  const directory = temporary(t)
+  const store = createUnsavedStore({ directory })
+  const page = (key) => ({ ...text(`${key}.md`, key, ''), key })
+  store.save({ vaultPath: '/v', items: [page('b')], owner: 'book' })
+  store.save({ vaultPath: '/v', items: [page('m'), page('b')] })
+  assert.deepEqual(createUnsavedStore({ directory }).list().flatMap((batch) => batch.items.map((item) => item.path)).sort(), ['b.md', 'm.md'])
+})
+
+test('a window that hangs is closed with its own writes only', () => {
+  const capture = createWriteCapture((_channel, args) => ({ kind: 'text', key: args[0], path: args[0], data: {} }))
+  capture.settled(capture.started('write', ['main'], 'main'), failure('EACCES'))
+  capture.started('write', ['book'], 'book')
+  assert.deepEqual(capture.items({ hung: true, only: 'book' }).map((item) => item.key), ['book'])
+  assert.deepEqual(capture.items({ hung: true }).map((item) => item.key).sort(), ['book', 'main'])
+})
+
 test('a profile that cannot be written is reported, not hidden', (t) => {
   const directory = temporary(t)
   fs.writeFileSync(path.join(directory, 'file'), '')
@@ -161,7 +204,7 @@ test('handwriting: in place on the same version, as a copy with its own drawing 
   const mine = '2026-01-02T00:00:00.000Z'
   const newer = '2026-01-03T00:00:00.000Z'
   const first = fakeVault({ 'a.md': 'Text\n' })
-  assert.equal((await restoreBatch({ id: 'x', items: [ink('a.md', mine, null)] }, first.io)).notes[0].outcome, 'restored')
+  assert.equal((await restoreBatch({ id: 'x', items: [drawnOn(ink('a.md', mine, null), 'Text\n')] }, first.io)).notes[0].outcome, 'restored')
   assert.equal(first.vault.ink['a.md'].updatedAt, mine)
   assert.equal(first.vault.files['a.md'], 'Text\n<!-- fanotes-ink:ink-1 -->\n', 'the first ink adds its marker')
   const second = fakeVault({ 'a.md': 'Text\n<!-- fanotes-ink:ink-1 -->\n' })
@@ -188,7 +231,7 @@ test('handwriting on its own page: the save starts from the name the page has no
   const restore = (entry) => restoreBatch({ id: 'x', items: [entry] }, { ...io, saveInk: async (payload) => { saved.push(payload); return { id: payload.id } } })
   await restore(item)
   delete vault.ink['a.md']
-  await restore({ ...item, base: null })
+  await restore({ ...drawnOn(item, 'Text\n<!-- fanotes-ink:ink-1 -->\n'), base: null })
   assert.deepEqual(saved.map((payload) => payload.inkBase), ['as just read', undefined, ''])
 })
 
@@ -391,3 +434,116 @@ test('two boards of one PDF that both wait are one: from what the first started 
     for (const existing of [null, file()]) for (const known of [null, existing]) assert.equal(names(composeSidePages({ existing, source, known }).text), '1:A')
   })
 }
+
+/** A page of the note at `notePath` with the key of its board; `more`: `base`, or fields of `data`. */
+const waiting = (notePath, key, stamp, { base = null, ...data } = {}) => {
+  const item = ink(notePath, stamp, base)
+  return { ...item, key: `${item.key}\0${key}`, data: { ...item.data, ...data } }
+}
+const [ONE, TWO, THREE] = ['2026-02-01T00:00:00.000Z', '2026-02-02T00:00:00.000Z', '2026-02-03T00:00:00.000Z']
+/** All batches of the store, put back by `restore` one after the other. Copies get a number, as in the app. */
+const putBack = async (store, restore, { vault, io }) => {
+  const notes = []
+  io.copyName = (stem) => { for (let number = 1; ; number += 1) { const name = `${stem} (${number})`; if (!(`${name}.md` in vault.files) && !(`${name}.pdf` in vault.files)) return name } }
+  for (const batch of store.list()) notes.push(...(await restore(batch, io)).notes)
+  return notes.map((note) => `${note.path} ${note.outcome}`).sort()
+}
+
+test('two pages of one note that belong to two notes both come back: one in place, the one set apart as a copy with the words it was made on', async (t) => {
+  const directory = temporary(t)
+  createUnsavedStore({ directory }).save({ vaultPath: '/v', items: [
+    waiting('a.md', 'k1', ONE, { base: APART }), { kind: 'text', key: 'text\0a.md\0k1', path: 'a.md', data: { content: 'Die alte Notiz' }, context: true },
+    drawnOn(waiting('a.md', 'k2', TWO), 'Die neue Notiz\n'),
+  ] })
+  const place = fakeVault({ 'a.md': 'Die neue Notiz\n' })
+  assert.deepEqual(await putBack(createUnsavedStore({ directory }), restoreBatch, place), ['a.md copy', 'a.md restored'])
+  assert.deepEqual([place.vault.ink['a.md'].updatedAt, place.vault.ink['a (1).md'].updatedAt], [TWO, ONE])
+  assert.match(place.vault.files['a (1).md'], /^Die alte Notiz/u)
+  assert.match(place.vault.files['a.md'], /^Die neue Notiz/u)
+})
+
+test('several pages set apart under one name are all kept, each in a copy of its own', async (t) => {
+  const directory = temporary(t)
+  createUnsavedStore({ directory }).save({ vaultPath: '/v', items: [ONE, TWO, THREE].map((stamp, at) => waiting('a.md', `k${at}`, stamp, { base: APART })) })
+  const place = fakeVault({ 'a.md': 'Neu\n' })
+  assert.deepEqual(await putBack(createUnsavedStore({ directory }), restoreBatch, place), ['a.md copy', 'a.md copy', 'a.md copy'])
+  assert.equal(place.vault.ink['a.md'], undefined, 'the note that has the name now gets nothing')
+  assert.deepEqual(['a (1).md', 'a (2).md', 'a (3).md'].map((name) => place.vault.ink[name].updatedAt).sort(), [ONE, TWO, THREE])
+})
+
+test('strokes for a note without handwriting go back into that note only, not into another blank one', async () => {
+  const facts = { file: { target: '/v/a.md', ino: 1, size: 0, mtimeMs: 1 }, blank: true, digest: 'x' }
+  const back = async (now) => { const place = fakeVault({ 'a.md': '' }); place.io.noteFacts = async () => now; return (await restoreBatch({ id: 'x', items: [waiting('a.md', 'k', ONE, { madeOn: facts })] }, place.io)).notes[0].outcome }
+  assert.equal(await back(facts), 'restored')
+  assert.equal(await back({ ...facts, file: { ...facts.file, ino: 2, mtimeMs: 5 } }), 'copy')
+})
+
+test('strokes nobody knows the note of never go into a note that is there: they become a copy', async () => {
+  for (const [name, base] of [['a.md', undefined], ['a.md', null], ['a.pdf', undefined], ['a.pdf', null]]) {
+    const place = fakeVault({ [name]: 'Eine ganz andere Notiz\n' })
+    const item = waiting(name, 'k', ONE, { inkBase: '' })
+    const { notes, left } = await restoreBatch({ id: 'x', items: [base === undefined ? item : { ...item, base }] }, place.io)
+    assert.deepEqual([notes[0].outcome, left], ['copy', []], `${name} ${base}`)
+    assert.equal(place.vault.files[name], 'Eine ganz andere Notiz\n')
+    assert.equal(place.vault.ink[name], undefined, 'the note there has nothing of it')
+    assert.equal(place.vault.ink[notes[0].copyPath].updatedAt, ONE, 'the copy has the strokes')
+  }
+  // On a page that is still the one they were drawn on, its date says so.
+  const own = fakeVault({ 'a.md': 'a' })
+  own.vault.ink['a.md'] = { id: 'ink-1', updatedAt: ONE }
+  assert.equal((await restoreBatch({ id: 'x', items: [ink('a.md', TWO, ONE)] }, own.io)).notes[0].outcome, 'restored')
+})
+
+test('one page is stored while the app goes on, its later state takes its place, and it goes when it is saved', (t) => {
+  const directory = temporary(t)
+  const store = createUnsavedStore({ directory })
+  const stored = () => createUnsavedStore({ directory }).list().flatMap((batch) => batch.items.map((item) => JSON.parse(item.data.drawingJson).updatedAt)).sort()
+  assert.equal(store.keep('k1', { vaultPath: '/v', items: [waiting('a.md', 'k1', ONE)] }), true)
+  assert.equal(store.keep('k2', { vaultPath: '/v', items: [waiting('a.md', 'k2', TWO, { base: APART })] }), true)
+  assert.deepEqual(stored(), [ONE, TWO], 'both are there after a power cut')
+  assert.deepEqual(store.list(), [], 'and not offered by the app that still has them')
+  store.keep('k1', { vaultPath: '/v', items: [waiting('a.md', 'k1', THREE)] })
+  assert.deepEqual(stored(), [TWO, THREE])
+  assert.equal(store.keep('k1', { vaultPath: '/v', items: [] }), false)
+  assert.deepEqual(stored(), [TWO])
+  // Closed with it: once, in the batch of the close.
+  store.save({ vaultPath: '/v', items: [waiting('a.md', 'k2', TWO, { base: APART }), text('b.md', 'b', '')] })
+  assert.equal(createUnsavedStore({ directory }).list().flatMap((batch) => batch.items).length, 2)
+})
+
+test('a full disk: nothing is said to be stored, no half batch stays, and the state from before is kept', (t) => {
+  const directory = temporary(t)
+  const store = createUnsavedStore({ directory })
+  assert.equal(store.keep('k1', { vaultPath: '/v', items: [waiting('a.md', 'k1', ONE)] }), true)
+  const { fsyncSync } = fs
+  let room = 1
+  fs.fsyncSync = (fd) => { if (room-- <= 0) throw failure('ENOSPC'); fsyncSync(fd) }
+  try {
+    assert.equal(store.keep('k1', { vaultPath: '/v', items: [waiting('a.md', 'k1', TWO)] }), false)
+    room = 3
+    assert.equal(store.save({ vaultPath: '/v', items: [waiting('a.md', 'k1', TWO, { base: APART }), waiting('a.md', 'k2', THREE, { base: APART })] }), false, 'the second of two pages did not fit: not all of it is stored')
+  } finally { fs.fsyncSync = fsyncSync }
+  assert.deepEqual(createUnsavedStore({ directory }).list().flatMap((batch) => batch.items.map((item) => JSON.parse(item.data.drawingJson).updatedAt)), [ONE])
+  assert.equal(fs.readdirSync(directory).length, 1, 'nothing half-written is left')
+})
+
+test('beta 8 reads what this version stores: every page comes back, and one set apart never in the note of that name', async (t) => {
+  const directory = temporary(t)
+  createUnsavedStore({ directory }).save({ vaultPath: '/v', items: [
+    waiting('a.md', 'k1', ONE, { base: APART }), { kind: 'text', key: 'text\0a.md\0k1', path: 'a.md', data: { content: 'Alt' }, context: true },
+    waiting('a.md', 'k2', TWO), waiting('b.md', 'k3', THREE), text('b.md', 'getippt', 'b'),
+  ] })
+  const place = fakeVault({ 'a.md': 'Neu\n', 'b.md': 'b' })
+  assert.deepEqual(await putBack(beta8.createUnsavedStore({ directory }), beta8.restoreBatch, place), ['a.md copy', 'a.md restored', 'b.md restored'])
+  assert.deepEqual([place.vault.ink['a.md'].updatedAt, place.vault.ink['a (1).md'].updatedAt, place.vault.ink['b.md'].updatedAt], [TWO, ONE, THREE])
+  assert.match(place.vault.files['b.md'], /^getippt/u)
+})
+
+test('this version reads what beta 8 has stored', async (t) => {
+  const directory = temporary(t)
+  beta8.createUnsavedStore({ directory }).save({ vaultPath: '/v', items: [ink('a.md', TWO, ONE), text('a.md', 'a', undefined, { context: true }), ink('b.md', TWO, ONE), text('c.md', 'getippt', 'c')] })
+  const place = fakeVault({ 'a.md': 'a', 'b.md': 'b', 'c.md': 'c' })
+  place.vault.ink = { 'a.md': { id: 'ink-1', updatedAt: ONE }, 'b.md': { id: 'ink-1', updatedAt: THREE } }
+  assert.deepEqual(await putBack(createUnsavedStore({ directory }), restoreBatch, place), ['a.md restored', 'b.md copy', 'c.md restored'])
+  assert.deepEqual([place.vault.ink['a.md'].updatedAt, place.vault.ink['b.md'].updatedAt, place.vault.ink['b (1).md'].updatedAt, place.vault.files['c.md']], [TWO, THREE, TWO, 'getippt'])
+})

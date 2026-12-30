@@ -200,7 +200,8 @@ assert.equal(inkSaveNote('Links.famd', null), 'Links.famd')
 assert.equal(inkSaveNote(undefined, 'Rechts.famd'), 'Rechts.famd', 'a host whose board does not name its note')
 const read = (file) => readFileSync(join(root, file), 'utf8')
 for (const [file, source] of [['App', app], ['PDF side pages', read('src/components/usePdfSidePages.ts')]]) assert.match(source, /notePathOverride \?\? inkSaveNote\(payload\.notePath,/u, file)
-for (const [file, source] of [['App', app], ['book', read('src/components/SubjectBookPane.tsx')], ['split', read('src/components/SplitInkEditor.tsx')]]) assert.match(source, /\n\s+notePath=\{(?:inkBoard\.path|book\.bookPath|path)\}\n/u, `${file}: its board names its note`)
+for (const [file, source] of [['App', app], ['split and book', read('src/components/SplitInkEditor.tsx')]]) assert.match(source, /\n\s+notePath=\{(?:inkBoard\.path|path)\}\n/u, `${file}: its board names its note`)
+assert.match(read('src/components/SubjectBookPane.tsx'), /<SplitInkEditor\s+path=\{book\.bookPath\}\s+noteName=\{book\.bookPath\}/u, 'book: its board is that of the second pane, and names the book')
 assert.match(read('src/components/SplitInkEditor.tsx'), /<DrawingBoard\s+key=\{noteName\}/u, 'split: another note is another board')
 
 console.log(JSON.stringify({

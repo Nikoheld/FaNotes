@@ -105,6 +105,9 @@ try {
     await page.locator('.note-tab', { hasText: name }).first().locator('.note-tab-main').click()
     const seen = await page.waitForFunction(() => Boolean(document.querySelector('.tab-snapshot')), null, { timeout: 5000, polling: 'raf' }).then(() => true, () => false)
     ok(`forced, ${label}: the picture of the note is on the screen`, seen)
+    // In the document is not on the screen yet: a stroke made before the first frame that shows it belongs to `Neben`, which is still seen
+    // (check-press-while-note-changes-electron.mjs).
+    await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50))) }))
     await write(name, () => replace(name, text))
     const toast = page.locator('.toast', { hasText: `Eine andere Notiz heisst jetzt „${name}“` })
     ok(`${label}: the window says that another note has the name now`, await toast.first().waitFor({ timeout: 25_000 }).then(() => true, () => false))
@@ -112,6 +115,7 @@ try {
     const copies = copiesOf(name)
     const old = copies.length === 1 ? await read(copies[0]) : { text: '', strokes: [] }
     ok(`${label}: both strokes are in one copy of the old note, whole`, old.text.includes('Alte Seite.') && old.strokes.length === 3 && old.strokes.some(({ id }) => id === 'alt') && old.strokes.every(({ points }) => points >= 15), `${copies.length} copies, points ${old.strokes.map(({ points }) => points)}`)
+    ok(`${label}: nor in the note before it`, (await read(inVault('Neben'))).strokes.map(({ id }) => id).join() === 'alt')
     const now = await read(inVault(name))
     ok(`${label}: and none in the new one`, now.strokes.map(({ id }) => id).sort().join() === 'n1,n2,n3' && now.text.trim() === text.trim(), `${now.strokes.map(({ id }) => id.slice(0, 4))} ${JSON.stringify(now.text)}`)
   }

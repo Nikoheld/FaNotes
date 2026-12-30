@@ -2,8 +2,10 @@
 //
 // The desktop app restores a big (packed) page before the pen is accepted. A stroke that started in that window
 // used to vanish with no ink and no notice. Drives the real app (Electron under Xvfb) over CDP: open a note with
-// 4,000 strokes (240,000 points, the size of a heavy semester of notes), press the pen the moment its board exists, write a short stroke, and expect the
-// stroke on the page after the restore and in the saved note, on top of every restored stroke and in the same order.
+// 4,000 strokes (240,000 points, the size of a heavy semester of notes), press the pen the moment its board exists, write short strokes, and expect
+// each of them in the saved note whose picture was on the screen when the pen came down: the plain note before the heavy one is painted, the heavy one
+// from then on. Counted in both notes, and compared with the place on that sheet where the pen was. The heavy page keeps every restored stroke, in the
+// same order. After the first two strokes at once, one follows every 90 ms, across the whole time the heavy note takes to be restored, and two more once it is painted.
 // Also reports how long the pen stayed off (board seen to ink painted). Needs a built renderer (`vite build`), xvfb-run
 // and playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it. FANOTES_INK_OPEN_DRAW_LOAD=<n> starts n CPU
 // burners during the run. Synthetic vault only.
@@ -126,15 +128,26 @@ try {
   const mouse = (type, x, y, extra = {}) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', pointerType: 'pen', ...extra })
   // When the board says it restores (data-ink-restoring), when that ends, and when the pen went down.
   await page.evaluate(() => {
-    const stamps = { seen: 0, done: 0, down: 0 }
+    const stamps = { seen: 0, done: 0, down: 0, painted: 0, presses: [] }
     window.__inkStamps = stamps
     new MutationObserver(() => {
       const restoring = Boolean(document.querySelector('.paper-view .lw-drawing-board[data-ink-restoring]'))
       if (restoring && !stamps.seen) stamps.seen = performance.now()
       if (!restoring && stamps.seen && !stamps.done) stamps.done = performance.now()
-    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-ink-restoring'] })
-    window.addEventListener('pointerdown', (event) => { if (event.pointerType === 'pen') { stamps.down ||= performance.now(); stamps.lastDown = performance.now() } }, true)
+      // The heavy note is the open one: its picture is there once the next frame is.
+      if (!stamps.shown && document.querySelector('.note-tab.active')?.textContent.includes('Dicht')) {
+        stamps.shown = true
+        const channel = new MessageChannel()
+        channel.port1.onmessage = () => { stamps.painted = performance.now(); channel.port1.close() }
+        requestAnimationFrame(() => channel.port2.postMessage(0))
+      }
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-ink-restoring', 'class'] })
+    window.addEventListener('pointerdown', (event) => { if (event.pointerType === 'pen') { stamps.down ||= performance.now(); stamps.lastDown = performance.now(); stamps.presses.push(event.timeStamp) } }, true)
   })
+  // All of them are drawn above the tool bar at the lower end of the window.
+  /** Where the sheet on the screen has its corner: both notes are opened at their top. */
+  const corner = () => page.evaluate(() => { const { left, top } = document.querySelector('.paper-view .unified-paper').getBoundingClientRect(); return { left, top } })
+  const sheets = { Anfang: await corner() }
   const point = await page.evaluate(() => {
     const rect = (document.querySelector('.paper-view .unified-paper') ?? document.querySelector('.paper-view')).getBoundingClientRect()
     return { x: rect.left + Math.min(rect.width * 0.5, 400), y: Math.max(rect.top + 400, 450) }
@@ -149,48 +162,69 @@ try {
   await sleep(Number(process.env.FANOTES_INK_OPEN_DRAW_DELAY || 300))
   // Both strokes are queued at once (the renderer is busy restoring, so a round trip per sample would outlast the
   // restore window); the browser dispatches them in order. A word has many strokes: all must be kept, not the first.
-  const sends = []
-  for (const dy of [0, 40]) {
-    sends.push(mouse('mousePressed', point.x, point.y + dy, { buttons: 1, force: 0.5, clickCount: 1 }))
-    for (let k = 1; k <= 8; k += 1) sends.push(mouse('mouseMoved', point.x + k * 12, point.y + dy + Math.sin(k / 3) * 8, { buttons: 1, force: 0.5 }))
-    sends.push(mouse('mouseReleased', point.x + 96, point.y + dy, { buttons: 0, force: 0 }))
+  const pressed = []
+  const word = (dy, dx = 0) => {
+    const sends = [], x = point.x + dx
+    pressed.push({ x, y: point.y + dy })
+    sends.push(mouse('mousePressed', x, point.y + dy, { buttons: 1, force: 0.5, clickCount: 1 }))
+    for (let k = 1; k <= 8; k += 1) sends.push(mouse('mouseMoved', x + k * 12, point.y + dy + Math.sin(k / 3) * 8, { buttons: 1, force: 0.5 }))
+    sends.push(mouse('mouseReleased', x + 96, point.y + dy, { buttons: 0, force: 0 }))
+    return sends
   }
-  await Promise.all(sends)
+  await Promise.all([0, 40].flatMap((dy) => word(dy)))
+  // Not awaited one by one: the window is busy, and they shall come in while it is.
+  const following = []
+  for (let next = 0; next < 12; next += 1) { await sleep(90); following.push(...word(80 + Math.floor(next / 4) * 40, (next % 4) * 120)) }
+  await Promise.all(following)
+  await page.waitForFunction(() => window.__inkStamps.painted, null, { polling: 20, timeout: 90_000 })
+  await Promise.all([-40, -80].flatMap((dy) => word(dy)))
   const stamps = await page.waitForFunction(() => (window.__inkStamps.done ? window.__inkStamps : false), null, { polling: 100, timeout: 90_000 }).then((handle) => handle.jsonValue())
-  const during = stamps.down > 0 && stamps.lastDown < stamps.done
+  const stampsNow = await page.evaluate(() => window.__inkStamps)
+  const inRestore = stampsNow.presses.filter((at) => at < stampsNow.done).length, heavyInRestore = stampsNow.presses.filter((at) => at >= stampsNow.painted && at < stampsNow.done).length
+  console.log(`ink open draw: the heavy note was painted ${Math.round(stampsNow.painted - stampsNow.seen)} ms after its restore began; ${inRestore} strokes began before the restore was over, ${heavyInRestore} of them on the painted heavy note`)
+  const during = inRestore >= 2
   console.log(`ink open draw: the pen was off for ${Math.round(stamps.done - stamps.seen)} ms (restore seen to ink ready); it went down ${Math.round(stamps.down - stamps.seen)} ms after the restore began, ${during ? 'during' : 'after'} the restore`)
   if (!during) {
     console.log('ink open draw: the pen went down after the restore; trying another delay')
     missed = true
   }
 
-  // The stroke is on the page and in the saved note.
-  const saved = () => {
-    const parsed = parseFamd(fs.readFileSync(path.join(vault, 'Dicht.famd'), 'utf8'))
+  sheets.Dicht = await corner()
+  /** Which note was seen at each press. */
+  const seen = await page.evaluate(() => window.__inkStamps.presses.map((at) => (at < window.__inkStamps.painted ? 'Anfang' : 'Dicht')))
+  if (seen.length !== pressed.length) failures.push(`${seen.length} presses reached the window, expected ${pressed.length}`)
+  const expected = (name) => pressed.filter((_, index) => seen[index] === name)
+  console.log(`ink open draw: ${expected('Anfang').length} strokes began while the plain note was on the screen, ${expected('Dicht').length} on the heavy one`)
+
+  // The strokes are in the saved notes.
+  const saved = (name) => {
+    let parsed = null
+    try { parsed = parseFamd(fs.readFileSync(path.join(vault, `${name}.famd`), 'utf8')) } catch { return {} }
     const raw = parsed.payload?.ink
     const document = typeof raw === 'string' ? JSON.parse(raw) : typeof raw?.drawingJson === 'string' ? JSON.parse(raw.drawingJson) : raw
     return document ?? {}
   }
-  // Autosave writes the page once the pen rests; a page this size takes a moment.
-  let savedDocument = saved()
-  for (let waited = 0; waited < 60_000 && (savedDocument.strokes?.length ?? 0) < ink.strokes.length + 2; waited += 500) {
-    await sleep(500)
-    savedDocument = saved()
-  }
-  const strokes = savedDocument.strokes ?? []
-    console.log(`ink open draw: saved note holds ${strokes.length} strokes (restored ${ink.strokes.length})`)
-  if (strokes.length !== ink.strokes.length + 2) failures.push(`the saved note holds ${strokes.length} strokes, expected ${ink.strokes.length + 2} (both strokes of the restore window)`)
-  else {
+  const had = { Anfang: [], Dicht: ink.strokes }
+  // Autosave writes the page once the pen rests; a page this size takes a moment. All strokes have to be somewhere before anything is compared.
+  const all = () => saved('Dicht').strokes.length + (saved('Anfang').strokes?.length ?? 0)
+  for (let waited = 0; waited < 60_000 && all() < ink.strokes.length + pressed.length; waited += 500) await sleep(500)
+  for (const name of ['Dicht', 'Anfang']) {
+    const wanted = had[name].length + expected(name).length
+    const document = saved(name)
+    const strokes = document.strokes ?? []
+    console.log(`ink open draw: ${name} holds ${strokes.length} strokes (${had[name].length} before)`)
+    if (strokes.length !== wanted) { failures.push(`${name} holds ${strokes.length} strokes, expected ${wanted}`); continue }
     // Compared in sheet units: the sheet may be re-fitted when the note opens, the order and the shapes may not change.
-    const sheetY = (stroke) => stroke.points[0].y * (savedDocument.sourceHeight ?? 1)
-    const same = strokes.slice(0, ink.strokes.length).every((stroke, index) => stroke.points.length === POINTS && Math.abs(sheetY(stroke) - ink.strokes[index].points[0].y * ink.sourceHeight) < 2)
-    if (!same) {
-      const bad = strokes.findIndex((stroke, index) => index < ink.strokes.length && (stroke.points.length !== POINTS || Math.abs(stroke.points[0].y - ink.strokes[index].points[0].y) >= 1e-3))
-      failures.push('the restored strokes were reordered or changed')
+    const px = (stroke, at = 0) => ({ x: stroke.points[at].x * document.sourceWidth - (document.sourceOriginX ?? 0), y: stroke.points[at].y * document.sourceHeight - (document.sourceOriginY ?? 0) })
+    if (!had[name].every((before, index) => strokes[index].points.length === POINTS && Math.abs(px(strokes[index]).y - before.points[0].y * ink.sourceHeight) < 2)) failures.push(`${name}: the restored strokes were reordered or changed`)
+    for (const [index, place] of expected(name).entries()) {
+      const stroke = strokes[had[name].length + index]
+      if (stroke.points.length < 6) failures.push(`${name}: a new stroke kept ${stroke.points.length} points`)
+      const [is, should] = [px(stroke), { x: place.x - sheets[name].left, y: place.y - sheets[name].top }]
+      if (Math.hypot(is.x - should.x, is.y - should.y) > 4) failures.push(`${name}: stroke ${index + 1} is at ${Math.round(is.x)},${Math.round(is.y)}, drawn at ${Math.round(should.x)},${Math.round(should.y)}`)
     }
-    for (const last of strokes.slice(-2)) if (!(last.points.length >= 6)) failures.push(`the new stroke kept ${last.points.length} points`)
-    if (strokes.at(-1).points[0].y <= strokes.at(-2).points[0].y) failures.push('the two new strokes are out of order')
   }
+  if (!expected('Dicht').length) failures.push('no stroke was drawn on the heavy note')
 } catch (error) {
   failure = error
 }

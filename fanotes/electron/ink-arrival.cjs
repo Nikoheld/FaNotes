@@ -155,4 +155,13 @@ const composeInkSave = ({ existing, markdown, ink, paperStyle, known, apart = fa
   return { text: compose(result.ink), seen: compose(ink), added: result.added, removed: result.removed }
 }
 
-module.exports = { composeInkSave, uniteArrivedInk }
+/** Whether a stroke lies on the same spot of both pages. Also true when nobody can say. */
+const strokesOnOneSpot = (one, other) => {
+  const [left, right] = [strokesOf(one), strokesOf(other)]
+  if (!left.length || !right.length) return false
+  const [here, there] = [frameOf(one), frameOf(other)]
+  if (!here || !there || ![...left, ...right].every(readable)) return true
+  return pairStrokes(left, here, left.map((stroke) => signature(stroke)), right, there, right.map((stroke) => signature(stroke))).same > 0
+}
+
+module.exports = { composeInkSave, strokesOnOneSpot, uniteArrivedInk }
