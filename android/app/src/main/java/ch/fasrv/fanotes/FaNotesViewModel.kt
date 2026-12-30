@@ -411,7 +411,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private val saveMutex = Mutex()
     private val worksheetBoxMutex = Mutex()
     /** The newest text per box stays here until written. An older queued write must never clear a newer edit. */
-    private class BoxEdit(val text: String)
+    private class BoxEdit(val box: ch.fasrv.fanotes.desk.WorksheetBox)
     private val pendingBoxText = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, BoxEdit>()
 
     init {
@@ -1153,22 +1153,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 attempt += 1
             }
         }
-    }
-
-    private fun writeMovedBoxes(io: VaultIo, worksheetId: String, boxes: List<ch.fasrv.fanotes.desk.WorksheetBox>) {
-        val path = ".fanotes/worksheets/$worksheetId.json"
-        val raw = io.read(path)?.decodeToString() ?: throw UnreadableVaultFileException(path)
-        val root = parseVaultMetaOrNull(raw, ::parseJson) as? JsonValue.Obj ?: throw UnreadableVaultFileException(path)
-        val stored = root.array("textBoxes") ?: throw UnreadableVaultFileException(path)
-        val byId = boxes.associateBy { it.id }
-        for (item in stored.items) {
-            val obj = item as? ch.fasrv.fanotes.json.JsonValue.Obj ?: continue
-            val box = byId[obj.string("id")] ?: continue
-            obj.put("x", ch.fasrv.fanotes.json.jsonNumber(box.x))
-            obj.put("y", ch.fasrv.fanotes.json.jsonNumber(box.y))
-        }
-        root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
-        io.write(path, root.stringify().encodeToByteArray())
     }
 
     private fun withDwell(note: OpenNote): OpenNote {
@@ -2296,15 +2280,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val document = session.document
                 val text = markdown.value
                 val copy = workCopy
-                val boxes = if (boxesNeedSave) worksheetBoxes.value else emptyList()
-                boxesNeedSave = false
                 autosaveLimit.taken()
                 try {
-                    if (boxes.isNotEmpty()) writingSheets { io ->
-                        boxes.groupBy { it.worksheetId }.forEach { (id, group) ->
-                            if (id.isNotEmpty()) writeMovedBoxes(io, id, group.map { it.box })
-                        }
-                    }
                     val ticket = diskWrites.begin()
                     val saveBegan = android.os.SystemClock.elapsedRealtime()
                     val saved = try { withContext(Dispatchers.IO) { try {
@@ -2364,8 +2341,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     if (!untilUnchanged && revision <= takenOver) throw kotlinx.coroutines.CancellationException("The work is in the recovery copy.")
                     // A cancelled save is not a failure: the newer save that cancelled it writes the note.
                     savePhase.value = if (error is kotlinx.coroutines.CancellationException) "saving" else "error"
-                    // The moved boxes were not written; keep them pending for the retry.
-                    if (boxes.isNotEmpty()) boxesNeedSave = true
                     // Nothing was written (the note grew past what a note file holds, the storage is full, the folder is
                     // gone): the edit stays open, and a copy of it goes to app storage (not the vault) so it survives
                     // the app going away.
@@ -2445,8 +2420,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {
-            // Boxes moved on a worksheet are in no recovery copy.
-            if (boxesNeedSave) throw error
             while (true) {
                 val note = open.value ?: throw error
                 val revision = editRevision
@@ -4366,7 +4339,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (before !== worksheetBoxes.value) return@launch refreshOverlays()
             worksheetBoxes.value = overlay.first.map { anchored ->
                 val edit = pendingBoxText[anchored.worksheetId to anchored.box.id]
-                if (edit == null) anchored else anchored.copy(box = anchored.box.copy(text = edit.text))
+                if (edit == null) anchored else anchored.copy(box = anchored.box.copy(text = edit.box.text))
             }
             worksheetHighlights.value = overlay.second
         }
@@ -4496,15 +4469,23 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 open.value = updated
                 // Mark the note and detach before the IO suspends, so a note switch cannot separate them.
                 noteChanged()
-                // The reference leaves the file before the sheet does, so no switch or crash keeps a dangling reference.
-                saveNow()
-                withContext(Dispatchers.IO) { graph.store.deleteWorksheet(id) }
+                // Confirmation discards pending typing on this sheet. A write already on disk must finish before deletion.
+                pendingBoxText.keys.removeAll { it.first == id }
+                val home = graph.boundVault()
+                try {
+                    // The reference leaves the file first. Do not hold the worksheet lock while saving the note.
+                    saveNow()
+                    writingSheets { home.store.deleteWorksheet(id) }
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Das Arbeitsblatt konnte nicht entfernt werden.")
+                    return@launch
+                }
                 if (open.value?.path == updated.path) {
                     loadBackdrop(open.value ?: updated)
                     refreshOverlays()
                 }
                 message.value = "„$label“ wurde aus der Notiz entfernt."
-                graph.engine.notifyLocalChange()
             }
         }
     }
@@ -5029,13 +5010,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         // A box of the note before, or one that is gone: there is no sheet it belongs to.
-        val worksheet = worksheetBoxes.value.firstOrNull { it.box.id == id }?.worksheetId ?: return
-        if (open.value?.worksheets?.contains(worksheet) != true) return
-        val key = worksheet to id
-        val edit = BoxEdit(text)
+        val shown = worksheetBoxes.value.firstOrNull { it.box.id == id } ?: return
+        if (open.value?.worksheets?.contains(shown.worksheetId) != true) return
+        val key = shown.worksheetId to id
+        val edit = BoxEdit(shown.box.copy(text = text))
         pendingBoxText[key] = edit
         worksheetBoxes.value = worksheetBoxes.value.map { anchored ->
-            if (anchored.box.id == id) anchored.copy(box = anchored.box.copy(text = text)) else anchored
+            if (anchored === shown) anchored.copy(box = edit.box) else anchored
         }
         viewModelScope.launch {
             try {
@@ -5056,9 +5037,35 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         sheetsWritten()
         if (pendingBoxText.isEmpty()) return
         val retry = pendingBoxText.toMap()
-        writingSheets { io -> retry.forEach { (key, edit) -> writeBoxText(io, key, edit) } }
+        val note = open.value ?: throw java.io.IOException(SAVE_FAILED_NOTICE)
+        val text = markdown.value
+        val document = session.document
+        var failure: Exception? = null
+        val kept = writingSheets { io ->
+            val missing = mutableMapOf<Pair<String, String>, BoxEdit>()
+            for ((key, edit) in retry) {
+                try {
+                    writeBoxText(io, key, edit)
+                } catch (_: UnreadableVaultFileException) {
+                    if (pendingBoxText[key] === edit) missing[key] = edit
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    if (failure == null) failure = error
+                }
+            }
+            // A missing or broken record may never return. Keep the text in a separate copy that a note save cannot clear.
+            if (missing.isEmpty()) return@writingSheets false
+            val recovered = text + missing.values.joinToString("\n\n", prefix = "\n\n") { it.box.text }
+            graph.noteRecovery.write(
+                note.path, recovered, document, isoNow(), note.payload,
+                graph.noteRecovery.newFile(note.path), ch.fasrv.fanotes.vault.NoteMark.of(note),
+            )
+            missing.forEach { (key, edit) -> pendingBoxText.remove(key, edit) }
+            true
+        }
+        if (kept) message.value = workKept(note.title)
         sheetsWritten()
-        if (pendingBoxText.isNotEmpty()) throw java.io.IOException(SAVE_FAILED_NOTICE)
+        if (pendingBoxText.isNotEmpty()) throw (failure ?: java.io.IOException(SAVE_FAILED_NOTICE))
     }
 
     private fun writeBoxText(io: VaultIo, key: Pair<String, String>, edit: BoxEdit) {
@@ -5067,21 +5074,26 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val path = ".fanotes/worksheets/$worksheet.json"
         val raw = io.read(path)?.decodeToString() ?: throw UnreadableVaultFileException(path)
         val root = parseVaultMetaOrNull(raw, ::parseJson) as? JsonValue.Obj ?: throw UnreadableVaultFileException(path)
-        val box = root.array("textBoxes")?.items?.firstOrNull { (it as? JsonValue.Obj)?.string("id") == id } as? JsonValue.Obj
-            ?: throw UnreadableVaultFileException(path)
-        box.put("text", ch.fasrv.fanotes.json.jsonString(edit.text))
+        val boxes = sheetBoxes(root, path)
+        val box = boxes.items.firstOrNull { (it as? JsonValue.Obj)?.string("id") == id } as? JsonValue.Obj
+        // A deletion elsewhere raced this keystroke. Restore the box as shown, leaving other changes alone.
+        if (box == null) boxes.items += boxJson(edit.box)
+        else box.put("text", ch.fasrv.fanotes.json.jsonString(edit.box.text))
+        root.put("textBoxes", boxes)
         root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
         io.write(path, root.stringify().encodeToByteArray())
         pendingBoxText.remove(key, edit)
     }
 
-    private fun insertWorksheetBox(io: VaultIo, worksheetId: String, box: ch.fasrv.fanotes.desk.WorksheetBox): String? {
-        val path = ".fanotes/worksheets/$worksheetId.json"
-        val raw = io.read(path)?.decodeToString() ?: return "Das Arbeitsblatt wurde nicht gefunden."
-        val root = parseVaultMetaOrNull(raw, ::parseJson) as? JsonValue.Obj ?: return "Die Arbeitsblattdaten sind beschädigt."
-        val boxes = root.array("textBoxes") ?: ch.fasrv.fanotes.json.JsonValue.Arr()
-        if (boxes.items.size >= 2000) return "Das Arbeitsblatt enthält zu viele Textfelder."
-        boxes.items += ch.fasrv.fanotes.json.jsonObject(
+    private fun sheetBoxes(root: JsonValue.Obj, path: String): JsonValue.Arr =
+        when (val boxes = root["textBoxes"]) {
+            null -> JsonValue.Arr()
+            is JsonValue.Arr -> boxes
+            else -> throw UnreadableVaultFileException(path)
+        }
+
+    private fun boxJson(box: ch.fasrv.fanotes.desk.WorksheetBox) =
+        ch.fasrv.fanotes.json.jsonObject(
             "id" to ch.fasrv.fanotes.json.jsonString(box.id),
             "page" to ch.fasrv.fanotes.json.jsonNumber(box.page.toDouble()),
             "x" to ch.fasrv.fanotes.json.jsonNumber(box.x),
@@ -5090,6 +5102,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             "text" to ch.fasrv.fanotes.json.jsonString(box.text),
             "fontSize" to ch.fasrv.fanotes.json.jsonNumber(box.fontSize),
         )
+
+    private fun insertWorksheetBox(io: VaultIo, worksheetId: String, box: ch.fasrv.fanotes.desk.WorksheetBox): String? {
+        val path = ".fanotes/worksheets/$worksheetId.json"
+        val raw = io.read(path)?.decodeToString() ?: return "Das Arbeitsblatt wurde nicht gefunden."
+        val root = parseVaultMetaOrNull(raw, ::parseJson) as? JsonValue.Obj ?: return "Die Arbeitsblattdaten sind beschädigt."
+        val boxes = sheetBoxes(root, path)
+        if (boxes.items.size >= 2000) return "Das Arbeitsblatt enthält zu viele Textfelder."
+        boxes.items += boxJson(box)
         root.put("textBoxes", boxes)
         root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
         io.write(path, root.stringify().encodeToByteArray())
@@ -5698,7 +5718,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var lastTypedAtMs: Long? = null
     private var lastStrokeEndedAtMs: Long? = null
     private var reveal: Pair<String, Double>? = null
-    private var boxesNeedSave = false
     val aiPreview = MutableStateFlow<String?>(null)
     /** The note [aiPreview] was generated from; the preview is applied to that note only. */
     private var aiPreviewPath: String? = null

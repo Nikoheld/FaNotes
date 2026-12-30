@@ -1698,7 +1698,7 @@ class ViewModelStartupTest {
 
     private fun seedAnnotations() {
         write(sheetRecord, file(sheetRecord).readText().dropLast(1) +
-            ""","textBoxes":[{"id":"box","text":"old"}],"highlights":[{"id":"mark"}]}""")
+            ""","textBoxes":[{"id":"box","text":"old","page":3,"x":0.31,"y":0.52,"width":0.41,"fontSize":21}],"highlights":[{"id":"mark"}]}""")
     }
 
     private fun storedBoxes() = ch.fasrv.fanotes.desk.parseWorksheetBoxes(file(sheetRecord).readText())
@@ -1745,6 +1745,97 @@ class ViewModelStartupTest {
         val model = started(expectOpen = "A.md")
         settle("annotations") { model.worksheetBoxes.value.isNotEmpty() && model.worksheetHighlights.value.isNotEmpty() }
         return model to gate()
+    }
+
+    @Test fun worksheetRecoveryRestoresTheBoxAsShownAfterAnExternalDelete() {
+        val (model, _) = annotatedSheet()
+        val shown = storedBoxes().single()
+        write(sheetRecord, """{"title":"changed elsewhere","highlights":[{"id":"other"}]}""")
+        model.updateWorksheetBox("box", "latest")
+        model.openPath("B.md")
+        settle("open finished") { model.openJob?.isCompleted == true }
+        assertEquals("B.md", model.open.value?.path)
+        assertEquals(shown.copy(text = "latest"), storedBoxes().single())
+        assertEquals("other", storedMarks().single().id)
+    }
+
+    @Test fun worksheetRecoveryLocalBoxDeletionWinsOverQueuedTyping() {
+        val (model, gated) = annotatedSheet()
+        gated.holdWrite = sheetRecord
+        model.updateWorksheetBox("box", "first")
+        awaitHeld(gated)
+        gated.holdWrite = null
+        model.updateWorksheetBox("box", "queued")
+        model.removeWorksheetBox("box")
+        model.openPath("B.md")
+        gated.release.countDown()
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertTrue(storedBoxes().isEmpty())
+        assertTrue(graph.noteRecovery.list().isEmpty())
+    }
+
+    @Test fun worksheetRecoveryLocalSheetDeletionFollowsAHeldWrite() {
+        val (model, gated) = annotatedSheet()
+        gated.holdWrite = sheetRecord
+        model.updateWorksheetBox("box", "first")
+        awaitHeld(gated)
+        gated.holdWrite = null
+        gated.failWrites = { it == sheetRecord }
+        model.updateWorksheetBox("box", "queued")
+        model.removeWorksheet("sheet1")
+        model.acceptConfirm()
+        try {
+            settle("detached") { !file("A.md").readText().contains("sheet1") }
+            repeat(15) { idle(); Thread.sleep(10) }
+            assertTrue("deletion waits", file(sheetRecord).exists())
+        } finally { gated.release.countDown() }
+        model.openPath("B.md")
+        settle("open finished") { model.openJob?.isCompleted == true }
+        assertEquals("B.md", model.open.value?.path)
+        assertFalse(file(sheetRecord).exists())
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test fun worksheetRecoveryMissingSheetLeavesACopyAndAllowsNavigation() {
+        val (model, _) = annotatedSheet()
+        assertTrue(file(sheetRecord).delete())
+        model.updateWorksheetBox("box", "lost sheet")
+        model.openPath("B.md")
+        settle("open finished") { model.openJob?.isCompleted == true }
+        assertEquals("B.md", model.open.value?.path)
+        assertFalse(file(sheetRecord).exists())
+        assertTrue(graph.noteRecovery.list().any { graph.noteRecovery.read(it).markdown.orEmpty().contains("lost sheet") })
+        assertEquals(WORK_KEPT_NOTICE.replace("{1}", "A"), model.message.value)
+    }
+
+    @Test fun worksheetRecoveryDamagedRecordAllowsFolderSwitchWithoutOverwrite() {
+        val (model, _) = annotatedSheet()
+        val other = folderB()
+        val damaged = """{"textBoxes":["""
+        write(sheetRecord, damaged)
+        model.updateWorksheetBox("box", "damaged sheet")
+        model.changeFolder(other)
+        model.changedTo(other)
+        assertEquals(damaged, file(sheetRecord).readText())
+        assertTrue(graph.noteRecovery.list().any { graph.noteRecovery.read(it).markdown.orEmpty().contains("damaged sheet") })
+    }
+
+    @Test fun worksheetRecoveryOneFailureDoesNotStopOtherRetries() {
+        val (model, gated) = annotatedSheet()
+        var second: String? = null
+        model.placeWorksheetBox("sheet1", 1, 0.2, 0.3) { second = it }
+        settle("second box") { second != null }
+        val writes = java.util.concurrent.atomic.AtomicInteger()
+        gated.failWrites = { it == sheetRecord && writes.incrementAndGet() <= 3 }
+        model.updateWorksheetBox("box", "one")
+        model.updateWorksheetBox(second!!, "two")
+        model.openPath("B.md")
+        settle("both retried") { model.openJob?.isCompleted == true }
+        assertEquals("A.md", model.open.value?.path)
+        assertEquals(1, storedBoxes().count { it.text in listOf("one", "two") })
+        model.openPath("B.md")
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertEquals(setOf("one", "two"), storedBoxes().map { it.text }.toSet())
     }
 
     @Test fun worksheetRecordFailureKeepsTextAndReleasesTheLock() {
