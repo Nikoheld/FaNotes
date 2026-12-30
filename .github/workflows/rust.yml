@@ -104,6 +104,13 @@ jobs:
           sha256sum fanotes/native-ocr/*/fanotes-ocr* > before.txt
           node fanotes/scripts/build-native-ocr.mjs
           sha256sum --check before.txt
+      - name: Keep the ones built here when they differ
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: helper-programs
+          path: fanotes/native-ocr/*/fanotes-ocr*
+          retention-days: 3
 
   windows:
     name: Rust (windows)
