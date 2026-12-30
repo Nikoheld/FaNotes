@@ -5,7 +5,7 @@ import { DRAWING_CHROME_SELECTOR, drawingChromeFromHit } from './overlayInteract
 type Area = { left: number; top: number; right: number; bottom: number }
 /** The sheet as it stood in one frame: scrolled on, the next frame has another one. */
 export type SeenSheet<Item> = {
-  /** The part of the window where it is written on. */
+  /** The part of the window where it is written on: the desk around the sheet too, which an open board makes the sheet larger for. */
   area: Area
   /** The stroke as this board would have made it; null for one without a usable point. */
   stroke: (gesture: KeptGesture) => Item | null
@@ -37,9 +37,9 @@ export type LeavingSheet<Item, Page> = {
 }
 /**
  * `save` never fails: a page that cannot be written is handed on by the board, as after its last save. `handOn`: does that now,
- * while a save hangs. `drop`: nothing is written, the file is another note by now. `gone`: the board is no longer there.
+ * while a save hangs. `gone`: the board is no longer there.
  */
-export type LateSave = { save: () => Promise<void>; handOn: () => void; drop: () => void; gone: () => boolean }
+export type LateSave = { save: () => Promise<void>; handOn: () => void; gone: () => boolean }
 export type Leaving = {
   /** The old note was on the screen when this press was made, and the press is on it. */
   owns: (event: PointerEvent) => boolean

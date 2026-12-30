@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto')
 const path = require('node:path')
+const { judgeInk } = require('./ink-identity.cjs')
 const { sameFileIdentity } = require('./note-save-guard.cjs')
 
 /**
@@ -12,12 +13,20 @@ const { sameFileIdentity } = require('./note-save-guard.cjs')
  * `apart`: the page is not a version of the file that is written now. It came from another file (a loose `X.famd` arrived beside the
  * open archive, the importer took it in), or nobody knows it any more. What that file has and the page has
  * not is new then, and what it lacks was never erased in it (`composeInkSave`).
+ *
+ * A note without handwriting has such a name as well (`bare`): strokes can be made on it and wait, and by then another note can
+ * have its name. `note`: what tells the note from others (ink-identity.cjs), `made`: when its page was begun.
  */
 const FILES_KNOWN = 1000
+const BARE_KNOWN = 300
 function createInkVersions({ maxCount = 24, maxChars = 48 * 1024 * 1024 } = {}) {
   const versions = new Map()
   /** Pages that had to go: name -> `{ target, identity }`. */
   const gone = new Map()
+  const bare = new Map()
+  const all = () => [...versions.values(), ...gone.values(), ...bare.values()]
+  const known = (name) => versions.get(name) ?? gone.get(name) ?? bare.get(name)
+  const factsOf = ({ target, identity, note, made }) => ({ target, identity, note, made })
   const keep = (name, version) => {
     versions.delete(name)
     versions.set(name, version)
@@ -26,7 +35,7 @@ function createInkVersions({ maxCount = 24, maxChars = 48 * 1024 * 1024 } = {}) 
     for (const [oldest, item] of versions) {
       if (oldest === name || (versions.size <= maxCount && chars <= maxChars)) break
       versions.delete(oldest)
-      gone.set(oldest, { target: item.target, identity: item.identity })
+      gone.set(oldest, factsOf(item))
       if (gone.size > FILES_KNOWN) gone.delete(gone.keys().next().value)
       chars -= item.source.length
     }
@@ -38,10 +47,37 @@ function createInkVersions({ maxCount = 24, maxChars = 48 * 1024 * 1024 } = {}) 
       for (const [name, version] of versions) if (version.target === target && version.loaded && version.identity && sameFileIdentity(version.identity, identity)) return keep(name, version)
       return null
     },
-    add: (target, identity, source) => keep(randomUUID(), { target, identity, source, loaded: true }),
+    add: (target, identity, source, made = null) => keep(randomUUID(), { target, identity, source, loaded: true, made }),
+    /** The name of a note that has no handwriting. */
+    addBare(note) {
+      const name = randomUUID()
+      bare.set(name, { target: null, identity: null, note, made: null, bare: true })
+      if (bare.size > BARE_KNOWN) bare.delete(bare.keys().next().value)
+      return name
+    },
+    /** The name of a note whose handwriting is not read yet: whatever its file has, this page does not know it. */
+    addUnread(note) {
+      const name = randomUUID()
+      gone.set(name, { target: null, identity: null, note, made: null })
+      return name
+    },
+    /** What the note of this version is known by; asked for after the page was handed out, so that nobody waits for it. */
+    describe(name, note) {
+      const version = known(name)
+      if (version && note) version.note = note
+    },
+    noteOf: (name) => known(name)?.note ?? null,
+    isBare: (name) => bare.has(name),
+    /** Whether the page `name` was made on the note that is there `now` (`judgeInk`). */
+    judge: (name, now, options) => judgeInk(known(name) ?? {}, now, options),
+    /** The app (or the sync, when it changed no word) wrote the text file of a note: whoever knew it as it was knows it now. */
+    noteWritten(target, before, note) {
+      if (!before || !note) return
+      for (const version of all()) if (version.note?.file?.target === target && sameFileIdentity(version.note.file, before)) version.note = { ...version.note, ...note }
+    },
     /** `''`: the board started without a page. Undefined only when the window says nothing at all. */
     get(name, target) {
-      if (name === '') return { source: '', identity: null }
+      if (name === '' || bare.has(name)) return { source: '', identity: null }
       if (typeof name !== 'string') return undefined
       const version = versions.get(name)
       if (version) return version.target === target ? { source: version.source, identity: version.identity, ...(version.apart ? { apart: true } : {}) } : { source: version.source, identity: null, apart: true }
@@ -50,32 +86,33 @@ function createInkVersions({ maxCount = 24, maxChars = 48 * 1024 * 1024 } = {}) 
     },
     /** The file a page comes from, while it holds exactly that page; null when nobody can say. `''`: there was no page. */
     fileOf(name) {
-      if (name === '') return ''
+      if (name === '' || bare.has(name)) return ''
       const version = versions.get(name)
       return version?.identity && !version.apart ? version.source : null
     },
     /** A page this window wrote itself, not one it was given: its date is of this computer's clock. */
     isOwn: (name) => versions.get(name)?.loaded === false,
     /** After an ink save: `source` is the board's page now. `identity` null: the file holds more than that. */
-    saved(name, target, identity, source) {
+    saved(name, target, identity, source, made = null) {
       // A board that did not say where its page comes from gets no name either: nobody would give it back.
       if (typeof name !== 'string') return undefined
       // A page that was loaded can be the start of two boards (the note left and opened again while a save was on its way): the name
       // stays with that page, or the other board would seem to have what this one drew and write it away.
       const version = versions.get(name)
       // Once written into another file, that file can be brought again as it was (a sync): it stays another one.
-      const apart = name !== '' && (version?.target !== target || version.apart === true)
-      return keep(version?.target === target && !version.loaded ? name : randomUUID(), { target, identity, source, loaded: false, ...(apart ? { apart } : {}) })
+      const apart = name !== '' && !bare.has(name) && (version?.target !== target || version.apart === true)
+      return keep(version?.target === target && !version.loaded ? name : randomUUID(), { target, identity, source, loaded: false, note: known(name)?.note, made, ...(apart ? { apart } : {}) })
     },
     /** The app renamed or moved a file, or the folder it is in: the pages on the boards are versions of it under its new name. */
     moved(from, to) {
-      for (const version of [...versions.values(), ...gone.values()]) {
-        if (version.target === from) version.target = to
-        else if (version.target.startsWith(`${from}${path.sep}`)) version.target = `${to}${version.target.slice(from.length)}`
+      const follow = (target) => (target === from ? to : target?.startsWith(`${from}${path.sep}`) ? `${to}${target.slice(from.length)}` : target)
+      for (const version of all()) {
+        version.target = follow(version.target)
+        if (version.note?.file) version.note = { ...version.note, file: { ...version.note.file, target: follow(version.note.file.target) } }
       }
     },
     /** A page of a file in this folder is known. */
-    knowsIn: (folder) => [...versions.values(), ...gone.values()].some((version) => version.target.startsWith(`${folder}${path.sep}`)),
+    knowsIn: (folder) => all().some((version) => (version.target ?? version.note?.file?.target)?.startsWith(`${folder}${path.sep}`)),
     /** The app wrote the file anew and kept its ink (text, statistics): whoever knew the old one knows the new one. */
     sameInk(target, before, after) {
       if (!before || !after) return

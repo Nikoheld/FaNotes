@@ -256,6 +256,8 @@ import { recordPenLatency } from '../lib/diagnosticsClient'
 import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkAngleAt, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, normalizeInkAngle, padInkRect, planInkRotation, resizeInkRect, resizeInkSelection, rotateInkSelection, tightBoundsOfInkIndexes, type InkSelectHandle, type InkSelectResize, type InkSelectRotation } from '../lib/inkSelect'
 import { holdInk, type HeldInk } from '../lib/heldInk'
 import { isPenKeyFromList } from '../lib/penKeysFromList'
+import { beginWithoutInk } from '../lib/inkNote'
+import { isAnotherNote, newPageKey } from '../lib/unsavedInk'
 import { holdInkClip, INK_CLIP_TYPE, inkClipOnPage, selectionAfterStep } from '../lib/inkClipboard'
 import { followPointerAngle, normalizeTurnSnap, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
 import { SelectionBar } from './SelectionBar'
@@ -1161,6 +1163,10 @@ export type DrawingSavePayload = {
   /** The note whose page this board was made for, and when (`noteMoveTurn`). The save goes there and nowhere else (`inkSaveNote`, `writeNoteInk`). */
   notePath?: string
   noteTurn?: number
+  /** This page among those that wait to be saved, and those it has taken in (lib/unsavedInk.ts). `late`: its board is gone. */
+  pageKey?: string
+  pageHolds?: string[]
+  late?: boolean
 }
 
 export type InkActivity =
@@ -1222,6 +1228,8 @@ export type DrawingBoardHandle = {
   /** Another note takes the place of this one: what takes the strokes made until that one is seen (`watchLeavingSheet`). Null: this board takes none. */
   leave: () => LeavingSheet<CarriedInk<InkStroke>[number], DrawingSavePayload> | null
   handOver: (carry: (ink: CarriedInk<InkStroke>) => void) => void
+  /** Another note has the name of this board's: gives its page away as it is, and saves nothing any more. Null: there is none. */
+  setAside: () => DrawingSavePayload | null
   /** The strokes on the page now, by their id in the live document. Null: the page is not in one (yet), or something is still being drawn. */
   liveStrokes: () => ReadonlySet<string> | null
   /**
@@ -1282,6 +1290,8 @@ export type DrawingBoardProps = {
   packedInk?: PackedInk | null
   /** The version of that page (DrawingLibraryDocument.inkVersion); null without a page. Undefined: this host does not say. */
   inkVersion?: string | null
+  /** That page is not in the file yet (DrawingLibraryDocument.pageKey). */
+  inkPageKey?: string
   /** Counts the pages that came from a change of the file under the open note (the sync, another program). */
   externalInkSeq?: number
   /** Goes with every save of this board. */
@@ -1952,6 +1962,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   initialDrawingJson,
   packedInk = null,
   inkVersion,
+  inkPageKey,
   externalInkSeq = 0,
   boardKey,
   notePath = null,
@@ -2454,6 +2465,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const baseIsOwnSaveRef = useRef(false)
   // The version of the file this board's strokes come from. It moves with the strokes: a page that arrived counts once it is taken.
   const inkVersionRef = useRef<string | undefined>(inkVersion === null ? '' : inkVersion)
+  /** This board's page among those that wait to be saved, and those of them it has taken in: they are saved with it. */
+  const [pageKey] = useState(newPageKey)
+  const pageHoldsRef = useRef<string[]>([])
+  const takeInkVersion = () => {
+    inkVersionRef.current = inkVersion ?? undefined
+    if (inkPageKey && !pageHoldsRef.current.includes(inkPageKey)) pageHoldsRef.current = [...pageHoldsRef.current, inkPageKey]
+  }
+  // A note without handwriting is known by this board from the moment it was read, whatever has its name later. A PDF with pages
+  // beside it begins with a page made of both, and says nothing here.
+  useEffect(() => { if (inkPending || !inkVersion) beginWithoutInk(pageKey, notePath ?? undefined, inkPending) }, [inkPending, inkVersion, notePath, pageKey])
   /** The undo and redo steps carry entries in these maps (keyed by the step's array); an array made again takes them along. */
   const externalInkSeqRef = useRef(externalInkSeq)
   externalInkSeqRef.current = externalInkSeq
@@ -4548,7 +4569,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (added.length && (to.x !== 1 || to.y !== 1 || to.bx !== 0 || to.by !== 0)) for (const stroke of added) for (const point of stroke.points) { point.x = point.x * to.x + to.bx; point.y = point.y * to.y + to.by }
       loadedDrawingJsonRef.current = json
       loadedPackedRef.current = packed ?? null
-      inkVersionRef.current = inkVersion ?? undefined
+      takeInkVersion()
       baseIsOwnSaveRef.current = false
       baseScaleRef.current = baseScale
       if (!added.length) return
@@ -4605,7 +4626,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       loadedDrawingJsonRef.current = initialDrawingJson
       loadedPackedRef.current = null
-      inkVersionRef.current = inkVersion ?? undefined
+      takeInkVersion()
       baseScaleRef.current = { ...frameScaleRef.current }
       baseIsOwnSaveRef.current = false
       if (loadedDrawingIdRef.current !== openId) {
@@ -4781,7 +4802,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       updateHistoryState()
       loadedDrawingIdRef.current = sourceId
       loadedPackedRef.current = packedInk ?? null
-      inkVersionRef.current = inkVersion ?? undefined
+      takeInkVersion()
       frameScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
       baseScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
       authoredScaleRef.current = { x: 1, y: 1, bx: 0, by: 0 }
@@ -8368,7 +8389,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const frame = stored ? storedFrame() : inkFrame()
       source = storedFrame()
       return {
-        area: view ? { left: Math.max(box.left, view.left), top: Math.max(box.top, view.top), right: Math.min(box.right, view.right), bottom: Math.min(box.bottom, view.bottom) } : box,
+        area: view ? { left: view.left, top: view.top, right: view.right, bottom: view.bottom } : box,
         stroke: (gesture: KeptGesture) => strokeOf(gesture, surface, frame),
       }
     }
@@ -8380,6 +8401,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       })
       // The lift has no pressure of its own.
       const last = gesture.events.at(-1)?.event.type
+      // Beside the sheet an open board makes the sheet larger. That is over for this one: the stroke goes to the edge it was drawn at.
+      if (!isPdf && points.length) {
+        const [xs, ys] = [points.map((point) => point.x), points.map((point) => point.y)]
+        const dx = Math.max(-Math.min(...xs), Math.min(0, 1 - Math.max(...xs))), dy = Math.max(0, -Math.min(...ys))
+        const by = { x: Math.min(...xs) < 0 || Math.max(...xs) > 1 ? dx : 0, y: dy }
+        if (by.x || by.y) for (const point of points) { point.x += by.x; point.y += by.y }
+      }
       if (points.length > 1 && last === 'pointerup') points[points.length - 1].pressure = points[points.length - 2].pressure
       return points.length ? { stroke: { ...newStrokeRef.current(gesture.pointerId), points }, frame, ...(stored ? { stored } : {}), ...(inkMode === 'writing' && last !== 'pointercancel' ? { mayErase: true } : {}) } : null
     }
@@ -8419,7 +8447,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             onUnsavedInkRef.current?.(drawingPayloadRef.current(), 'failed')
             dirtyRef.current = false
           },
-          drop: () => { if (!mountedRef.current) dirtyRef.current = false },
           gone: () => !mountedRef.current,
         }
         if (mountedRef.current && paper.isConnected) {
@@ -10734,8 +10761,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       inkSummary: summarizeInkStrokes(strokesRef.current, page.width, page.height),
       ...(boardKey === undefined ? {} : { boardKey }),
       ...boardNote,
+      pageKey,
+      ...(pageHoldsRef.current.length ? { pageHolds: pageHoldsRef.current } : {}),
+      ...(mountedRef.current ? {} : { late: true }),
     }
-  }, [activeMode, boardKey, boardNote, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
+  }, [activeMode, boardKey, boardNote, mathSolverEnabled, mode, pageKey, paperStyle, settings.paperSquareMm, settings.smoothing, title])
 
   drawingPayloadRef.current = drawingPayload
 
@@ -11198,9 +11228,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           setNotice({ kind: 'success', text: 'Handschrift-Seite sicher im Vault gespeichert.' })
         }
       } catch (error) {
-        if (mountedRef.current && !silent) {
+        if (mountedRef.current && !silent && !isAnotherNote(error)) {
           setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Handschrift-Seite konnte nicht gespeichert werden.' })
         }
+        // Another note has the name of this board's: the host sets its page aside and says so.
+        if (silent && isAnotherNote(error) && mountedRef.current) return
         if (silent) {
           console.error('Automatisches Speichern der Handschrift-Seite fehlgeschlagen.', error)
           // This board is gone and tries nothing again: whoever is still there keeps the page.
@@ -11310,6 +11342,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.clearTimeout(externalInkTimerRef.current)
       if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
       held.end()
+    },
+    setAside: () => {
+      const page = !inkLoadBlocksSave() && inkPagePersists(strokesRef.current.length, inkRecordExists()) ? drawingPayload() : null
+      handedOverRef.current = () => undefined
+      window.clearTimeout(externalInkTimerRef.current)
+      if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
+      setDirty(false)
+      return page
     },
     loadedDepth: () => (inkHydratingRef.current || inkLoadPendingRef.current ? null : loadedDepthRef.current),
     joinCarried: () => {

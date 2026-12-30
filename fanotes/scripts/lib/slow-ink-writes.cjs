@@ -1,6 +1,6 @@
 // Test only, loaded into the app with NODE_OPTIONS=--require: while the app's configuration folder holds a file
 // `ink-writes.json`, every write of a page of ink (a `.famd` or a record of the drawing library) waits `{ delay }` ms
-// first (`true`: until the file no longer says so, at most `most` ms, else 25 s; what it says then counts), or fails with `{ fail: true }` (`'once'`: only the next one).
+// first (`true`: until the file no longer says so, at most `most` ms, else 25 s; what it says then counts), or fails with `{ fail: true }` (`'once'`: only the next one; `{ code: 'ENOSPC' }`: with that error). `{ profile: 'full' }`: the recovery of unsaved work cannot be written either.
 // `{ after }`: the write is done at once and only its answer comes that many ms later. `{ archive: true }`: a `.fanote` counts as well.
 // `{ gone: 'words' }`: only once a `.md` without these words was written since the order came: the ink of the step that takes them
 // out, never that of a save the step itself waits for.
@@ -37,13 +37,19 @@ if (process.env.FANOTES_TEST_INK_WRITES === '1' && process.versions.electron && 
     if (now?.fail === 'once') fs.rmSync(at('ink-writes.json'), { force: true })
     if (now?.fail) {
       fs.appendFileSync(at('ink-failed.log'), `${path.basename(to)}\n`)
-      throw Object.assign(new Error('EIO: test'), { code: 'EIO' })
+      const code = now.code ?? 'EIO'
+      throw Object.assign(new Error(`${code}: test`), { code })
     }
     if (now?.delay && now.delay !== true) yield now.delay
     yield 'rename'
     if (now?.after) yield now.after
   }
   if (isMainThread) {
+    const { openSync } = fs
+    fs.openSync = (file, ...rest) => {
+      if (rest[0] === 'wx' && String(file).includes(`${path.sep}unsaved${path.sep}`) && order(true)?.profile === 'full') throw Object.assign(new Error('ENOSPC: test'), { code: 'ENOSPC' })
+      return openSync(file, ...rest)
+    }
     const { rename } = fsp
     fsp.rename = async (from, to) => {
       for (const step of steps(String(from), String(to))) await (step === 'rename' ? rename(from, to) : new Promise((resolve) => { setTimeout(resolve, step) }))

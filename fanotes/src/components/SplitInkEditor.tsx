@@ -1,14 +1,16 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { DrawingBoard } from './DrawingBoard'
 import type { DrawingBoardHandle, DrawingBoardProps, DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
 import { registerCloseSaver } from '../lib/closeSavers'
 import { splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
+import { isAnotherNote } from '../lib/unsavedInk'
 import { externalInkRetryDelay } from '../lib/inkExternalReload'
 import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
 /** Pen editor for the focused split pane. It keeps its own undo stack and autosave. */
-/** `unsaved`: also a stroke that is still under the pen. */
-export type SplitInkFlush = { unsaved: () => boolean; flush: () => Promise<void>; board: () => DrawingBoardHandle | null }
+/** `unsaved`: also a stroke that is still under the pen. `replace`: another note has the name: its page takes the place of the board, `aside` right before. */
+export type SplitInkFlush = { unsaved: () => boolean; flush: () => Promise<void>; board: () => DrawingBoardHandle | null; replace: (aside: () => void) => Promise<void> }
 
 export function SplitInkEditor({
   path,
@@ -19,6 +21,7 @@ export function SplitInkEditor({
   paper,
   onSaveDrawing,
   onUnsavedInk,
+  onOtherNote,
   takeCarriedInk,
   flushRef,
 }: {
@@ -32,6 +35,8 @@ export function SplitInkEditor({
   paper?: PaperStyle
   onSaveDrawing: (payload: DrawingSavePayload, notePath: string) => Promise<DrawingSaveResult>
   onUnsavedInk: DrawingBoardProps['onUnsavedInk']
+  /** The board could not save because another note has the name now. It is over when that one is on the screen. */
+  onOtherNote: () => Promise<void>
   takeCarriedInk: DrawingBoardProps['takeCarriedInk']
   /** What the rest of the app asks before the note or the app closes; null while no board is shown here. */
   flushRef: { current: SplitInkFlush | null }
@@ -49,6 +54,9 @@ export function SplitInkEditor({
   const boardRef = useRef<DrawingBoardHandle>(null)
   const dirtyRef = useRef(false)
   const aliveRef = useRef(true)
+  const asideRef = useRef<{ run: () => void; done: () => void } | null>(null)
+  const otherNoteRef = useRef(onOtherNote)
+  otherNoteRef.current = onOtherNote
   const pathRef = useRef(path)
   pathRef.current = path
   useEffect(() => {
@@ -56,7 +64,13 @@ export function SplitInkEditor({
     // One after the other: two first saves at once would each make a page of their own.
     let last: Promise<unknown> = Promise.resolve()
     const flush = () => {
-      const run = last.then(async () => { if (unsaved()) await boardRef.current?.flush() })
+      const run = last.then(async () => {
+        if (!unsaved()) return
+        try { await boardRef.current?.flush() } catch (error) {
+          if (!isAnotherNote(error)) throw error
+          await otherNoteRef.current()
+        }
+      })
       last = run.catch(() => undefined)
       return run
     }
@@ -69,8 +83,12 @@ export function SplitInkEditor({
       },
     })
     aliveRef.current = true
-    flushRef.current = { unsaved, flush, board: () => boardRef.current }
-    return () => { unregister(); aliveRef.current = false; flushRef.current = null }
+    flushRef.current = { unsaved, flush, board: () => boardRef.current, replace: (aside) => new Promise((resolve) => {
+      asideRef.current?.done()
+      asideRef.current = { run: aside, done: resolve }
+      setRefused((current) => current + 1)
+    }) }
+    return () => { unregister(); aliveRef.current = false; flushRef.current = null; asideRef.current?.done() }
   }, [flushRef])
   // A board that has closed still reports, when its last save ends: that says nothing about the next one.
   const shownRef = useRef<string | null>(null)
@@ -119,7 +137,7 @@ export function SplitInkEditor({
     let cancelled = false
     const remake = refused !== remadeRef.current
     const open = () => loadedRef.current?.path === noteName
-    const busy = () => open() && (dirtyRef.current || Boolean(boardRef.current?.inUse())
+    const busy = () => open() && (asideRef.current ? Boolean(boardRef.current?.penDown()) : dirtyRef.current || Boolean(boardRef.current?.inUse())
       || (savedJsonRef.current !== null && loadedRef.current?.document?.drawingJson !== savedJsonRef.current))
     setLoaded((prev) => (prev && prev.path === noteName ? prev : null))
     void (async () => {
@@ -131,14 +149,22 @@ export function SplitInkEditor({
           const read = await load(!first).then((value) => ({ value }), () => null)
           if (cancelled) return
           if (read && !busy() && saves === savesRef.current) {
-            if (read.value || first) {
-              savedJsonRef.current = null
-              setLoaded({ path: noteName, document: read.value })
-              setArrived((current) => current + 1)
-              if (remake) {
-                remadeRef.current = refused
-                setBoardTurn((current) => current + 1)
+            if (read.value || first || asideRef.current) {
+              const show = () => {
+                savedJsonRef.current = null
+                setLoaded({ path: noteName, document: read.value })
+                setArrived((current) => current + 1)
+                if (remake) {
+                  remadeRef.current = refused
+                  setBoardTurn((current) => current + 1)
+                }
               }
+              const aside = asideRef.current
+              asideRef.current = null
+              if (!aside) { show(); return }
+              // The page of another note: nothing can be drawn between the two boards.
+              flushSync(() => { aside.run(); dirtyRef.current = false; show() })
+              aside.done()
               return
             }
             // No handwriting there any more: the page on the board stays. It may only be about to be written.
@@ -168,6 +194,7 @@ export function SplitInkEditor({
         initialDrawingJson={document?.drawingJson}
         packedInk={document?.packedInk}
         inkVersion={document ? document.inkVersion : null}
+        inkPageKey={document?.pageKey}
         title={`Handschrift · ${title}`}
         inline
         inputActive

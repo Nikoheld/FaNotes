@@ -26,6 +26,18 @@
 //   replaced, replaced-closed, replaced-gone   another note takes the name of the one that was left (its tab closed; the old file missing for a while), before the stroke is saved
 //   scribble, look   a scribble erases; colour, width and brush; the eraser touches neither note
 //   quit-waits the app is closed while a stroke waits for its page
+//   desk-open, desk-gap   beside the sheet (its desk): on the note that was seen, as on an open board
+//   bare-second, bare-second-rest   a stroke right after the first one of a note, and ten seconds later: in the file, without a message
+// A page that waits to be saved belongs to its note, whatever has the name by then:
+//   foreign-draw, foreign-look, foreign-heal, foreign-gap   another note takes the name and is opened (written on, looked at) before the next try
+//   kept-shown, kept-both   the page set apart stays when the other note is written on, and when a page of that one waits as well
+//   bare-replaced, bare-shown, blank-replaced, pdf-replaced, pdf-ink-replaced, first-sitting, first-reopened, pdf-reopened, quit-replaced, pasted   the same with little to tell the two apart
+//   open-replaced, pane-replaced, side-replaced   the note on the open board, in the second pane, a PDF with blank pages beside it: the other note is shown
+//   trash-several, apart-inplace   several strokes in the gap as the note goes into the trash; a new note gets the freed name
+//   same-sync, same-history, same-fanote, same-blank   a newer or older version of the same note is never another one
+//   away, away-empty, rename-wait, folder-wait, folder-outside, several, reopen-wait   the drive is pulled, the note or its folder moves, three notes wait, opened meanwhile
+//   full, full-both   no room on the disk of the notes, and on that of the profile as well: never said to be kept unless it is
+//   killed-retry, killed-apart, quit-retry, quit-apart, quit-shown   the app is killed or closed in each of these states
 // CASE=md,half runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -215,13 +227,13 @@ const run = async (label, body, { archive = false, settings = {} } = {}) => {
   }
   try {
     await start()
-    await body({ label, page: () => page, cdp: () => cdp, pen, open, mode, ready, place: (row) => place(row, '.paper-view'), draw, during, choose, says, said, comes, back, begin, strokes, inPlace, asksAndBringsBack, disk, inVault, inFlight, versions, working, archive, close, gone, profile, start: async () => { await stop(app, browser); await start() } })
+    await body({ label, page: () => page, cdp: () => cdp, pen, open, mode, ready, place: (row) => place(row, '.paper-view'), draw, during, choose, says, said, comes, back, begin, strokes, inPlace, asksAndBringsBack, disk, inVault, inFlight, versions, working, archive, close, gone, profile, stop: ({ killed = false } = {}) => { if (killed) { app.ending = true; try { process.kill(-app.child.pid, 'SIGKILL') } catch { /* gone */ } } return stop(app, browser) }, start: async () => { await stop(app, browser); await start() } })
     if (app.child.exitCode === null) {
       await quit(app, page)
       ok(`${label}: with everything saved the app closes without a question`, app.child.exitCode !== null)
     }
   } catch (error) {
-    ok(`${label}: ran to its end`, false, `${String(error?.message ?? error).split('\n')[0]} | ${JSON.stringify(await said())}`)
+    ok(`${label}: ran to its end`, false, `${String(error?.message ?? error).split('\n')[0]} (lines ${String(error?.stack).match(/changes-electron\.mjs:\d+/gu)?.map((row) => row.split(':')[1])}) | ${JSON.stringify(await said())}`)
   } finally {
     await stop(app, browser)
     profile.dispose()
@@ -695,7 +707,8 @@ for (const how of ['replaced', 'replaced-closed', 'replaced-gone']) await run(ho
   else ok('replaced-closed: it is said that the stroke is kept', await at.says(/„Heft“.*FaNotes behält es/u, 6000), JSON.stringify(await at.said()))
   await sleep(1500)
   ok(`${how}: the note that has its name now has nothing of it`, same((await inFiles())['Heft.fanote'], [800]), JSON.stringify(await inFiles()))
-  if (how === 'replaced-closed') await at.asksAndBringsBack('Heft', 1, { copy: true })
+  // The page it was made on is only on this device: the copy has all of it.
+  if (how === 'replaced-closed') await at.asksAndBringsBack('Heft', 3, { copy: true })
 }, { archive: true })
 await run('scribble', async (at) => {
   const number = await at.begin()
@@ -744,6 +757,382 @@ await run('quit-waits', async (at) => {
   at.disk(null)
   await sleep(600)
   await at.asksAndBringsBack('Heft', number + 1)
+})
+// ── pages that wait to be saved (src/lib/unsavedInk.ts) ──
+/** The strokes of every file of handwriting: how far down each begins, in thousandths of the page. */
+const found = async (at) => {
+  const files = {}
+  for (const name of fs.readdirSync(at.profile.vault, { recursive: true }).filter((one) => /\.(?:famd|fanote)$/u.test(one) && !one.startsWith('.')).sort()) {
+    const strokes = await at.strokes(name.replace(/\.\w+$/u, ''))
+    if (strokes.length) files[name] = strokes.map((one) => Math.round(one.points[0].y * 1000))
+  }
+  return files
+}
+const near = (list, y) => (list ?? []).filter((one) => Math.abs(one - y) <= 2).length
+const copiesOf = (files, stem) => Object.entries(files).filter(([name]) => name.startsWith(`${stem} (`)).map(([, list]) => list)
+const NEWER = '2026-12-05T08:00:00.000Z'
+/** Puts a file in the place of another one as a sync or a file manager does it. */
+const arrives = (at, name, bytes) => { const from = path.join(at.profile.temporary, `arriving-${path.basename(name)}`); fs.writeFileSync(from, bytes); fs.renameSync(from, at.inVault(name)) }
+/** Another note has the name `stem` now. `text`, `strokes`: its own ones. */
+const swap = (at, stem, { text = `# ${stem}\n\nEine ganz andere Notiz.\n\n<!-- fanotes-ink:${stem.toLowerCase()}-9 -->\n`, strokes = [line('andere', 0.8)], pdf = null } = {}) => {
+  if (strokes.length) arrives(at, `${stem}.famd`, serializeFamd(pdf ? '' : text, { ...ink(stem), updatedAt: NEWER, ink: { ...ink(stem).ink, createdAt: NEWER, updatedAt: NEWER, strokes } }))
+  else fs.rmSync(at.inVault(`${stem}.famd`), { force: true })
+  arrives(at, pdf ? `${stem}.pdf` : `${stem}.md`, pdf ?? text)
+}
+const goTo = async (at, stem) => { await at.page().evaluate(at.choose, stem); await at.page().locator('.note-tab.active').filter({ hasText: stem }).first().waitFor() }
+const inPane = async (at, stem) => {
+  await at.page().locator('.file-tree__entry-button').filter({ hasText: stem }).first().click({ modifiers: ['Shift'] })
+  await at.page().locator('.split-pane').first().waitFor()
+  // The pen layer follows the pane that is used. It can come just as its text is pressed for that.
+  const layer = (timeout) => until(() => at.page().locator(`.split-pane ${BOARD}`).count(), 'the pen layer of the second pane', timeout).then(() => true, () => false)
+  if (!await layer(1500) && await at.page().locator('.split-pane .cm-content').first().click({ timeout: 2000 }).then(() => true, () => false) && !await layer(1500)) await at.mode('Stift')
+  await at.ready('.split-pane')
+}
+/** A stroke on `stem` cannot be saved, and its board goes: made in the gap, or written in the second pane, which is shut then. */
+const waits = async (at, stem, row, { gap = false, to = 'Feder', order = { fail: true } } = {}) => {
+  at.disk(order)
+  if (gap) await at.during(at.choose, to, { when: 'late', row })
+  else {
+    await goTo(at, to)
+    await inPane(at, stem)
+    await at.draw(row, '.split-pane')
+    await at.page().locator('button[aria-label="Teilung schließen"]').first().click()
+    await at.page().locator('.split-pane').waitFor({ state: 'detached' })
+  }
+  if (!await at.says(new RegExp(`„${stem}“ ist noch nicht gespeichert`, 'u'), 12_000)) throw new Error('the page does not wait')
+}
+/** The disk of this check refuses everybody. It works again right after a try has failed: the next one is seconds away. */
+const justRefused = async (at) => {
+  const tries = () => { try { return fs.readFileSync(path.join(at.profile.configHome, 'ink-failed.log'), 'utf8').length } catch { return 0 } }
+  const had = tries(); await until(() => tries() > had, 'one more try has failed', 40_000, 20)
+  at.disk(null)
+}
+const KEPT = (stem) => new RegExp(`„${stem}“.*FaNotes behält es`, 'u')
+const MEMORY = (stem) => new RegExp(`„${stem}“.*nur noch in diesem Fenster`, 'u')
+/** Closes the app: whether it asks, whether the next start offers something, and what is in the files after that. `killed`: it is not closed, it is gone. */
+const endAndRestore = async (at, { killed = false } = {}) => {
+  let asked = false
+  if (!killed) {
+    await at.close()
+    asked = await Promise.race([at.page().locator(DIALOG).first().waitFor({ state: 'visible', timeout: 30_000 }).then(() => true, () => false), at.gone(30_000).then(() => false)])
+    if (asked) { await at.page().locator(DIALOG).first().getByRole('button', { name: 'Ohne Speichern beenden', exact: true }).click().catch(() => undefined); await at.gone(20_000) }
+  }
+  await at.stop({ killed })
+  at.disk(null)
+  await at.start()
+  const offered = await at.page().locator(RECOVERY).first().waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)
+  if (offered) {
+    await at.page().locator(RECOVERY).first().getByRole('button', { name: 'Wiederherstellen', exact: true }).click()
+    await at.page().locator(RECOVERY).first().waitFor({ state: 'detached', timeout: 15_000 }).catch(() => undefined)
+    await still(async () => JSON.stringify(await found(at)), 1200, 15_000)
+  }
+  return { asked, offered, files: await found(at) }
+}
+const text = (value) => JSON.stringify(value)
+
+for (const how of ['desk-open', 'desk-gap']) await run(how, async (at) => {
+  const number = await at.begin()
+  await at.page().evaluate(() => { document.querySelector('.paper-view.unified-note-view').scrollTop = 200 })
+  await at.ready()
+  const sheet = await at.page().locator('.paper-view .unified-paper').first().boundingBox(), view = await at.page().locator('.paper-view').first().boundingBox()
+  const spot = { x: Math.round(view.x + view.width / 2), y: Math.round(sheet.y - 70) }
+  if (spot.y < view.y + 10) throw new Error('the desk above the sheet is not seen')
+  if (how === 'desk-open') await quick(at, spot)
+  else await at.during(at.choose, 'Feder', { when: 'late', press: () => quick(at, spot) })
+  ok(`${how}: a stroke beside the sheet is on the note that was seen`, await at.comes('Heft', number + 1, IN_TIME), text(await found(at)))
+  ok(`${how}: on its page, not off its edge`, (await at.strokes('Heft')).at(-1).points.every(({ x, y }) => x >= 0 && x <= 1 && y >= 0 && y <= 1))
+  ok(`${how}: the next note has nothing of it`, (await at.strokes('Feder')).length === 1)
+})
+for (const how of ['bare-second', 'bare-second-rest']) await run(how, async (at) => {
+  await at.begin('Leer')
+  if (how === 'bare-second-rest') await sleep(10_000)
+  await at.during(at.choose, 'Feder', { when: 'late', row: 3 })
+  ok(`${how}: it is in the file within 3 s`, await at.comes('Leer', 2, IN_TIME), text([await found(at), await at.said()]))
+  ok(`${how}: nothing is said`, !(await at.said()).length, text(await at.said()))
+})
+
+for (const how of ['foreign-draw', 'foreign-look', 'foreign-heal', 'foreign-gap']) await run(how, async (at) => {
+  const number = await at.begin()
+  await waits(at, 'Heft', 2, { gap: how === 'foreign-gap' })
+  swap(at, 'Heft')
+  if (how === 'foreign-heal') at.disk(null)
+  await goTo(at, 'Heft'); await at.ready()
+  if (how !== 'foreign-look') await at.draw(8)
+  await sleep(1500)
+  at.disk(null)
+  ok(`${how}: it is said that the page is kept`, await at.says(KEPT('Heft'), 30_000), text(await at.said()))
+  const strokes = how === 'foreign-look' ? 1 : 2
+  await at.comes('Heft', strokes, 15_000); await sleep(1500)
+  const now = (await found(at))['Heft.famd']
+  ok(`${how}: the note that has the name has its own strokes only`, now.length === strokes && near(now, 800) === 1, text(now))
+  const end = await endAndRestore(at)
+  ok(`${how}: the old page comes back whole, as one copy`, end.asked && same(copiesOf(end.files, 'Heft').map((list) => [list.length, near(list, 50)]), [[number + 1, 1]]), text(end))
+  ok(`${how}: and nothing of it in the other note`, same(end.files['Heft.famd'], now), text(end.files))
+})
+await run('kept-shown', async (at) => {
+  const number = await at.begin()
+  await waits(at, 'Heft', 2)
+  await goTo(at, 'Heft'); await at.ready()
+  await goTo(at, 'Feder'); await at.ready()
+  swap(at, 'Heft')
+  at.disk(null)
+  ok('kept-shown: it is said that the page is kept', await at.says(KEPT('Heft'), 60_000), text(await at.said()))
+  await goTo(at, 'Heft'); await at.ready()
+  await at.draw(8)
+  ok('kept-shown: the other note is written on as any', await at.comes('Heft', 2), text(await found(at)))
+  const end = await endAndRestore(at)
+  ok('kept-shown: the page that was kept comes back', end.asked && same(copiesOf(end.files, 'Heft').map((list) => list.length), [number + 1]), text(end))
+  ok('kept-shown: and not in the other note', end.files['Heft.famd'].length === 2 && !near(end.files['Heft.famd'], 50), text(end.files))
+})
+await run('kept-both', async (at) => {
+  const number = await at.begin()
+  await waits(at, 'Heft', 2)
+  swap(at, 'Heft')
+  at.disk(null)
+  await at.says(KEPT('Heft'), 60_000)
+  await goTo(at, 'Heft'); await at.ready()
+  await at.draw(6)
+  await at.comes('Heft', 2)
+  await waits(at, 'Heft', 8)
+  const end = await endAndRestore(at)
+  ok('kept-both: the old page comes back as a copy', same(copiesOf(end.files, 'Heft').map((list) => [list.length, near(list, 50)]), [[number + 1, 1]]), text(end))
+  ok('kept-both: the last stroke of the other note in its place', end.files['Heft.famd'].length === 3 && near(end.files['Heft.famd'], 800) === 1, text(end.files))
+})
+/** Little tells the two notes apart: one had no handwriting (`Leer`), or no text either (`Weiss`); a PDF. `pasted`: strokes of the old note are on the other one, elsewhere. */
+for (const how of ['bare-replaced', 'bare-shown', 'blank-replaced', 'pdf-replaced', 'pdf-ink-replaced', 'first-sitting', 'first-reopened', 'pdf-reopened', 'pasted']) await run(how, async (at) => {
+  const stem = { 'blank-replaced': 'Weiss', 'pdf-replaced': 'Blatt', 'pdf-ink-replaced': 'Blatt', 'pdf-reopened': 'Blatt', pasted: 'Heft' }[how] ?? 'Leer', pdf = stem !== 'Blatt' ? null : how === 'pdf-ink-replaced' ? fs.readFileSync(at.inVault('Blatt.pdf')) : makePdf(['[0 0 595 842]'], 'Ein anderes Blatt')
+  if (stem === 'Weiss') { fs.writeFileSync(at.inVault('Weiss.md'), ''); await until(() => at.page().locator('.file-tree__entry-button').filter({ hasText: 'Weiss' }).count(), 'the blank note is listed', 15_000) }
+  let mine = 1
+  if (/^(?:bare|blank)/u.test(how)) { await at.open('Feder'); await at.mode('Stift'); await at.open(stem); await at.mode('Stift'); await at.ready() } else mine = await at.begin(stem) + 1
+  if (/reopened/u.test(how)) { await goTo(at, 'Feder'); await at.ready(); await goTo(at, stem); await at.ready(); await at.draw(1); await at.comes(stem, mine); mine += 1 }
+  // Its own places are other ones: Ctrl+V puts them beside where they were copied.
+  const pasted = how === 'pasted' ? (await at.strokes(stem)).map((one) => ({ ...one, points: one.points.map((point) => ({ ...point, x: point.x + 0.02, y: point.y + 0.02 })) })) : []
+  await waits(at, stem, 3, { gap: pdf !== null || how === 'first-sitting' })
+  // Opened again it is shown with that stroke; the next one is refused as well, and the page is left once more.
+  if (how === 'bare-shown') { await goTo(at, stem); await at.ready(); await waits(at, stem, 5, { gap: true }); mine += 1; await sleep(1500) }
+  const strokes = [...pasted, line('andere', 0.8)]
+  swap(at, stem, { pdf, strokes, ...(stem === 'Weiss' ? { text: '\n<!-- fanotes-ink:weiss-9 -->\n' } : {}) })
+  at.disk(null)
+  ok(`${how}: it is said that the page is kept`, await at.says(KEPT(stem), 60_000), text(await at.said()))
+  await sleep(1000)
+  ok(`${how}: the other note has its own strokes only`, (await at.strokes(stem)).length === strokes.length, text(await found(at)))
+  const end = await endAndRestore(at)
+  ok(`${how}: the old ones come back as one copy`, same(copiesOf(end.files, stem).map((list) => list.length), [mine]), text(end))
+  ok(`${how}: and not in the other note`, end.files[`${stem}.famd`].length === strokes.length, text(end.files))
+})
+/** The note on the screen: the disk refuses, another note takes the name, the disk is back. Its board cannot save there: the other note is shown. */
+for (const how of ['open-replaced', 'pane-replaced', 'side-replaced']) await run(how, async (at) => {
+  const stem = how === 'side-replaced' ? 'Blatt' : 'Heft', area = how === 'pane-replaced' ? '.split-pane' : '.paper-view'
+  const beside = () => { try { return parseFamd(fs.readFileSync(at.inVault(`.fanotes/pdf-side/${stem}.pdf.famd`), 'utf8')).payload.ink.ink.flatMap((entry) => entry.ink.strokes).length } catch { return 0 } }
+  let number = await at.begin(stem)
+  if (how === 'side-replaced') {
+    await at.mode('Tastatur')
+    if (!await at.page().locator('.pdf-note-tools button[aria-label="Leere Seiten daneben"]').count()) {
+      await at.page().locator('.pdf-note-more button, button.pdf-note-more').first().click()
+      await at.page().locator('.ftb-row', { hasText: 'Leere Seiten daneben' }).first().click()
+    } else await at.page().locator('.pdf-note-tools button[aria-label="Leere Seiten daneben"]').first().click()
+    await at.page().locator('[data-pdf-side-page]').first().waitFor()
+    await at.mode('Stift'); await at.ready()
+  }
+  if (how === 'pane-replaced') { await goTo(at, 'Feder'); await at.ready(); await inPane(at, stem) }
+  at.disk({ fail: true })
+  await at.draw(2, area)
+  if (how === 'side-replaced') {
+    const box = await at.page().locator('[data-pdf-side-page]').first().boundingBox()
+    await quick(at, { x: Math.round(box.x + box.width * 0.3), y: Math.round(box.y + 260) })
+  }
+  ok(`${how}: (its save fails)`, await at.says(/nicht automatisch gespeichert/u), text(await at.said()))
+  swap(at, stem, { pdf: stem === 'Blatt' ? makePdf(['[0 0 595 842]'], 'Ein anderes Blatt') : null })
+  at.disk(null)
+  number += 1
+  ok(`${how}: it is said that the page is kept`, await at.says(KEPT(stem), 30_000), text(await at.said()))
+  await at.ready(area)
+  ok(`${how}: once`, (await at.said()).filter((one) => KEPT(stem).test(one)).length === 1 && !(await at.said()).some((one) => /ANOTHER_NOTE|NOTE_UNSURE/u.test(one)), text(await at.said()))
+  // What is written now is on the note that is seen now.
+  await at.draw(8, area)
+  ok(`${how}: the other note is shown and written on`, await at.comes(stem, 2, 8000), text(await found(at)))
+  ok(`${how}: with nothing of the old one`, (how === 'side-replaced' || near((await found(at))[`${stem}.famd`], 800) === 1) && (await at.strokes(stem)).length === 2 && !beside(), text([await found(at), beside()]))
+  const end = await endAndRestore(at)
+  const copies = copiesOf(end.files, stem)
+  ok(`${how}: the old page comes back whole, as one copy`, copies.length === 1 && copies[0].length === number, text(end))
+  if (how === 'side-replaced') ok('side-replaced: with the stroke beside it', fs.readdirSync(at.inVault('.fanotes/pdf-side')).filter((name) => name.startsWith('Blatt (') && parseFamd(fs.readFileSync(at.inVault(`.fanotes/pdf-side/${name}`), 'utf8')).payload.ink.ink.flatMap((entry) => entry.ink.strokes).length === 1).length === 1, fs.readdirSync(at.inVault('.fanotes/pdf-side')).join())
+  ok(`${how}: and the other note stays as it was`, end.files[`${stem}.famd`].length === 2 && !beside(), text([end.files, beside()]))
+})
+for (const how of ['trash-several', 'apart-inplace']) await run(how, async (at) => {
+  await at.begin()
+  const spot = await at.place(2)
+  await at.page().locator('.file-tree__row', { hasText: 'Heft' }).first().click({ button: 'right' })
+  await at.page().locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).first().waitFor()
+  const rows = how === 'trash-several' ? [0, 60, 120] : [0]
+  await at.during(inTrash, null, { when: 'late', press: () => Promise.all(rows.map((down) => quick(at, { x: spot.x, y: spot.y + down }))) })
+  await at.says(KEPT('Heft'), 6000)
+  if (how === 'apart-inplace') { fs.writeFileSync(at.inVault('Heft.md'), '# Heft\n\nEine neue Notiz, nur Text.\n'); await sleep(2000) }
+  const end = await endAndRestore(at)
+  ok(`${how}: every stroke of the gap comes back, in one copy`, same(copiesOf(end.files, 'Heft').map((list) => list.length), [rows.length]), text(end))
+  ok(`${how}: no other note has one`, !end.files['Heft.famd'] && end.files['Feder.famd'].length === 1, text(end.files))
+  const copy = fs.readdirSync(at.profile.vault).find((name) => /^Heft \(.*\.md$/u.test(name))
+  ok(`${how}: with the text it was made on`, Boolean(copy) && fs.readFileSync(at.inVault(copy), 'utf8').includes('Heft beginnt so.'), copy)
+})
+/** What another device, the history or the app itself puts there is a version of the same note: the strokes join it. */
+for (const how of ['same-sync', 'same-history', 'same-fanote', 'same-blank']) await run(how, async (at) => {
+  const stem = how === 'same-blank' ? 'Weiss' : 'Heft'
+  if (stem === 'Weiss') { fs.writeFileSync(at.inVault('Weiss.md'), ''); await until(() => at.page().locator('.file-tree__entry-button').filter({ hasText: 'Weiss' }).count(), 'the blank note is listed', 15_000) }
+  const [old, oldInk] = how === 'same-history' ? ['md', 'famd'].map((end) => fs.readFileSync(at.inVault(`Heft.${end}`), 'utf8')) : []
+  let number = 0
+  if (stem === 'Weiss') { await at.open('Feder'); await at.mode('Stift'); await at.open(stem); await at.mode('Stift'); await at.ready() } else number = await at.begin()
+  await waits(at, stem, 2, { gap: how === 'same-blank' })
+  const write = (name, bytes) => at.page().evaluate(async ([name, source]) => { const { sync } = window.fanotes; const id = await sync.vaultId(); const done = await sync.write(name, new TextEncoder().encode(source), Date.now(), typeof id === 'string' ? id : id?.id); return JSON.stringify(done).slice(0, 200) }, [name, bytes]).catch((error) => String(error.message))
+  let expected = number + 1
+  await justRefused(at)
+  if (how === 'same-sync') {
+    // The other device wrote more text and a stroke, and has another clock.
+    const body = fs.readFileSync(at.inVault('Heft.md'), 'utf8').replace('Heft beginnt so.', 'Heft geht auf dem Tablet weiter.')
+    const { payload } = parseFamd(fs.readFileSync(at.inVault('Heft.famd'), 'utf8'))
+    payload.ink = { ...payload.ink, updatedAt: '2027-01-05T08:00:00.000Z', strokes: [...payload.ink.strokes, line('tablet', 0.7)] }
+    const done = [await write('Heft.famd', serializeFamd(body, payload)), await write('Heft.md', body)]
+    expected += 1
+    ok('same-sync: (the version of the other device is there)', fs.readFileSync(at.inVault('Heft.md'), 'utf8').includes('Tablet') && (await at.strokes('Heft')).length === number + 1, text(done))
+  }
+  if (how === 'same-history') {
+    // The version from before the first stroke: that one is taken back, the one that waits joins.
+    arrives(at, 'Heft.famd', oldInk); arrives(at, 'Heft.md', old)
+    expected -= 1
+  }
+  if (how === 'same-blank') {
+    // The first handwriting of the other device: not a word of the note is another one.
+    const body = '\n<!-- fanotes-ink:weiss-1 -->\n'
+    const done = [await write('Weiss.famd', serializeFamd(body, { ...ink('Weiss'), ink: { ...ink('Weiss').ink, strokes: [line('tablet', 0.7)] } })), await write('Weiss.md', body)]
+    expected += 1
+    ok('same-blank: (the first handwriting of the other device is there)', (await at.strokes('Weiss')).length === 1, text(done))
+  }
+  if (how === 'same-fanote') {
+    // The new format is switched on now: before, the app itself would convert the note at a moment of its own.
+    const done = await at.page().evaluate(async () => { const { settings } = await window.fanotes.bootstrap(); await window.fanotes.saveSettings({ ...settings, experimentalFanoteFormat: true }); return JSON.stringify(await window.fanotes.fanoteConvert.batch({})).slice(0, 300) }).catch((error) => String(error.message))
+    await until(async () => { if (fs.existsSync(at.inVault('Heft.fanote'))) return true; await at.page().evaluate(() => { void window.fanotes.fanoteConvert.batch({}) }); return false }, 'the note is converted', 30_000, 1000).catch(() => {})
+    ok('same-fanote: (the note is a .fanote now)', fs.existsSync(at.inVault('Heft.fanote')), done)
+  }
+  at.disk(null)
+  const there = await at.comes(stem, expected, 45_000)
+  await sleep(1000)
+  ok(`${how}: the strokes are in the note, each once`, there && (await at.strokes(stem)).length === expected, text([await found(at), expected, await at.said()]))
+  ok(`${how}: it is never taken for another note`, !(await at.said()).some((one) => KEPT(stem).test(one)), text(await at.said()))
+  if (how === 'same-fanote') {
+    // And back: the page that waits now comes from the archive.
+    await waits(at, 'Heft', 4, { order: { fail: true, archive: true } })
+    at.disk(null)
+    const done = await at.page().evaluate(async () => JSON.stringify(await window.fanotes.fanoteConvert.revert(null)).slice(0, 300)).catch((error) => String(error.message))
+    ok('same-fanote: (and an .md again)', fs.existsSync(at.inVault('Heft.md')), done)
+    const back = await at.comes('Heft', expected + 1, 45_000)
+    ok('same-fanote: converted back, the next stroke is in the note as well', back, text([await found(at), await at.said()]))
+  }
+  const end = await endAndRestore(at)
+  ok(`${how}: and there is no copy`, !end.asked && !end.offered && !copiesOf(end.files, stem).length, text(end))
+})
+/** The drive is pulled while a page waits, and comes back. `away-empty`: an empty folder stands at its place meanwhile. */
+for (const how of ['away', 'away-empty']) await run(how, async (at) => {
+  const number = await at.begin()
+  await waits(at, 'Heft', 2)
+  const aside = `${at.profile.vault}-aside`
+  fs.renameSync(at.profile.vault, aside)
+  if (how === 'away-empty') fs.mkdirSync(at.profile.vault)
+  at.disk(null)
+  await sleep(14_000)
+  ok(`${how}: the note is not another one because it is away`, !(await at.said()).some((one) => KEPT('Heft').test(one)), text(await at.said()))
+  if (how === 'away-empty') { ok('away-empty: nothing is written into the empty folder', !fs.readdirSync(at.profile.vault).some((name) => name.startsWith('Heft'))); fs.rmSync(at.profile.vault, { recursive: true }) }
+  fs.renameSync(aside, at.profile.vault)
+  ok(`${how}: saved once the drive is back`, await at.comes('Heft', number + 1, 45_000), text([await found(at), await at.said()]))
+})
+/** The note gets another name, or its folder another place, in the app or outside of it; another note then gets the old name. */
+for (const how of ['rename-wait', 'folder-wait', 'folder-outside']) await run(how, async (at) => {
+  const inFolder = how !== 'rename-wait'
+  if (inFolder) {
+    fs.mkdirSync(at.inVault('Mappe'))
+    for (const end of ['md', 'famd']) fs.renameSync(at.inVault(`Heft.${end}`), at.inVault(`Mappe/Heft.${end}`))
+    const row = at.page().locator('.file-tree__row', { hasText: 'Mappe' }).first()
+    await row.waitFor({ timeout: 20_000 })
+    if (!await at.page().locator('.file-tree__entry-button').filter({ hasText: 'Heft' }).count()) await row.click()
+    await at.page().locator('.file-tree__entry-button').filter({ hasText: 'Heft' }).first().waitFor()
+  }
+  const [old, now] = inFolder ? ['Mappe/Heft', 'Physik/Heft'] : ['Heft', 'Physik']
+  await at.open('Feder'); await at.mode('Stift'); await goTo(at, 'Heft'); await at.mode('Stift'); await at.ready()
+  await at.draw(0)
+  await until(async () => (await at.strokes(old)).length === 2, 'the first stroke', 12_000)
+  await waits(at, 'Heft', 2)
+  await justRefused(at)
+  if (how === 'folder-outside') fs.renameSync(at.inVault('Mappe'), at.inVault('Physik'))
+  else {
+    await menu(at.page(), inFolder ? 'Mappe' : 'Heft', 'Umbenennen')
+    await at.page().locator('.file-tree__rename-input').fill('Physik')
+    await at.page().locator('.file-tree__rename-input').press('Enter')
+    await until(() => fs.existsSync(at.inVault(`${now}.famd`)), 'the new name', 20_000)
+  }
+  if (inFolder) fs.mkdirSync(at.inVault('Mappe'), { recursive: true })
+  swap(at, old)
+  const there = await until(async () => (await at.strokes(now)).length === 3, 'the stroke under the new name', 30_000, 200).then(() => true, () => false)
+  await sleep(1000)
+  ok(`${how}: the note that got the old name has its own stroke only`, same((await found(at))[`${old}.famd`], [800]), text(await found(at)))
+  if (how !== 'folder-outside') ok(`${how}: the stroke is in its note under the new name, once`, there && (await at.strokes(now)).length === 3, text([await found(at), await at.said()]))
+  else if (!there) {
+    // Nobody told the app where the folder went: it is a copy then, never lost.
+    const end = await endAndRestore(at)
+    ok('folder-outside: the page comes back', Object.entries(end.files).some(([name, list]) => name !== `${old}.famd` && list.length === 3), text(end))
+  }
+})
+await run('several', async (at) => {
+  await at.open('Dritte'); await at.mode('Stift')
+  await at.begin()
+  await waits(at, 'Heft', 2, { to: 'Feder' }); await at.ready()
+  await waits(at, 'Feder', 3, { to: 'Dritte' }); await at.ready()
+  await waits(at, 'Dritte', 4, { to: 'Text' })
+  at.disk(null)
+  for (const [stem, number] of [['Heft', 3], ['Feder', 2], ['Dritte', 2]]) await at.comes(stem, number, 45_000)
+  await sleep(1000)
+  ok('several: three pages that wait are each in their own note, once', same(await pages(at), { Heft: 3, Feder: 2, Dritte: 2, Text: 0 }), text([await found(at), await at.said()]))
+})
+await run('reopen-wait', async (at) => {
+  const number = await at.begin()
+  await waits(at, 'Heft', 2)
+  await goTo(at, 'Heft'); await at.ready()
+  await at.draw(4)
+  await sleep(1500)
+  at.disk(null)
+  await at.comes('Heft', number + 2, 45_000); await sleep(6000)
+  ok('reopen-wait: opened again and written on, both strokes are there, each once', (await at.strokes('Heft')).length === number + 2 && at.versions('Heft') === 1, text([await found(at), await at.said()]))
+})
+/** No room for the notes: the page waits. `full-both`: another note has the name, so only the recovery is left, and there is no room for that either. */
+await run('full', async (at) => {
+  const number = await at.begin()
+  await waits(at, 'Heft', 2, { gap: true, order: { fail: true, code: 'ENOSPC' } })
+  await sleep(9000)
+  ok('full: it is not said to be more than waiting', !(await at.said()).some((one) => KEPT('Heft').test(one) || MEMORY('Heft').test(one)), text(await at.said()))
+  at.disk(null)
+  ok('full: saved once there is room', await at.comes('Heft', number + 1, 45_000), text([await found(at), await at.said()]))
+})
+await run('full-both', async (at) => {
+  const number = await at.begin()
+  await waits(at, 'Heft', 2, { order: { fail: true, code: 'ENOSPC', profile: 'full' } })
+  swap(at, 'Heft')
+  at.disk({ profile: 'full' })
+  ok('full-both: it is said that it is only in this window', await at.says(MEMORY('Heft'), 60_000), text(await at.said()))
+  ok('full-both: and not that it is kept', !(await at.said()).some((one) => KEPT('Heft').test(one)), text(await at.said()))
+  at.disk(null)
+  ok('full-both: with room again it is stored, and that is said', await at.says(KEPT('Heft'), 45_000), text(await at.said()))
+  const end = await endAndRestore(at, { killed: true })
+  ok('full-both: and it is, also without an orderly end', end.offered && same(copiesOf(end.files, 'Heft').map((list) => list.length), [number + 1]), text(end))
+})
+/** In each state: `retry` waits for the disk, `apart` has another note under its name, `shown` is on a board again. */
+for (const how of ['killed-retry', 'killed-apart', 'quit-retry', 'quit-apart', 'quit-shown', 'quit-replaced']) await run(how, async (at) => {
+  const number = await at.begin()
+  await waits(at, 'Heft', 2)
+  const apart = /apart|replaced/u.test(how)
+  if (apart) swap(at, 'Heft')
+  if (/apart/u.test(how)) { at.disk(null); await at.says(KEPT('Heft'), 60_000) }
+  if (how === 'killed-retry') await until(() => { try { return fs.readdirSync(at.profile.configHome, { recursive: true }).some((name) => /unsaved[\\/][^\\/]+[\\/]batch\.json$/u.test(name)) } catch { return false } }, 'the page is stored after the second try', 40_000).catch(() => undefined)
+  if (how === 'quit-shown') { await goTo(at, 'Heft'); await at.ready(); await at.draw(6) }
+  const end = await endAndRestore(at, { killed: how.startsWith('killed') })
+  const mine = number + (how === 'quit-shown' ? 2 : 1)
+  if (!how.startsWith('killed')) ok(`${how}: the app asks before it closes`, end.asked, text(end))
+  ok(`${how}: the next start brings it back, once`, end.offered && (apart ? same(copiesOf(end.files, 'Heft').map((list) => list.length), [mine]) && same(end.files['Heft.famd'], [800]) : end.files['Heft.famd'].length === mine && !copiesOf(end.files, 'Heft').length), text(end))
 })
 console.log(failed() ? `FAIL press while a note changes: ${failed()} of ${count()}` : `press while a note changes: ${count()} checks passed`)
 process.exit(failed() ? 1 : 0)
