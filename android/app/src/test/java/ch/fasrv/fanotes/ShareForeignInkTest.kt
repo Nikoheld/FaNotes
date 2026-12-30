@@ -129,9 +129,10 @@ class ShareForeignInkTest {
     /** A link that showed the wrong handwriting: made before the PDF came, or by an app version from before. */
     @Test
     fun theNextUpdateTakesForeignHandwritingOut() {
-        file("A/Skript.md").writeText("Getippt\n"); ink("A/Skript.famd", "", onPdf = true)
+        // Nothing in it says that it was made on a PDF, until the PDF's own file arrives with it.
+        file("A/Skript.md").writeText("Getippt\n"); ink("A/Skript.famd", "")
         assertEquals("alone, it is the note's", "A/Skript.md=Getippt [1, 1]", share("A/Skript.md"))
-        pdf("A/Skript.pdf")
+        pdf("A/Skript.pdf"); ink("A/Skript.famd", "", onPdf = true)
         // What an older version remembers of it: the text only, as its list of files said.
         val prefs = app.getSharedPreferences("fanotes-share", android.content.Context.MODE_PRIVATE)
         val source = shareContentOf(graph.vault, graph.store, "A/Skript.md", false).let { it.source to it.sourceStamp }
@@ -142,6 +143,13 @@ class ShareForeignInkTest {
         settle("the update") { server.uploads.size > before }
         assertEquals("A/Skript.md=Getippt [0, 0]", server.uploads.last())
         settle("the hint") { later.shares.value.single().let(::shareCutMessages) == listOf(SHARE_INK_LEFT_OUT) }
+    }
+
+    /** Handwriting made on a PDF arrived before it: it is not the note's, also while nothing tells of the PDF (11.3 step 9). */
+    @Test
+    fun handwritingThatArrivedBeforeItsPdfIsNotSentWithTheNote() {
+        file("A/Skript.md").writeText("Getippt\n"); ink("A/Skript.famd", "", onPdf = true)
+        assertEquals("A/Skript.md=Getippt [0, 0]", share("A/Skript.md"))
     }
 
     /** The proof and the upload ask the same function, and the note is read from no file it does not name. */
@@ -187,7 +195,7 @@ class ShareForeignInkTest {
         }, "B/Skript.md")
         assertTrue("it came", file("B/Skript.famd").exists())
         // The PDF itself comes meanwhile.
-        file("C/Skript.md").writeText("Getippt\n"); ink("C/Skript.famd", "", onPdf = true)
+        file("C/Skript.md").writeText("Getippt\n"); ink("C/Skript.famd", "")
         nothingSent("the PDF came", folder, object : VaultIo by folder {
             override fun read(path: String): ByteArray? { if (path == "C/Skript.famd") pdf("C/Skript.pdf"); return folder.read(path) }
         }, "C/Skript.md")
