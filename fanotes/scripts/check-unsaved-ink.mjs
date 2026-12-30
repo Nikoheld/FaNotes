@@ -2,6 +2,10 @@
 // begun with by the next board of the note, stored for the next start, told at closing. Every page counts by its own key, never by
 // the name of its note. No clock is waited for: `flush` is what the timer calls.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import work from '../electron/unsaved-work.cjs'
 import { createServer } from 'vite'
 
 const vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true } })
@@ -50,6 +54,30 @@ try {
     ink.put(page('k2', '1 2', { pageHolds: ['k1'] }), 'retry', refuse)
     assert.deepEqual(what(ink), ['k2 1 2'], 'that board failed too: its page has everything')
     await ink.write(page('k2', '1 2'), async () => ({}))
+  })
+  await test('a retry finds a replacement during close: the page is stored once even when its identity arrives late', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-close-ink-'))
+    try {
+      const store = work.createUnsavedStore({ directory })
+      const waiting = page('k1', 'old')
+      const batch = { vaultPath: '/v', items: [{ kind: 'ink', path: 'a', key: 'ink\0a\0k1', base: work.APART, data: waiting }] }
+      let release
+      const gate = new Promise((resolve) => { release = resolve })
+      const ink = new UnsavedInk({
+        pathOf: (one) => one.notePath, onChange: () => {}, onSay: () => {},
+        keep: async (key) => { await gate; return store.keep(key, batch) },
+      })
+      ink.put(waiting, 'retry', other)
+      const closing = ink.flush().then(() => store.save(batch))
+      await soon()
+      release()
+      assert.equal(await closing, true)
+      // A fresh process sees everything on disk, also after a kill while the question is open.
+      const recovered = () => work.createUnsavedStore({ directory }).list().flatMap(({ items }) => items.map(({ data }) => data.drawingJson))
+      assert.deepEqual(recovered(), ['old'])
+      store.sealSession()
+      assert.deepEqual(recovered(), ['old'])
+    } finally { fs.rmSync(directory, { recursive: true, force: true }) }
   })
   await test('two notes of one name: the page set apart stays when the other is kept, saved, or set apart as well', async () => {
     const { ink, told, stored } = make()
