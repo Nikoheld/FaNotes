@@ -377,4 +377,27 @@ class RedoAfterPalmTest {
             assertEquals(action in listOf("commit", "undo", "no movement"), session.canRedo, action)
         }
     }
+
+    @Test fun aCancelledDragRestoresTheInkInTheGrownFrame() {
+        for (write in listOf(false, true)) {
+            val (session, _) = undone()
+            val page = session.document
+            val pen = line(0.4).points.first().copy(x = -0.1, y = -0.1)
+            val grown = growDocument(page, pen.x * page.sourceWidth, pen.y * page.sourceHeight).document
+            assertTrue(grown.originX > page.originX && grown.originY > page.originY)
+            session.selectIndices(setOf(0, 2))
+            session.beginMove()
+            session.moveSelection(0.05, 0.04, now())
+            session.beginStroke()
+            session.addSample(pen)
+            if (write) session.endStroke(StrokeStyle(), now()) else session.cancelStroke()
+            val extra = session.document.strokes.drop(page.strokes.size)
+            assertEquals(if (write) 1 else 0, extra.size)
+            assertTrue(session.cancelMove(now()))
+            assertFalse(session.canRedo)
+            assertEquals(grown.sourceWidth to grown.sourceHeight, session.document.sourceWidth to session.document.sourceHeight)
+            assertEquals(grown.originX to grown.originY, session.document.originX to session.document.originY)
+            session.sameStrokes(grown.strokes + extra)
+        }
+    }
 }

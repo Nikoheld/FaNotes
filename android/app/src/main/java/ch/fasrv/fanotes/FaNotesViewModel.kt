@@ -1943,7 +1943,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             lastTypedAtMs = now
         }
-        if (markdown.value != value) session.dropSetAsideRedo()
         markdown.value = value
         if (noteSearchQuery.value.isNotEmpty() && !large) refreshNoteSearchHits()
         // Tags of a large note follow the typing pause (settledMarkdown collector below).
@@ -4417,10 +4416,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val natural = backdrop.value.firstOrNull { it.worksheetId == id }?.bitmap
             ?.takeIf { !it.isRecycled && it.width > 0 }?.let { it.height.toDouble() / it.width }
         // A picture must never be recorded under the temporary step of a finger still holding ink.
-        if (record) {
-            session.dropSetAsideRedo()
-            beforePageChange()
-        }
+        if (record) beforePageChange()
         val inkStamp = session.undoStamp
         viewModelScope.launch {
             val step = try { writingSheets { io ->
@@ -4451,7 +4447,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 loadBackdrop(note)
             }
             if (step == null) return@launch
-            if (step.before != step.after) session.dropSetAsideRedo()
             if (record) sheetImageHistory().record(step, inkStamp)
             noteChanged()
         }
@@ -5822,7 +5817,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         val payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, accepted.fields)
         open.value = source.copy(payload = payload)
-        session.dropSetAsideRedo()
         noteTextFields.value = accepted.fields
         textFieldPlacing.value = false
         placeTextFieldRequest.value += 1
@@ -5841,7 +5835,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val next = ch.fasrv.fanotes.desk.patchNoteTextField(noteTextFields.value, id, text = text)
         if (next == noteTextFields.value) return
         open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, next))
-        session.dropSetAsideRedo()
         noteTextFields.value = next
         noteChanged()
     }
@@ -5858,7 +5851,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val source = open.value ?: return
         if (next == noteTextFields.value) return
         open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, next))
-        session.dropSetAsideRedo()
         noteTextFields.value = next
         noteChanged()
     }
@@ -5873,7 +5865,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             id,
         )
         open.value = source.copy(payload = payload)
-        session.dropSetAsideRedo()
         noteTextFields.value = next
         if (noteTextFieldFocus.value == id) noteTextFieldFocus.value = null
         noteChanged()
@@ -5900,7 +5891,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (next === noteTextFields.value) return
         ch.fasrv.fanotes.desk.noteTextFieldFontSizeOrNull(fontSize)?.let { textFieldPrefs.edit().putInt("font-size", it).apply() }
         open.value = source.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(source.payload, next))
-        session.dropSetAsideRedo()
         noteTextFields.value = next
         noteChanged()
     }
@@ -5933,7 +5923,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         noteTextFieldBase = saved.path to ch.fasrv.fanotes.desk.noteTextFieldsKnown(sentBoxes, next, stored)
         if (next == now) return
         open.value = live.copy(payload = ch.fasrv.fanotes.desk.writeNoteTextFields(live.payload, next))
-        session.dropSetAsideRedo()
         noteTextFields.value = next
     }
 
@@ -5941,10 +5930,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun adoptSavedTextFields(saved: OpenNote) {
         val fields = ch.fasrv.fanotes.desk.parseNoteTextFields(saved.payload.array("textFields"))
         noteTextFieldBase = saved.path to fields
-        if (fields != noteTextFields.value) {
-            session.dropSetAsideRedo()
-            noteTextFields.value = fields
-        }
+        if (fields != noteTextFields.value) noteTextFields.value = fields
     }
 
     /** Desktop "Auswahl markieren" from an on-page selection; [nth] pins one occurrence of the quote. */
@@ -7847,7 +7833,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun updateSplitMarkdown(value: String) {
         val note = splitNote ?: return
         if (value == splitMarkdown.value) return
-        splitSession.dropSetAsideRedo()
         splitNote = note.copy(markdown = value)
         splitMarkdown.value = value
         rememberTags(note.path, value)

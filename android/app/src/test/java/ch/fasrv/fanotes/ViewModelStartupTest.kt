@@ -1581,6 +1581,14 @@ class ViewModelStartupTest {
      */
     @Test
     fun aBoxOrPictureChangedWhileAPalmRubsStaysChangedThroughTheRedoThatComesBack() {
+        comparePalmEdits("erase")
+    }
+
+    @Test fun aBoxOrPictureChangedDuringAPalmDragKeepsItsChangeAndRedo() = comparePalmEdits("move")
+
+    @Test fun aBoxOrPictureChangedDuringAPalmTurnKeepsItsChangeAndRedo() = comparePalmEdits("turn")
+
+    private fun comparePalmEdits(gesture: String) {
         sectionNote("A", "sheet1")
         graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
         val model = started(expectOpen = "A.md")
@@ -1624,13 +1632,33 @@ class ViewModelStartupTest {
             ink.replace(page); model.open.value = note; model.noteTextFields.value = boxes; model.backdrop.value = sheet
             step(); model.undo()
             val before = state()
+            val strokes = ink.document.strokes
             if (palm) {
-                ink.beginErase()
-                assertTrue(ink.eraseSamples(listOf(ink.document.strokes.last().points[0]), 12.0, "2026-12-01T10:00:01.000Z"))
+                val now = "2026-12-01T10:00:01.000Z"
+                when (gesture) {
+                    "erase" -> {
+                        ink.beginErase()
+                        assertTrue(ink.eraseSamples(listOf(strokes.last().points[0]), 12.0, now))
+                    }
+                    "move" -> {
+                        ink.selectIndices(setOf(strokes.lastIndex))
+                        ink.beginMove()
+                        ink.moveSelection(0.05, 0.02, now)
+                    }
+                    "turn" -> {
+                        ink.selectIndices(setOf(strokes.lastIndex))
+                        ink.beginRotate()
+                        assertTrue(ink.rotateSelectionTo(30.0, ink.selectionCenter()!!, now))
+                    }
+                }
                 assertTrue(ink.redoSetAside)
             }
             act()
-            if (palm) assertTrue(ink.cancelErase("2026-12-01T10:00:02.000Z"))
+            if (palm) {
+                val now = "2026-12-01T10:00:02.000Z"
+                assertTrue(if (gesture == "erase") ink.cancelErase(now) else ink.cancelMove(now))
+                assertEquals(strokes, ink.document.strokes)
+            }
             val meant = state()
             assertFalse("the act does something", before == meant)
             assertTrue(model.canRedo)
@@ -1647,6 +1675,28 @@ class ViewModelStartupTest {
             assertEquals("$kind, $name", around(step, act, palm = false), around(step, act, palm = true))
         }
         assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test fun aPictureMovedDuringAPalmDragCanStillBeUndone() {
+        sectionNote("A", "sheet1")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        val ink = model.session
+        val original = ink.document.strokes
+        val place = ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, 0.8, 0.3)
+        model.backdrop.value = listOf(BackdropSlice(0f, 100f, 200f, null, worksheetId = "sheet1", placement = place, storedAspect = 0.5))
+        model.beforePageChange = { ink.cancelMove("2026-12-01T10:00:02.000Z") }
+        ink.selectIndices(setOf(0))
+        ink.beginMove()
+        ink.moveSelection(0.05, 0.02, "2026-12-01T10:00:01.000Z")
+        model.placeWorksheetImage("sheet1", place.copy(x = 0.1))
+        settle("picture moved") { model.backdrop.value.single().placement?.x == 0.1 }
+        model.beforePageChange()
+        assertEquals(original, ink.document.strokes)
+        assertTrue(model.canUndo)
+        model.undo()
+        settle("picture restored") { model.backdrop.value.single().placement == place }
+        assertEquals(original, ink.document.strokes)
     }
 
     /** The first of two writes of a picture's record takes longer than the second: the record ends with the place on show all the same. */

@@ -332,7 +332,7 @@ class RubbingThroughPageChangeTest {
         }
     }
 
-    @Test fun typingInABoxDuringADragEndsTheOldRedo() = with(Desk(false)) {
+    @Test fun typingInABoxDuringADragKeepsTheOldRedo() = with(Desk(false)) {
         val box = ch.fasrv.fanotes.desk.NoteTextField(id = "box", page = 1, x = 0.5, y = 0.3, width = 0.3, text = "A", fontSize = 16)
         model.storePlacedTextField(box)
         model.undo()
@@ -342,7 +342,9 @@ class RubbingThroughPageChangeTest {
         model.beforePageChange()
         assertEquals(before, points())
         assertEquals("B", model.noteTextFields.value.single().text)
-        assertTrue(!session.canRedo)
+        assertTrue(session.canRedo)
+        model.redo()
+        assertEquals("B", model.noteTextFields.value.single().text)
     }
 
     /** The page and the split of the app are wired as this test wires them. */
