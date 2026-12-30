@@ -580,6 +580,108 @@ try {
   }
   expect(![hostA, hostB, hostC].some((host) => [...host.files.keys()].some((path) => path.includes('(Konflikt'))), 'no copies')
   assert.deepEqual(failures, [])
+
+  // Another PDF takes the name: the handwriting belongs to the content it was made on. B and D are up to date, C is like the tablet.
+  {
+    // An account of its own: the server takes only so many requests a minute from one.
+    const [hostA, hostB, hostC, hostD] = ['a2', 'b2', 'c2', 'd2'].map(createHost)
+    const open = async (host, name) => {
+      const engine = createEngine(host, name)
+      engine.archivesAllowed = async () => true
+      if (name === 'C') engine.inkStaysWithPdf = async () => null
+      await engine.start()
+      return engine
+    }
+    const devices = [['A', hostA], ['B', hostB], ['C', hostC], ['D', hostD]].map(([name, host]) => ({ name, host, engine: null }))
+    for (const device of devices) {
+      device.engine = await open(device.host, device.name)
+      await device.engine[device.name === 'A' ? 'register' : 'login']('replaced@example.com', 'korrektes pferd batterie')
+    }
+    const gone = (...kinds) => (name) => { for (const kind of kinds) { hostA.files.delete(`S/${name}.${kind}`); devices[0].engine.markGone(`S/${name}.${kind}`, []) } }
+    const everyone = async (times = 1) => { for (let time = 0; time < times; time += 1) for (const { name, engine } of devices) { await engine.syncNow(); assert.equal(engine.getState().status, 'idle', `${name}: ${engine.getState().error}`) } }
+    const setWait = (ms) => { for (const { engine } of devices) engine.inkDeleteWaitMs = ms }
+    const other = (name) => `%PDF-1.4 another document ${name}`
+    const replace = (name) => hostA.put(`S/${name}.pdf`, other(name))
+    const inkGone = (name) => gone('famd')(name)
+    const swap = inOneCycle(gone('pdf', 'famd'), replace)
+    const wrong = [], check = (fine, why) => { if (!fine) wrong.push(why) }
+    const refuse = (name) => { for (const host of [hostB, hostD]) host.refuse = `S/${name}.pdf` }
+    const allow = (name) => { for (const host of [hostB, hostD]) { check(host.text(`S/${name}.pdf`) === `%PDF-1.4 ${name}` && host.text(`S/${name}.famd`) === own(name), `${name}: it waits on`); host.refuse = null } check(hostA.text(`S/${name}.famd`) === null, `${name}: and is not sent back`) }
+    const strokesOf = (text) => parseFamd(text).payload.ink.strokes.length
+    const more = (famd, y) => { const { markdown, payload } = parseFamd(famd); return serializeFamd(markdown, { ...payload, ink: { ...payload.ink, strokes: [...payload.ink.strokes, { ...payload.ink.strokes[0], points: points.map((point) => ({ ...point, y })) }] } }) }
+    const own = (name) => inkOf(`ink-${name}`)
+    const fresh = (name) => { const { markdown, payload } = parseFamd(inkOf(`ink-neu-${name}`)); return serializeFamd(markdown, { ...payload, ink: { ...payload.ink, strokes: payload.ink.strokes.map((stroke) => ({ ...stroke, points: points.map((point) => ({ ...point, y: 0.9 })) })) } }) }
+    // name -> [steps, what is there at the end: '' nothing under X.famd, 'old' or 'new'; the number of copies; the handwriting in the copy]
+    // '|': the minute is over. 'restart': B and D are closed and opened.
+    const CASES = {
+      Zugleich: [[swap], '', 1],
+      ErstTinte: [[inkGone, replace], '', 1],
+      ErstPdf: [[replace, inkGone], '', 1],
+      Spaet: [[inkGone, '|', replace], '', 1],
+      SpaetNeustart: [[inkGone, '|', 'restart', replace], '', 1],
+      GehaltenNeustart: [[inkGone, 'restart', replace], '', 1],
+      MitNotizWeg: [[gone('md', 'famd'), replace], '', 1],
+      Umbenannt: [[inOneCycle((name) => { hostA.put(`S/${name}-neu.pdf`, `%PDF-1.4 ${name}`); hostA.put(`S/${name}-neu.famd`, own(name)) }, swap)], '', 0],
+      // The new version of the PDF is announced, and cannot be written for longer than the minute.
+      Angekuendigt: [[inOneCycle(refuse, swap), '|', allow], '', 1],
+      // The PDF was taken away and sent so, and the new one is another entry on the server.
+      NeuerEintrag: [[async (name) => { gone('pdf', 'famd')(name); await devices[0].engine.syncNow(); replace(name) }], '', 1],
+      // Drawn on B before it knew: that was on the old PDF too.
+      Weitergezeichnet: [[inOneCycle(swap, (name) => hostB.put(`S/${name}.famd`, more(own(name), 0.4)))], null, null],
+      // Drawn on the new PDF: that stays with it, and the old handwriting is beside it.
+      NeueTinte: [[inkGone, inOneCycle(replace, (name) => hostA.put(`S/${name}.famd`, fresh(name)))], 'new', 1],
+      // The PDF is the same, its handwriting was lost with the note, and somebody draws on the emptied PDF before it is back.
+      Geleert: [[gone('md', 'famd'), (name) => hostA.put(`S/${name}.famd`, fresh(name))], 'new', 1],
+      // Saved again by another program, and nothing was deleted: as ever.
+      NurGespeichert: [[replace], 'old', 0],
+      NurGespeichertSpaet: [[replace, '|', 'restart'], 'old', 0],
+      // The delete alone, the PDF as it was: back on it.
+      GleichesPdf: [[gone('md', 'famd'), (name) => hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`), '|'], 'old', 0],
+    }
+    setWait(60_000)
+    for (const name of Object.keys(CASES)) { hostA.put(`S/T${name}.md`, words(name)); hostA.put(`S/T${name}.pdf`, `%PDF-1.4 T${name}`); hostA.put(`S/T${name}.famd`, own(`T${name}`)) }
+    await everyone(2)
+    const inks = (host, name) => [...host.files.keys()].filter((path) => path.startsWith(`S/T${name}.`) || path.startsWith(`S/T${name} (`)).filter((path) => path.endsWith('.famd'))
+    // Never on the new PDF after a pull that brought it, once the delete is known. Where the PDF was changed, the answer of the others comes with the next pull.
+    const never = (when) => { for (const [name, [, end]] of Object.entries(CASES)) for (const { name: device, host } of devices) if ((end === '' || end === 'new') && ['B', 'D'].includes(device) && !(name === 'ErstPdf' && when === 'step 1') && host.text(`S/T${name}.pdf`) === other(`T${name}`) && host.text(`S/T${name}.famd`) === own(`T${name}`)) seenOn.add(`${name} ${device} ${when}`) }
+    const seenOn = new Set()
+    for (let step = 0; step < 4; step += 1) {
+      const now = Object.entries(CASES).flatMap(([name, [steps]]) => (steps[step] ? [[name, steps[step]]] : []))
+      if (now.some(([, act]) => act === '|')) {
+        // Those that wait on are not sent back yet: only their names are let go.
+        const late = new Set(now.filter(([, act]) => act === '|').map(([name]) => `S/T${name}.famd`))
+        for (const { engine } of [devices[1], devices[3]]) for (const { id, deleted } of engine.state.skipped) { const path = Object.entries(engine.state.files).find(([, base]) => base.id === id)?.[0]; if (deleted && late.has(path)) engine.inkDeletesSeen.set(id, Date.now() - 61_000) }
+        await everyone(2)
+      }
+      if (now.some(([, act]) => act === 'restart')) {
+        for (const device of [devices[1], devices[3]]) {
+          device.engine.dispose()
+          await device.engine.persistChain
+          device.engine = await open(device.host, device.name)
+          device.engine.inkDeleteWaitMs = 60_000
+        }
+      }
+      for (const [name, act] of now) if (typeof act === 'function') await act(`T${name}`)
+      await everyone(); never(`step ${step + 1}`)
+    }
+    // What still waits for nothing gets its minute.
+    setWait(0)
+    await everyone(4); never('at the end')
+    const before = JSON.stringify(devices.map(({ engine }) => Object.values(engine.state.files).map((base) => base.revision)))
+    await everyone(4)
+    check(JSON.stringify(devices.map(({ engine }) => Object.values(engine.state.files).map((base) => base.revision))) === before, 'nothing goes back and forth')
+    for (const [name, [, end, copies]] of Object.entries(CASES)) for (const { name: device, host } of devices) {
+      const here = inks(host, name), main = host.text(`S/T${name}.famd`), aside = here.filter((path) => path.includes('(Konflikt'))
+      const say = `${name}, ${device}: ${here.map((path) => `${path.slice(3)}[${strokesOf(host.text(path))}]`).join(' ') || 'no handwriting'}`
+      check(JSON.stringify(here.sort()) === JSON.stringify(inks(hostA, name).sort()), `${say}, not as on A`)
+      if (end === null) { check(here.some((path) => strokesOf(host.text(path)) === 2), `${say}: the strokes drawn meanwhile are kept`); check(!main, `${say}: nothing of the old PDF on the new one`); continue }
+      check(end === '' ? main === null : main === (end === 'old' ? own(`T${name}`) : fresh(`T${name}`)), `${say}: "${end}" is wanted`)
+      check(aside.length === copies, `${say}: ${copies} copies are wanted`)
+      for (const path of aside) check(host.text(path) === own(`T${name}`), `${say}: the copy has the old strokes`)
+    }
+    assert.deepEqual([wrong, [...seenOn]], [[], []])
+    for (const { engine } of devices) engine.dispose()
+  }
   console.log('check-sync-famd-owner: ok')
 } finally {
   await vite.close()

@@ -281,6 +281,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     // The conversion gave the note another name because a PDF has its own (`X.md` is `X (2).fanote` now). The list of the vault says so,
     // also when nothing else does: a save that found no file looks here before the watcher names the new one.
     const converted = snapshot.former.get(originalPath(tab.path))
+    // Its archive is there and cannot be opened yet: no other note is this one, also when it holds the same text.
+    if (snapshot.waiting.has(originalPath(tab.path))) return null
     const candidates = converted && !taken.includes(converted) ? [converted] : !added.length ? [] : renameCandidates({
       from: tab.path,
       added,

@@ -9,10 +9,11 @@
 //   blocked  a loose `Zelle (2).md` lies where the archive gets its name and cannot be converted (nobody can say whose the handwriting beside
 //            it is): the archive cannot be opened, so the words go into a note of their own, the tab stays open for typing
 //   soon     the same with one that is converted right after: the tab waits, then goes on in the archive the list names
+//   same     blocked, and that file holds the very text of the note: it is another note all the same, and the words are not in it
 //   paused   blocked, and nothing is typed: the tab is paused, and goes on by itself in the archive once that file is gone
 //   killed   the app is killed two seconds after the last word: all of it is there at the next start
 //   other    at the hold before the old file goes, the archive the list names is replaced by one with another text: nothing is written into it, the words are in a note of their own
-// Real Electron under Xvfb, a local site server for `pdf`, a second sync client as the other device; made-up notes and accounts. TYPING_CASE=<note>:<place>:<moment>[:kill|:other|:blocked|:soon|:paused]: one case, a comma between several.
+// Real Electron under Xvfb, a local site server for `pdf`, a second sync client as the other device; made-up notes and accounts. TYPING_CASE=<note>:<place>:<moment>[:kill|:other|:blocked|:soon|:same|:paused]: one case, a comma between several.
 // Needs `vite build` (dist/), xvfb-run, openssl, playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -32,7 +33,7 @@ const AT = '2026-11-01T08:00:00.000Z'
 const ink = (id, text, layout) => serializeFamd(text, { ...emptyFamdPayload(AT), ink: { schemaVersion: 1, id, title: id, paperStyle: 'blank', sourceWidth: 900, sourceHeight: 1273, createdAt: AT, updatedAt: AT, ...(layout ? { pdfLayout: { column: 700, top: 24, gap: 18, border: 1 } } : {}), strokes: [{ color: '#2457d6', baseWidth: 3, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting', points: Array.from({ length: 12 }, (_, k) => ({ x: 0.2 + k * 0.01, y: 0.2, t: k * 8, pressure: 0.5 })) }] } })
 const TEXT = '# Zelle\n\nDie Zelle hat einen Kern.\n'
 const all = ['pdf', 'beside', 'alone', 'ink'].flatMap((note) => ['new', 'before', 'after'].map((moment) => `${note}:tab:${moment}`))
-  .concat(['new', 'before', 'after'].flatMap((moment) => [`pdf:pane:${moment}`, `pdf:window:${moment}`]), 'pdf:tab:after:kill', 'pdf:tab:before:kill', 'pdf:tab:before:other', 'pdf:tab:before:blocked', 'pdf:tab:before:soon', 'pdf:tab:before:paused')
+  .concat(['new', 'before', 'after'].flatMap((moment) => [`pdf:pane:${moment}`, `pdf:window:${moment}`]), 'pdf:tab:after:kill', 'pdf:tab:before:kill', 'pdf:tab:before:other', 'pdf:tab:before:blocked', 'pdf:tab:before:soon', 'pdf:tab:after:same', 'pdf:tab:before:paused')
 const cases = (process.env.TYPING_CASE ?? all.join()).split(',')
 
 // The account and the second device of the `pdf` cases.
@@ -92,8 +93,9 @@ const run = async (name) => {
   fs.writeFileSync(at('Andere.md'), '# Andere\n')
   fs.writeFileSync(at('Zelle.md'), note === 'ink' ? `${TEXT}\n${marker}` : TEXT)
   if (twin) { fs.writeFileSync(at('Zelle.pdf'), makePdf(['[0 0 595 842]'])); fs.writeFileSync(at('Zelle.famd'), ink('ink-zelle', marker, true)) }
-  const blocked = then === 'blocked' || then === 'paused'
-  if (blocked || then === 'soon') fs.writeFileSync(at('Zelle (2).md'), '# Fremd\n\nGanz anderer Text.\n')
+  const blocked = then === 'blocked' || then === 'same' || then === 'paused'
+  const loose = then === 'same' ? TEXT : '# Fremd\n\nGanz anderer Text.\n'
+  if (blocked || then === 'soon') fs.writeFileSync(at('Zelle (2).md'), loose)
   if (blocked) { fs.writeFileSync(at('Zelle (2).pdf'), makePdf(['[0 0 595 842]'])); fs.writeFileSync(at('Zelle (2).famd'), ink('ink-zwei', '# Irgendwas\n\nNiemand nennt das.\n', true)) }
   if (note === 'ink') fs.writeFileSync(at('Zelle.famd'), ink('ink-zelle', `${TEXT}\n${marker}`, false))
   const sign = (file) => path.join(path.dirname(profile.dialogs), file)
@@ -190,11 +192,11 @@ const run = async (name) => {
     ok(`${name}: and in the editor, which is open for typing`, whole(shown) && await editor().getAttribute('contenteditable') === 'true', shown.slice(-120))
     if (own) ok(`${name}: the window of the note shows them too, and holds nothing back`, await until(async () => whole(await own.locator('.cm-content').first().textContent()) && await own.locator('.note-popout-hold').count() === 0, 'the other window', 10_000).then(() => true, () => false), (await own.locator('.cm-content').first().textContent()).slice(-90))
     if (blocked && then !== 'paused') {
-      ok(`${name}: it is a note of its own, and every other file is as it was`, Boolean(home) && ![archive, 'Zelle (2).md', 'Zelle.fanote'].includes(home) && found[archive]?.text === TEXT && found['Zelle (2).md']?.text === '# Fremd\n\nGanz anderer Text.\n', JSON.stringify(found).slice(0, 280))
+      ok(`${name}: it is a note of its own, and every other file is as it was`, Boolean(home) && ![archive, 'Zelle (2).md', 'Zelle.fanote'].includes(home) && found[archive]?.text === TEXT && found['Zelle (2).md']?.text === loose, JSON.stringify(found).slice(0, 280))
     }
     else if (then === 'soon') {
-      const other = Object.entries(found).filter(([, one]) => one.text.startsWith('# Fremd'))
-      ok(`${name}: that is the archive the list names, and the other note is as it was in its own`, home === archive && other.length === 1 && other[0][0] !== archive && other[0][1].text === '# Fremd\n\nGanz anderer Text.\n', JSON.stringify(found).slice(0, 280))
+      const other = Object.entries(found).filter(([file, one]) => file !== home && one.text === loose)
+      ok(`${name}: that is the archive the list names, and the other note is as it was in its own`, home === archive && other.length === 1 && other[0][0] !== archive, JSON.stringify(found).slice(0, 280))
     }
     else if (then === 'other') {
       ok(`${name}: it is a note of its own`, Boolean(home) && home !== archive && home !== 'Zelle.fanote', home)
@@ -206,8 +208,8 @@ const run = async (name) => {
       ok(`${name}: the handwriting is where it belongs`, twin ? found[pdfHome]?.kind === 'pdf' && found[pdfHome].ink && !found[archive]?.ink : found[archive]?.ink === (note === 'ink'))
     }
     await type(1)
-    ok(`${name}: typing goes on into it`, await until(async () => (await holder()).join() === (then === 'blocked' ? (await holder()).find((file) => file.startsWith('Zelle (Konflikt')) : home), 'the next word', 15_000).then(() => true, () => false))
-    if (other && !['other', 'blocked', 'soon', 'paused'].includes(then)) {
+    ok(`${name}: typing goes on into it`, await until(async () => (await holder()).join() === (then === 'blocked' || then === 'same' ? (await holder()).find((file) => file.startsWith('Zelle (Konflikt')) : home), 'the next word', 15_000).then(() => true, () => false))
+    if (other && !['other', 'blocked', 'soon', 'same', 'paused'].includes(then)) {
       // The second device: the same archives, all words, and none of the old files.
       const there = async () => {
         const list = [...other.files.keys()].filter((file) => file.startsWith('Zelle')).sort()

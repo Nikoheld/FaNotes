@@ -1639,6 +1639,17 @@ took the handwriting of the PDF along, also after typing had written the note's 
 5. A file changed here since the last sync stays in any case, as after any delete.
 6. A page that is open for drawing holds back only a delete that would take its file. What stays is decided and sent at once, so
    the strokes of the open page are never on one device alone.
+7. The handwriting belongs to the content of the PDF it lay beside, not to the name. The sync remembers that PDF by its hash (`oldInk`,
+   for 7 days). Has `X.pdf` other content in the same pull, during the minute, or after the file was sent again, also after a
+   restart or under another entry id, then `X.famd` does not stay under the name: it becomes one conflict copy
+   `X (Konflikt <hash>).famd`. Its bytes are the file without the page statistics and the hash is of those bytes, so all
+   devices make the same copy. There is no copy only if the file holds no marks and no words, or if the same content is
+   certainly here in another file (under the new name of the PDF, in its archive, as a copy). Strokes drawn on the new PDF stay with it.
+8. This is decided when all files of the pull are here, and asked again right before the file is sent again. As long as a new version
+   of `X.pdf` is listed and not here, the delete waits, however long that takes.
+9. A PDF that was only saved again, with no delete of `X.famd`, changes nothing.
+10. Another `X.famd` that arrives while a delete still waits replaces the one that stayed, which is kept as a copy first if
+    its strokes are not in the new one.
 
 **Backups** made by hand of a note whose `X.famd` is not certainly its own are kept on the device, beside the vault, and go into the
 note's own file with the first backup after it has one. Restoring a backup or a version there brings back the text only.
@@ -1646,7 +1657,8 @@ note's own file with the first backup after it has one. Restoring a backup or a 
 **An open note that is converted beside a PDF** becomes `X (2).fanote`. The tab goes there with what is typed, by the old name in
 the alias list, and only when that archive holds the text the tab saved last. Where an old file `X (2).md` is
 there too, the archive cannot be opened until that one is converted: the tab stays open for typing and waits up to 8 seconds.
-After that, and where the archive holds another text, the text is saved as a note of its own and the tab goes on in it. A tab that is
+After that, and where the archive holds another text, the text is saved as a note of its own and the tab goes on in it. As long as
+that archive cannot be opened, no other file is taken for the note, also not one with the same text. A tab that is
 paused because its file is gone looks again with each change in the folder. It never goes to `X.fanote`, which is the PDF's.
 
 **The first stroke that is not allowed** is not started: it shows one sentence and the button "Give the PDF its own name".
