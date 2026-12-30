@@ -36,6 +36,11 @@ let pages = 0
 /** The key of a board's page. */
 export const newPageKey = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${(pages += 1).toString(36)}`
 
+/** Pages whose board has given way to another note. A save of them that was still on its way is refused as well: that says nothing about the next board. */
+const setAsidePages = new Set<string>()
+export const pageSetAside = (key: string) => { setAsidePages.add(key) }
+export const wasSetAside = (key: string | undefined) => key !== undefined && setAsidePages.has(key)
+
 export class UnsavedInk<Page extends UnsavedPage> {
   private entries: Entry<Page>[] = []
   private timer: ReturnType<typeof setTimeout> | null = null

@@ -48,8 +48,12 @@ const telling = new Set<Promise<unknown>>()
 export const noteTextShown = (path: string, content: string | null, boards: Array<Pick<DrawingSavePayload, 'inkBase' | 'pageKey'> | null | undefined>) => {
   if (!window.fanotes?.inkNoteTaken) return
   const shown = content === null ? null : noteTextFingerprint(stripFamdPayload(content))
+  // The name of a note without handwriting is that of all its boards since it was read, also of one with strokes and of one that is
+  // gone. So the next board gets a new name, and while a board has strokes that name is not said to be on this version.
+  const drawnOn = boards.includes(null)
+  if (content !== null && readWithoutInk.has(path)) noteWithoutInk(path)
   const told = (async () => {
-    const names = content === null ? [] : [await readWithoutInk.get(path), ...boards.map((board) => (board ? inkBaseNow(board) : null))]
+    const names = content === null ? [] : boards.map((board) => (board && (board.inkBase || !drawnOn) ? inkBaseNow(board) : null))
     await window.fanotes.inkNoteTaken!(path, shown, names.filter((name): name is string => Boolean(name)))
   })().catch(() => undefined).finally(() => { telling.delete(told) })
   telling.add(told)

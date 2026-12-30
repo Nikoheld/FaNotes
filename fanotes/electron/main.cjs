@@ -3042,12 +3042,14 @@ const blockedInk = (asked) => famdRefusal({
 /**
  * Before the user's ink, box, mark or link goes into the `.famd` of a note or PDF: refuses where it is not its own, and keeps the
  * file as a conflict copy where nobody can say. Asked again under the lock of the file. Returns what `inkChanged` is told after.
+ * `ofThisNote`: whether the strokes were made on the note that is there now (`assertInkNote`). That is the second question: while the
+ * file is not its own nothing is decided about them, and for strokes that never go into it nothing is copied.
  */
-async function beforeInkChange(notePath, was = undefined) {
+async function beforeInkChange(notePath, was = undefined, ofThisNote = null) {
   const asked = await inkSideOf(notePath, was)
-  if (!asked) return null
-  if (asked.row.write === 'blocked' || asked.row.write === 'refused') throw blockedInk(asked)
-  if (asked.row.write === 'copy-then-famd') await famdOwners.keepCopy(asked, { writing: true })
+  if (asked?.row.write === 'blocked' || asked?.row.write === 'refused') throw blockedInk(asked)
+  await ofThisNote?.()
+  if (asked?.row.write === 'copy-then-famd') await famdOwners.keepCopy(asked, { writing: true })
   return asked
 }
 const inkChanged = async (asked) => {
@@ -4383,9 +4385,9 @@ async function syncedTextWritten(notePath) {
   if (now && (now.digest === before.digest || (editOf(before, now) && !(before.marker && now.marker && before.marker !== now.marker)))) inkVersions.noteWritten(before.file.target, before.file, now)
 }
 
-/** The note at this path as its files are. `onText`: gets its text as it is in the file. */
-async function inkNoteNow(notePath, onText) {
-  const [note, source] = [await noteFacts(notePath, onText), await readNoteInkFile(notePath)]
+/** The note at this path as its files are. `facts`: what is known of its text already. */
+async function inkNoteNow(notePath, facts = noteFacts(notePath)) {
+  const [note, source] = [await facts, await readNoteInkFile(notePath)]
   const page = source ? parseFamd(source, { unpack: false }) : null
   const ink = page?.payload?.ink ?? null
   return { note, ink, made: ink?.createdAt, inkMark: page && inkMarkOf(page.markdown ?? ''), source }
@@ -4415,6 +4417,13 @@ async function assertInkNote(notePath, base, late, board) {
   const { verdict, waits } = await judgeInkNote(notePath, base, late)
   if (verdict === 'other') throw anotherNoteError(path.basename(notePath))
   if (verdict === 'unsure') throw unsureNoteError(path.basename(notePath), waits ? 'NOTE_WAITS' : undefined)
+}
+
+/** The same before a save has touched any file. The page the file holds as this window wrote or read it needs no look. */
+async function assertInkPage(notePath, { inkBase, late, pageKey }) {
+  const { target } = await noteInkFile(notePath)
+  const known = target && inkVersions.get(inkBase, target)
+  if (known && !(known.identity && sameFileIdentity(known.identity, await famdFileState(target)))) await assertInkNote(notePath, inkBase, late, typeof pageKey === 'string')
 }
 
 /** File and content of a version that was kept -> its copy. */
@@ -8215,7 +8224,7 @@ function registerIpcHandlers() {
     // Before the record of the drawing: where the file is not certainly this note's or PDF's, nothing of it is written.
     if (typeof payload.noteRelativePath === 'string' && payload.noteRelativePath.trim()) {
       const notePath = normalizeRelativePath(payload.noteRelativePath).split(path.sep).join('/')
-      await beforeInkChange(notePath)
+      await beforeInkChange(notePath, undefined, () => assertInkPage(notePath, payload))
       await keepPdfFrame(notePath)
     }
     if (png) await queueFileWrite(imagePath, async () => atomicWrite(imagePath, png, { mode: 0o600 }))
@@ -8393,6 +8402,7 @@ function registerIpcHandlers() {
       throw new Error('Die leeren PDF-Seiten sind ungültig.')
     }
     // Side pages without a frame of the PDF would stand for the old one. They are the PDF's also where `X.famd` is not.
+    if (framesNotKept.has(notePath)) await assertInkNote(notePath, of?.inkBase, of?.late === true, true)
     await keepPdfFrame(notePath).catch((error) => { if (error?.code !== 'famd-owner') throw error })
     // The conversion holds the PDF while it takes its side pages along.
     return holdingNote(notePath, async () => {
@@ -8461,8 +8471,10 @@ function registerIpcHandlers() {
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     let text = null
-    const now = await inkNoteNow(notePath, (source) => { text = noteTextFingerprint(stripFamdPayload(stripBom(source))) })
-    if (now.note && text === shown) inkVersions.noteTaken(now, Array.isArray(seen) ? seen.filter((name) => typeof name === 'string') : [])
+    const note = await noteFacts(notePath, (source) => { text = noteTextFingerprint(stripFamdPayload(stripBom(source))) })
+    // As a rule every page is on this version already: then its handwriting is not read.
+    if (!note || text !== shown || !inkVersions.knowsOlder(note)) return
+    inkVersions.noteTaken(await inkNoteNow(notePath, note), Array.isArray(seen) ? seen.filter((name) => typeof name === 'string') : [])
   })
 
   handle(IPC.readFamdInk, async (_event, relativePath) => {

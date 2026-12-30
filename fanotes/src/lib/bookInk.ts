@@ -6,7 +6,7 @@ import { inkBaseOf, noteHasInk, noteTextShown, noteWithoutInk } from './inkNote'
 import { boardNoteNow, keepInRecovery, saveBoardInk, unsavedInkWords, unsentInk, waitingPage, type ApartWhy, type BookInk, type InkWindow, type UnsentInk } from './inkStore'
 import { noteMoveTurn, notePathNow, writeNoteInk } from './noteMoves'
 import { isUnreadableInkRecord, unreadableInkDocument } from './overlayInteract'
-import { AnotherNoteError, apartWhy, isAnotherNote, UnsavedInk } from './unsavedInk'
+import { AnotherNoteError, apartWhy, isAnotherNote, UnsavedInk, wasSetAside } from './unsavedInk'
 
 type Notice = { id: number; text: string; kind: 'success' | 'error' }
 const NOTICE_MS = { success: 4_000, error: 6_500 }
@@ -39,7 +39,7 @@ export const useBookInk = (inkRef: { current: BookInk | null }) => {
       } catch (error) {
         if (!isAnotherNote(error)) throw error
         if (payload.pageKey !== undefined) others.set(payload.pageKey, apartWhy(error))
-        if (!payload.late) window.setTimeout(() => { void onOtherNote(now) }, 0)
+        if (!payload.late) window.setTimeout(() => { if (!wasSetAside(payload.pageKey)) void onOtherNote(now) }, 0)
         throw new AnotherNoteError('Unter diesem Namen liegt jetzt eine andere Notiz.', apartWhy(error))
       }
     })

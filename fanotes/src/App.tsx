@@ -211,7 +211,7 @@ import {
 import { pageStatsActivity } from './lib/accountStats'
 import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
 import { runCloseSavers, unsavedInkPages, unsavedStoryFiles } from './lib/closeSavers'
-import { AnotherNoteError, apartWhy, isAnotherNote, isUnreadNote, isUnsureNote, UnsavedInk } from './lib/unsavedInk'
+import { AnotherNoteError, apartWhy, isAnotherNote, isUnreadNote, isUnsureNote, UnsavedInk, wasSetAside } from './lib/unsavedInk'
 import { inkBaseOf, judgeInkNote, noteHasInk, noteTextShown, noteWithoutInk } from './lib/inkNote'
 import { boardNoteNow, keepInRecovery, saveBoardInk, unsavedInkWords, unsentInk, waitingPage, type ApartWhy, type BookInk, type InkWindow, type KeepsInk, type UnsentInk } from './lib/inkStore'
 import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
@@ -2887,7 +2887,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const path = activePathRef.current
         await board.flush().catch(async (error: unknown) => {
           if (!isAnotherNote(error) || !path) throw error
-          await openOtherNoteRef.current(path)
+          if (!wasSetAside(board?.pageKey)) await openOtherNoteRef.current(path)
           if (drawingDirtyRef.current && drawingBoardRef.current === board) throw error
         })
         if (drawingBoardRef.current === board) break
@@ -10430,7 +10430,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** A save has found another note under the name of its own. The board of the open one gives way to that note. */
   const metOtherNote = useCallback((payload: DrawingSavePayload, notePath: string | null, error: unknown) => {
     if (payload.pageKey !== undefined) otherNotePagesRef.current.set(payload.pageKey, apartWhy(error))
-    if (notePath && !payload.late) window.setTimeout(() => { void openOtherNoteRef.current(notePath) }, 0)
+    if (notePath && !payload.late) window.setTimeout(() => { if (!wasSetAside(payload.pageKey)) void openOtherNoteRef.current(notePath) }, 0)
   }, [])
   /** There is no note this page could be saved into. */
   const belongsNowhere = useCallback((payload: DrawingSavePayload): ApartWhy | null => otherNotePagesRef.current.get(payload.pageKey ?? '')

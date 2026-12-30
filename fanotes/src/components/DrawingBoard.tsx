@@ -257,7 +257,7 @@ import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELEC
 import { holdInk, type HeldInk } from '../lib/heldInk'
 import { isPenKeyFromList } from '../lib/penKeysFromList'
 import { beginWithoutInk } from '../lib/inkNote'
-import { isAnotherNote, newPageKey } from '../lib/unsavedInk'
+import { isAnotherNote, newPageKey, pageSetAside } from '../lib/unsavedInk'
 import type { ApartWhy } from '../lib/inkStore'
 import { holdInkClip, INK_CLIP_TYPE, inkClipOnPage, selectionAfterStep } from '../lib/inkClipboard'
 import { followPointerAngle, normalizeTurnSnap, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
@@ -1234,6 +1234,8 @@ export type DrawingBoardHandle = {
   handOver: (carry: (ink: CarriedInk<InkStroke>) => void) => void
   /** Another note has the name of this board's: gives its page away as it is, and saves nothing any more. Null: there is none. */
   setAside: () => DrawingSavePayload | null
+  /** The key of its page (DrawingSavePayload.pageKey). */
+  pageKey: string
   /** The version of its note this board stands on, null while it has something of its own. */
   inkName: () => { inkBase?: string; pageKey: string } | null
   /** The strokes on the page now, by their id in the live document. Null: the page is not in one (yet), or something is still being drawn. */
@@ -8435,6 +8437,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (action === 'eraser' || (button && action !== 'ink')) return 'none'
         if (!button && shouldRejectNonPenInk(effectivePointerType(event), settings.penOnly)) return 'pass'
         if (!plain || shouldIgnoreUnmappedPointerAfterPen(event.pointerType, lastPenContactRef.current, now, Boolean(button))) return 'none'
+        // As in `handlePointerDown`: the handwriting under this name belongs to the PDF or another note.
+        if (inkRefused(notePath)) return 'none'
         // For the hand beside it: the board that comes does not know of this pen.
         if (event.pointerType === 'pen') lastPenContactRef.current = lastPenNearRef.current = now
         return 'ink'
@@ -8480,6 +8484,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         inkRevisionRef.current += 1
         revisionRef.current += 1
         dirtyRef.current = true
+        // The user drew it: without this the save has nothing to write once the file is another's (`saveDrawing`), and the stroke is gone.
+        pageEditedRef.current = true
         if (!room) return late
         // As `setPageExtent` does it, for a page that is on no screen any more.
         const to = { width: Math.min(MAX_SOURCE_WIDTH, room.w), height: Math.min(MAX_SOURCE_HEIGHT, room.h), padX: room.padX, padY: room.padY }
@@ -11396,9 +11402,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
       held.end()
     },
+    pageKey,
     setAside: () => {
       const page = !inkLoadBlocksSave() && inkPagePersists(strokesRef.current.length, inkRecordExists()) ? drawingPayload() : null
       handedOverRef.current = () => undefined
+      pageSetAside(pageKey)
       window.clearTimeout(externalInkTimerRef.current)
       if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
       setDirty(false)

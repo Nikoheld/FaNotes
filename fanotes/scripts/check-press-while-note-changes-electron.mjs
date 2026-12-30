@@ -41,8 +41,10 @@
 //   title-ink, title-ink-draw, title-bare, title-replaced   both notes have nothing but their title, as the app makes them
 //   below-bare, below-ink, beside-pdf   strokes below a short sheet: the page grows; beside a PDF, which cannot: kept apart
 //   bare-ext-text, bare-sync-text, bare-typed, ink-ext-text, open-ext-ink, open-ext-bare, open-sync-bare   the text of the open note changes: still the same note
-//   open-textonly, open-bare, name-late, name-missing   nobody can say (yet) whether it is the same note: nothing is written into it
+//   open-textonly, open-bare, textonly-gap, textonly-open, name-late, name-missing   nobody can say (yet) whether it is the same note: nothing is written into it
 //   book-plain, book-replaced, book-bare, the same as pane-book-…, book-hung   the subject book in its window and beside the note
+//   owner-gap, owner-quit, owner-press, owner-other, owner-unclear, owner-frame, owner-frame-side, owner-copy, owner-lock, owner-unread, owner-unread-other
+//              a PDF and the note have one name, and the handwriting file is not (certainly) the one's (docs/FANOTE_FORMAT.md 11.6)
 //   real-sync  the real sync server and a second device
 // CASE=md,half runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
@@ -699,14 +701,17 @@ for (const how of ['replaced', 'replaced-closed', 'replaced-gone']) await run(ho
   const arriving = path.join(at.profile.temporary, 'arriving')
   fs.writeFileSync(arriving, bytes)
   // With its tab closed nobody in the window is told of the other note.
-  if (how !== 'replaced-closed') await at.during(at.choose, 'Feder', { when: 'late' })
-  else await at.during(() => { setTimeout(() => document.querySelector('.note-tab.active .note-tab-close, .note-tab.active button[aria-label*="schließen"]').click(), 0) }, null, { when: 'late' })
+  const lift = how !== 'replaced-closed' ? await at.during(at.choose, 'Feder', { when: 'late', lift: false })
+    : await at.during(() => { setTimeout(() => document.querySelector('.note-tab.active .note-tab-close, .note-tab.active button[aria-label*="schließen"]').click(), 0) }, null, { when: 'late', lift: false })
+  // The pen is still down: nothing of the stroke can be saved before the files change, however slow the computer is.
+  if (how !== 'replaced-gone') { fs.renameSync(arriving, at.inVault('Heft.fanote')); await lift() }
   // The old file is gone for a while first: the stroke cannot be saved then, and is tried again when the other note is there.
-  if (how === 'replaced-gone') {
+  else {
     fs.rmSync(at.inVault('Heft.fanote'))
+    await lift()
     ok('replaced-gone: (its save fails first)', await at.says(/„Heft“ ist noch nicht gespeichert/u, 15_000), JSON.stringify(await at.said()))
+    fs.renameSync(arriving, at.inVault('Heft.fanote'))
   }
-  fs.renameSync(arriving, at.inVault('Heft.fanote'))
   const spot = await at.place(6)
   await at.pen('mousePressed', spot)
   for (let step = 0; step < 60; step += 1) { await at.pen('mouseMoved', { x: spot.x + step, y: spot.y }); await sleep(35) }
@@ -1304,6 +1309,26 @@ for (const how of ['open-textonly', 'open-bare']) await run(how, async (at) => {
   ok(`${how}: the question at closing says why`, Object.values(WHY).some((one) => end.question.includes(one)), end.question)
   ok(`${how}: the old page comes back whole, as one copy`, same(copiesOf(end.files, stem).map((list) => list.length), [mine]) && same(end.files[`${stem}.famd`] ?? [], now[`${stem}.famd`] ?? []), text(end.files))
 })
+/** The first stroke of a note is not saved yet, and another note that is only text gets the name while the tab is open: its text is taken in, the stroke never goes in. */
+for (const how of ['textonly-gap', 'textonly-open']) await run(how, async (at) => {
+  await at.open('Feder'); await at.mode('Stift')
+  await at.open('Leer'); await at.mode('Stift'); await at.ready()
+  if (how === 'textonly-gap') await waits(at, 'Leer', 2, { gap: true })
+  else { at.disk({ fail: true }); await at.draw(2); ok('textonly-open: (its save fails)', await at.says(/nicht automatisch gespeichert/u), text(await at.said())) }
+  swap(at, 'Leer', { text: '# Leer\n\nEine ganz andere Notiz.\n', strokes: [] })
+  // The tab has the new text by then.
+  await sleep(3000)
+  at.disk(null)
+  ok(`${how}: it is said that the page is kept`, await at.says(KEPT('Leer'), 60_000), text([await found(at), await at.said()]))
+  await sleep(1500)
+  ok(`${how}: the other note has nothing of it`, !(await found(at))['Leer.famd'], text(await found(at)))
+  // What is written on that note now is its own.
+  if (how === 'textonly-gap') await goTo(at, 'Leer')
+  await at.ready(); await at.draw(5)
+  ok(`${how}: a stroke on that note is in its file`, await at.comes('Leer', 1, 12_000), text([await found(at), await at.said()]))
+  const end = await endAndRestore(at)
+  ok(`${how}: the next start makes a copy with the old stroke`, end.asked && same(copiesOf(end.files, 'Leer').map((list) => list.length), [1]) && end.files['Leer.famd']?.length === 1, text(end))
+})
 /** What tells the note from others cannot be read as it is opened. `late`: a moment later it can. `missing`: never, and another note takes the name. */
 for (const how of ['name-late', 'name-missing']) await run(how, async (at) => {
   await at.open('Feder'); await at.mode('Stift'); await at.ready()
@@ -1327,6 +1352,169 @@ for (const how of ['name-late', 'name-missing']) await run(how, async (at) => {
   ok('name-missing: it is said that the stroke is not in the note', (await at.said()).some((one) => /„Leer“/u.test(one)), text(await at.said()))
   const end = await endAndRestore(at)
   ok('name-missing: closing asks, and the stroke comes back as a copy', end.asked && same(copiesOf(end.files, 'Leer').map((list) => list.length), [1]) && same(end.files['Leer.famd'], [800]), text(end))
+})
+
+/**
+ * A PDF of the note's name and its handwriting arrive: `X.famd` is the PDF's now. `sure: false`: nobody can say whose it is.
+ * Whose the file is comes first (electron/famdOwner.mjs), then whether the strokes were made on the note that is there.
+ */
+const pdfComes = (at, stem, { sure = true } = {}) => {
+  const page = ink(stem)
+  arrives(at, `${stem}.pdf`, makePdf(['[0 0 595 842]'], stem))
+  arrives(at, `${stem}.famd`, serializeFamd('', { ...page, updatedAt: NEWER, ...(sure ? { pdfFrame: 2 } : {}), ink: { ...page.ink, createdAt: NEWER, updatedAt: NEWER, strokes: [line('des-pdfs', 0.8)], ...(sure ? { pdfLayout: { column: 700, top: 24, gap: 18, border: 1 } } : {}) } }))
+  return fs.readFileSync(at.inVault(`${stem}.famd`))
+}
+const unchanged = (at, name, bytes) => fs.existsSync(at.inVault(name)) && fs.readFileSync(at.inVault(name)).equals(bytes)
+const conflicts = (at, stem) => fs.readdirSync(at.profile.vault).filter((name) => name.startsWith(`${stem} (Konflikt`))
+const NOT_SAVED = (stem) => new RegExp(`„${stem}“ ist noch nicht gespeichert`, 'u')
+/** The PDF gets a name of its own in the app, and takes its handwriting along. */
+const pdfMoves = (at, stem) => at.page().evaluate(async (name) => { await window.fanotes.renameEntry(`${name}.pdf`, 'Papier.pdf') }, stem)
+/** The answer changes in the very moment of the stroke: the window learns it between the press and the save. It is said, and it is kept until the note may be written on. */
+for (const how of ['owner-gap', 'owner-quit', 'owner-other']) await run(how, async (at) => {
+  if (how === 'owner-gap') {
+    // The PDF is there already and the note may be written on: the window knows of both, so it hears at the press that its handwriting has come.
+    arrives(at, 'Leer.pdf', makePdf(['[0 0 595 842]'], 'Leer'))
+    await until(() => at.page().evaluate(async () => (await window.fanotes.famdOwner('Leer.md'))?.outcome === 'note'), 'the app sees the PDF', 15_000)
+  }
+  await at.open('Feder'); await at.mode('Stift')
+  await at.open('Leer'); await at.mode('Stift'); await at.ready()
+  const spot = await at.place(2)
+  let theirs = null
+  const lift = () => at.pen('mouseReleased', { x: spot.x + 64, y: spot.y })
+  // `owner-gap`: the pen stays down until the window has heard it. Were the stroke not known as the user's own, its page would count as saved then.
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => { theirs = pdfComes(at, 'Leer'); return how === 'owner-gap' ? Promise.all([at.pen('mousePressed', spot), ...Array.from({ length: 8 }, (_, step) => at.pen('mouseMoved', { x: spot.x + (step + 1) * 8, y: spot.y }))]) : quick(at, spot) } })
+  if (how === 'owner-gap') { for (let step = 0; step < 15; step += 1) { await sleep(100); await at.pen('mouseMoved', { x: spot.x + 64 + step % 2, y: spot.y }) } await lift() }
+  ok(`${how}: it is said that the stroke is not saved`, await at.says(NOT_SAVED('Leer'), 12_000), text([await found(at), await at.said()]))
+  ok(`${how}: the handwriting of the PDF keeps every byte`, unchanged(at, 'Leer.famd', theirs))
+  if (how === 'owner-other') {
+    arrives(at, 'Leer.md', '# Leer\n\nEine ganz andere Notiz.\n')
+    await sleep(12_000)
+    ok('owner-other: while the file is not the note\'s nothing is decided about the stroke', !(await at.said()).some((one) => KEPT('Leer').test(one)) && unchanged(at, 'Leer.famd', theirs), text(await at.said()))
+  }
+  if (how === 'owner-quit') {
+    const first = await endAndRestore(at)
+    ok('owner-quit: closing asks, and the next start offers the stroke', first.asked && first.question.includes('Leer') && first.offered, text(first))
+    ok('owner-quit: it is not put into the file of the PDF', unchanged(at, 'Leer.famd', theirs))
+  }
+  await pdfMoves(at, 'Leer')
+  if (how === 'owner-other') {
+    ok('owner-other: then it is another note, and the stroke is kept for a copy', await at.says(KEPT('Leer'), 60_000), text([await found(at), await at.said()]))
+    ok('owner-other: that note has nothing of it', !(await found(at))['Leer.famd'], text(await found(at)))
+    const end = await endAndRestore(at)
+    ok('owner-other: which the next start makes', same(copiesOf(end.files, 'Leer').map((list) => list.length), [1]) && !end.files['Leer.famd'] && unchanged(at, 'Papier.famd', theirs), text(end))
+    return
+  }
+  if (how === 'owner-quit') {
+    const again = await endAndRestore(at)
+    ok('owner-quit: still there at the start after that', again.offered, text(again))
+  }
+  ok(`${how}: once the PDF has its own name the stroke is in the note, once`, await at.comes('Leer', 1, 45_000) && !copiesOf(await found(at), 'Leer').length, text([await found(at), await at.said()]))
+  ok(`${how}: and the PDF has its own handwriting`, unchanged(at, 'Papier.famd', theirs))
+})
+/** The app knows already that this note cannot be written on: the stroke is not begun, as on an open board, and one sentence says why. */
+await run('owner-press', async (at) => {
+  const theirs = pdfComes(at, 'Leer')
+  await until(() => at.page().evaluate(async () => (await window.fanotes.famdOwner('Leer.md'))?.says), 'the app sees the PDF', 15_000)
+  await at.open('Feder'); await at.mode('Stift')
+  await at.open('Leer'); await at.mode('Stift'); await at.ready()
+  const spot = await at.place(2)
+  await sleep(1000)
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => quick(at, spot) })
+  ok('owner-press: the sentence says why', await at.says(/gehört zu ihm/u, 5000), text(await at.said()))
+  await sleep(8000)
+  ok('owner-press: no stroke waits that could never be saved', !(await at.said()).some((one) => NOT_SAVED('Leer').test(one)), text(await at.said()))
+  ok('owner-press: nobody has it', unchanged(at, 'Leer.famd', theirs) && (await at.strokes('Feder')).length === 1, text(await found(at)))
+  const end = await endAndRestore(at)
+  ok('owner-press: closing asks nothing', !end.asked && !end.offered, text(end))
+})
+/** Another note has the name, and whose its handwriting is nobody can say: a save would keep a conflict copy first. For strokes that never go in there is none. */
+await run('owner-unclear', async (at) => {
+  const number = await at.begin()
+  await waits(at, 'Heft', 2)
+  const theirs = pdfComes(at, 'Heft', { sure: false })
+  arrives(at, 'Heft.md', '# Heft\n\nEine ganz andere Notiz.\n\n<!-- fanotes-ink:heft-9 -->\n')
+  at.disk(null)
+  ok('owner-unclear: it is said that the page is kept', await at.says(KEPT('Heft'), 60_000), text([await found(at), await at.said()]))
+  ok('owner-unclear: the other handwriting keeps every byte, and no copy of it is made', unchanged(at, 'Heft.famd', theirs) && !conflicts(at, 'Heft').length, fs.readdirSync(at.profile.vault).join())
+  const end = await endAndRestore(at)
+  ok('owner-unclear: the old page comes back whole, as one copy', same(copiesOf(end.files, 'Heft').map((list) => list.length), [number + 1]) && unchanged(at, 'Heft.famd', theirs), text(end))
+})
+/** The first stroke on a turned PDF writes the frame of its page as well: not into the file of another PDF. `side`: a stroke on a blank page beside it. */
+for (const how of ['owner-frame', 'owner-frame-side']) await run(how, async (at) => {
+  arrives(at, 'Blatt.pdf', makePdf(['[0 0 595 842] /Rotate 90'], 'Blatt'))
+  await at.open('Feder'); await at.mode('Stift')
+  await at.open('Blatt')
+  let spot = null
+  // The app is told the frame of a turned PDF while it is open with the keyboard.
+  await at.mode('Tastatur'); await sleep(1500)
+  if (how === 'owner-frame-side') {
+    if (!await at.page().locator('.pdf-note-tools button[aria-label="Leere Seiten daneben"]').count()) {
+      await at.page().locator('.pdf-note-more button, button.pdf-note-more').first().click()
+      await at.page().locator('.ftb-row', { hasText: 'Leere Seiten daneben' }).first().click()
+    } else await at.page().locator('.pdf-note-tools button[aria-label="Leere Seiten daneben"]').first().click()
+    await at.page().locator('[data-pdf-side-page]').first().waitFor()
+  }
+  await at.mode('Stift'); await at.ready()
+  if (how === 'owner-frame-side') { const box = await at.page().locator('[data-pdf-side-page]').first().boundingBox(); spot = { x: Math.round(box.x + box.width * 0.3), y: Math.round(box.y + 260) } }
+  spot ??= await at.place(2)
+  // Before the first save: that one writes the frame.
+  await at.during(at.choose, 'Feder', { when: 'late', press: () => { swap(at, 'Blatt', { pdf: makePdf(['[0 0 595 842]'], 'Ein anderes Blatt'), strokes: [] }); return quick(at, spot) } })
+  ok(`${how}: it is said that the page is kept`, await at.says(KEPT('Blatt'), 60_000), text(await at.said()))
+  ok(`${how}: nothing is written for the other PDF`, !fs.existsSync(at.inVault('Blatt.famd')) && !fs.existsSync(at.inVault('.fanotes/pdf-side/Blatt.pdf.famd')), fs.readdirSync(at.profile.vault).join())
+  await endAndRestore(at)
+})
+/** Nobody can say whose the handwriting is, and the note is the one it was: strokes made in the gap go in, after one copy of what was there. */
+await run('owner-copy', async (at) => {
+  const before = pdfComes(at, 'Heft', { sure: false })
+  await until(() => at.page().evaluate(async () => (await window.fanotes.readFamdInk('Heft.md'))?.drawingJson.includes('des-pdfs') || (await window.fanotes.famdOwner('Heft.md'))?.outcome === 'unclear'), 'the app sees the PDF', 15_000)
+  await at.open('Feder'); await at.mode('Stift')
+  await at.open('Heft'); await at.mode('Stift'); await at.ready()
+  const number = (await at.strokes('Heft')).length
+  for (const [round, target] of ['Feder', 'Text', 'Feder'].entries()) {
+    await at.during(at.choose, target, { when: 'late', row: 2 + round * 2 })
+    ok(`owner-copy: stroke ${round + 1} is in the note within 3 s`, await at.comes('Heft', number + round + 1, IN_TIME), text([await found(at), await at.said()]))
+    await at.open('Heft'); await at.ready()
+  }
+  ok('owner-copy: one copy has what was there before, however many strokes follow', conflicts(at, 'Heft').length === 1 && unchanged(at, conflicts(at, 'Heft')[0], before), conflicts(at, 'Heft').join())
+  ok('owner-copy: nothing is said', !(await at.said()).some((one) => WAITS.test(one) || KEPT('Heft').test(one)), text(await at.said()))
+})
+/** Another copy of the very same PDF, with somebody else's handwriting, comes between the first look and the write: asked again under the lock of the file. */
+await run('owner-lock', async (at) => {
+  const number = await at.begin('Blatt')
+  const pdf = fs.readFileSync(at.inVault('Blatt.pdf'))
+  at.disk({ delay: true, only: 'record' })
+  await at.during(at.choose, 'Feder', { when: 'late', row: 2 })
+  await until(() => { try { return /\.json/u.test(fs.readFileSync(path.join(at.profile.configHome, 'ink-held.log'), 'utf8')) } catch { return false } }, 'the save is past its first look', 10_000)
+  swap(at, 'Blatt', { pdf })
+  at.disk(null)
+  ok('owner-lock: it is said that the page is kept', await at.says(KEPT('Blatt'), 60_000), text([await found(at), await at.said()]))
+  ok('owner-lock: the other handwriting stays as it is', same((await found(at))['Blatt.famd'], [800]), text(await found(at)))
+  const end = await endAndRestore(at)
+  ok('owner-lock: the old page comes back whole, as one copy', same(copiesOf(end.files, 'Blatt').map((list) => list.length), [number + 1]), text(end))
+})
+/** The handwriting file cannot be read for a while: that says nothing about the note. `other`: another note has its name by then. */
+for (const how of ['owner-unread', 'owner-unread-other']) await run(how, async (at) => {
+  if (process.getuid?.() === 0) throw new Error('this case needs a user whom a file can refuse')
+  const other = how === 'owner-unread-other'
+  const number = await at.begin()
+  await waits(at, 'Heft', 2)
+  if (other) swap(at, 'Heft')
+  const bytes = fs.readFileSync(at.inVault('Heft.famd'))
+  fs.chmodSync(at.inVault('Heft.famd'), 0o000)
+  at.disk(null)
+  await sleep(9000)
+  await goTo(at, 'Heft'); await sleep(3000); await goTo(at, 'Feder'); await sleep(5000)
+  ok(`${how}: nothing is decided about the page while the file cannot be read`, !(await at.said()).some((one) => KEPT('Heft').test(one)), text(await at.said()))
+  fs.chmodSync(at.inVault('Heft.famd'), 0o600)
+  ok(`${how}: and nothing was written`, unchanged(at, 'Heft.famd', bytes))
+  if (!other) {
+    ok('owner-unread: then the stroke is in its note, once', await at.comes('Heft', number + 1, 45_000) && !copiesOf(await found(at), 'Heft').length, text([await found(at), await at.said()]))
+    return
+  }
+  ok('owner-unread-other: then the page is kept', await at.says(KEPT('Heft'), 60_000), text(await at.said()))
+  ok('owner-unread-other: and the other note has its own stroke only', same((await found(at))['Heft.famd'], [800]), text(await found(at)))
+  const end = await endAndRestore(at)
+  ok('owner-unread-other: the old page comes back whole, as one copy', same(copiesOf(end.files, 'Heft').map((list) => list.length), [number + 1]), text(end))
 })
 
 /** A book in a window of its own (`book`) or beside the note (`pane-book`) has the rules of any board. */
@@ -1375,7 +1563,7 @@ const closeBook = async (at, book) => {
   await at.page().evaluate(() => { void window.fanotes.closeSubjectBookPopout() })
   const asked = await Promise.race([book.window.locator(DIALOG).first().waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false), until(() => book.window.isClosed(), 'closed', 15_000).then(() => false, () => false)])
   const question = asked ? (await book.window.locator(DIALOG).first().innerText()).replace(/\s+/gu, ' ') : ''
-  if (asked) await book.window.locator(DIALOG).first().getByRole('button', { name: /^Ohne Speichern/u }).click()
+  if (asked) await book.window.locator(DIALOG).first().getByRole('button', { name: /^Ohne Speichern/u }).click().catch(() => undefined)
   await until(() => book.window.isClosed(), 'the window of the book is closed', 20_000)
   return question
 }
@@ -1404,7 +1592,7 @@ for (const pane of [false, true]) for (const kind of ['plain', 'replaced', 'bare
   if (!pane) { const question = await closeBook(at, book); ok(`${how}: its window asks before it closes, and says why`, question.includes('Blatt') && reason(question), question) }
   const end = await endAndRestore(at)
   if (pane) ok(`${how}: closing the app asks, and says why`, end.question.includes('Blatt') && reason(end.question), end.question)
-  ok(`${how}: the next start brings the page back whole, as one copy`, end.offered && same(copiesOf(end.files, stem).map((list) => list.length), [mine]) && same(end.files[`${stem}.famd`], [800]), text(end))
+  ok(`${how}: the next start brings the page back whole, as one copy`, end.offered && same(copiesOf(end.files, stem).map((list) => list.length), [mine]) && same(end.files[`${stem}.famd`], [800]), text([end.offered, end.files, end.question]))
 })
 /** The window of the book hangs as it is closed, while the main window has a page of its own that is kept. */
 await run('book-hung', async (at) => {

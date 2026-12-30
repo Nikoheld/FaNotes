@@ -4,7 +4,7 @@ import { DrawingBoard } from './DrawingBoard'
 import type { DrawingBoardHandle, DrawingBoardProps, DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
 import { registerCloseSaver } from '../lib/closeSavers'
 import { splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
-import { isAnotherNote } from '../lib/unsavedInk'
+import { isAnotherNote, wasSetAside } from '../lib/unsavedInk'
 import { externalInkRetryDelay } from '../lib/inkExternalReload'
 import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
@@ -70,10 +70,13 @@ export function SplitInkEditor({
     let last: Promise<unknown> = Promise.resolve()
     const flush = () => {
       const run = last.then(async () => {
-        if (!unsaved()) return
-        try { await boardRef.current?.flush() } catch (error) {
-          if (!isAnotherNote(error)) throw error
-          await otherNoteRef.current()
+        for (let round = 0; round < 4 && unsaved(); round += 1) {
+          const board = boardRef.current
+          try { await board?.flush(); return } catch (error) {
+            if (!isAnotherNote(error)) throw error
+            // It has given way already: the next one has strokes of its own.
+            if (!wasSetAside(board?.pageKey)) { await otherNoteRef.current(); return }
+          }
         }
       })
       last = run.catch(() => undefined)

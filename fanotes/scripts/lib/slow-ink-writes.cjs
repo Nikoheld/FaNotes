@@ -5,6 +5,7 @@
 // `{ gone: 'words' }`: only once a `.md` without these words was written since the order came: the ink of the step that takes them
 // out, never that of a save the step itself waits for.
 // Each write that fails is named in `ink-failed.log`, each one that waits in `ink-held.log`: a check that orders one looks there whether it came. The text of a `.md` note is written as always. `{ read }`: a page the window asks for while a note is open comes that many ms later (electron-test-stub.cjs does that part, and `{ boxes }` for text boxes).
+// `{ only: 'record' }`: only the record of the drawing library, which a save writes before it asks for the lock of the note.
 // `{ names: 'fail' }`: what tells a note from others cannot be read.
 // A file in the vault gets its name in a thread of its own (electron/replace-read-worker.cjs), every other one in the main thread:
 // both are held here, and what they have to know of each other is in files.
@@ -31,6 +32,7 @@ if (process.env.FANOTES_TEST_INK_WRITES === '1' && process.versions.electron && 
     }
     let now = /\.famd$|[\\/]assets[\\/][^\\/]+\.json$/u.test(to) ? order() : null
     if (/\.fanote$/u.test(to) && order()?.archive) now = order()
+    if (now?.only === 'record' && !/\.json$/u.test(to)) now = null
     const held = now?.delay === true
     if (now?.delay || now?.after) fs.appendFileSync(at('ink-held.log'), `${path.basename(to)}\n`)
     for (const end = Date.now() + (now?.most ?? 25_000); now?.delay === true && order()?.delay === true && Date.now() < end;) yield 20

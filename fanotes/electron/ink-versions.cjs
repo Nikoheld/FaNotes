@@ -90,6 +90,8 @@ function createInkVersions({ maxCount = 24, maxChars = 48 * 1024 * 1024 } = {}) 
         if (fits && (names.has(name) || editOf(was, note))) version.note = { made: was.made, ...note }
       }
     },
+    /** Whether a page is known on another version of this note than `note`. */
+    knowsOlder: (note) => all().some((version) => version.note?.file?.target === note.file.target && !sameFileIdentity(version.note.file, note.file)),
     /** `''`: the board started without a page. Undefined only when the window says nothing at all. */
     get(name, target) {
       if (name === '' || bare.has(name)) return { source: '', identity: null }
