@@ -1594,8 +1594,8 @@ shared: nobody can say that the handwriting is not the other one's.
 (statistics stay on the device): `X.famd` keeps its bytes, so a save does not change the answer. Before the first change
 of `X.famd` by the user (a stroke, the eraser, a box, a mark), before the note is renamed, moved, deleted or trashed, and
 before the PDF is renamed or moved away (also by the button below), the file is kept byte for byte as a conflict copy
-(only when `X.pdf` is here or pending and the file holds marks: handwriting, boxes, highlights, also those in its text
-part, annotations or links). The copy is `X (Konflikt <hash>).famd`, `<hash>` the first 8 hex digits of the SHA-256 of
+(only when `X.pdf` is here or pending and the file holds something of a person: handwriting, boxes, highlights, also those in its
+text part, annotations, links, the line of a picture or sheet put on the page (`fanotes-worksheet:`), or typed words). The copy is `X (Konflikt <hash>).famd`, `<hash>` the first 8 hex digits of the SHA-256 of
 its bytes, so two devices make the same file and not two. A file of that name with other bytes is not written over: the
 copy then has the whole hash in its name. The copy is on disk and read back before the change; without it there is no
 change. Whatever the PDF had drawn is in the copy. After the first stroke the file holds the note's text, so the note
@@ -1609,7 +1609,8 @@ alone, the file goes along byte for byte, and its name is not converted.
 **What a note may not keep is said, never dropped.** Where a note takes no ink, everything that would go into its `X.famd` is refused
 with a sentence before it begins (a stroke, a text box, a link, a section, pasted ink, inserted handwriting), and what was begun
 before the answer changed stays on the page as not saved. Text, pictures and worksheets are stored as ever: their line in `X.md`
-(`fanotes-worksheet:`) names a file of its own and claims no `X.famd`.
+(`fanotes-worksheet:`) names a file of its own and claims no `X.famd`. On a PDF that line stands in `X.famd`, so a picture there is
+refused with the same sentence while the file is not certainly the PDF's.
 
 **Looking at a PDF writes nothing.** The frame of a PDF with turned pages (`pdfFrame`) is written with the first stroke, box
 or mark on it. Up to 2026.12.2-beta.8 the desktop wrote it on opening, also into the file of a note of that name. Such a

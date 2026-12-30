@@ -44,8 +44,9 @@ export const famdFacts = (text, payload, damaged = false) => {
     inkId: typeof ink?.id === 'string' ? ink.id : null,
     pdfLayout: Boolean(ink?.pdfLayout),
     pdfFrame: Boolean(payload?.pdfFrame),
-    // A line that names a drawing counts: the web app keeps the strokes beside the `.famd`.
-    marks: damaged || inked(ink) || inkLines(text ?? '').length > 0 || filled(payload?.textFields) || filled(payload?.annotations) || filled(payload?.noteLinks) || String(text ?? '').includes('<!-- fanotes-pdf-marks-'),
+    // A line that names a drawing counts: the web app keeps the strokes beside the `.famd`. So does the one of a picture or a sheet
+    // put on the page: it is all that says that the picture is there.
+    marks: damaged || inked(ink) || inkLines(text ?? '').length > 0 || /<!--\s*fanotes-worksheet:/u.test(String(text ?? '')) || filled(payload?.textFields) || filled(payload?.annotations) || filled(payload?.noteLinks) || String(text ?? '').includes('<!-- fanotes-pdf-marks-'),
   }
 }
 

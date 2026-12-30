@@ -202,6 +202,13 @@
    "expect": {"owner": "unclear", "step": 8, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
   },
   {
+   "name": "a PDF with a pasted picture and nothing drawn: its line is all there is",
+   "notes": [{"file": "Biologie.md", "text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}],
+   "famd": {"text": "<!-- fanotes-worksheet:bild-1 -->\n", "holds": []},
+   "pdf": "Biologie.pdf",
+   "expect": {"owner": "unclear", "step": 10, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
+  },
+  {
    "name": "note of blanks only, a file with page statistics only",
    "notes": [{"file": "Biologie.md", "text": "  \n\n"}],
    "famd": {"text": "", "holds": []},

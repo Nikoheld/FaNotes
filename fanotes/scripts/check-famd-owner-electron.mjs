@@ -6,6 +6,7 @@
 //      the conflict copy before the first stroke where nobody can say whose the file is
 //   3. backups and versions of such a note, clicked through: its text comes back, the file of the handwriting keeps every byte
 //   4. the PDF and its ink arrive while a stroke or inserted handwriting in the note is not saved yet: it says so, and the button saves it
+//   5. a PDF with pasted pictures and nothing drawn: every change by the note or the PDF keeps the file as a copy first
 // Real Electron under Xvfb, temp profile, made-up files. Needs `vite build` (dist/), xvfb-run, playwright-core.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -61,6 +62,8 @@ make('Papier', 'pdf')
 make('Heft', 'note')
 make('Weg', 'note')
 make('Offen', 'unclear')
+make('Belegt', 'note')
+fs.writeFileSync(inVault('Bilder.pdf'), pdf)
 const RESTORED = { VerlaufPdf: 'pdf', VerlaufOffen: 'unclear' }
 for (const [name, whose] of Object.entries(RESTORED)) make(name, whose)
 for (const whose of ['pdf', 'note', 'unclear']) make(`sichern-${whose}`, whose)
@@ -374,6 +377,54 @@ try {
     await until(() => bytes(`${name} (PDF).pdf`), 'own name', 8000).catch(() => {})
     ok(`${what}: the button gives the PDF its own name with its ink, and what was written is saved with the note`, await until(() => drawn(`${name}.famd`) >= 1 && old(`${name}.famd`, name) === 0, 'the ink', 30_000).then(() => true, () => false) && hash(bytes(`${name} (PDF).famd`)) === hash(LATE[name].famd), `${fs.readdirSync(profile.vault).filter((file) => file.startsWith(name)).join()}; ${drawn(`${name}.famd`)} strokes`)
   }
+
+  // ---- 5. a PDF with pasted pictures and nothing drawn -------------------------------------------------------------------
+  const paste = async (file) => {
+    await row(file).click()
+    await page.waitForFunction((title) => document.querySelector('.note-tab.active')?.textContent?.includes(title), file.replace(/\.pdf$/u, ''), { timeout: 20_000 })
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-pdf-page="1"] canvas')].some((canvas) => canvas.width > 0), null, { timeout: 30_000 })
+    await sleep(1500)
+    await page.evaluate(async () => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 240, height: 160 })
+      const draw = canvas.getContext('2d'); draw.fillStyle = '#c1121f'; draw.fillRect(0, 0, 240, 160)
+      const data = new DataTransfer()
+      data.items.add(new File([await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))], 'image.png', { type: 'image/png' }))
+      window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    })
+  }
+  const PICTURE = /<!--\s*fanotes-worksheet:[\w-]+\s*-->/u
+  await paste('Bilder.pdf')
+  await until(() => PICTURE.test(bytes('Bilder.famd')?.toString() ?? ''), 'the picture is stored', 20_000)
+  await sleep(1000)
+  const pictures = bytes('Bilder.famd')
+  ok('the case is the one meant: the picture is a line in front of the payload, and nothing is drawn', !famdOf('Bilder.famd').payload?.ink && !(famdOf('Bilder.famd').payload?.textFields ?? []).length, pictures.toString().slice(0, 200))
+  for (const what of ['schreiben', 'umbenennen', 'verschieben', 'loeschen', 'pdfname', 'malen']) {
+    fs.writeFileSync(inVault(`Bild-${what}.pdf`), pdf)
+    fs.writeFileSync(inVault(`Bild-${what}.famd`), pictures)
+    fs.writeFileSync(inVault(`Bild-${what}.md`), textOf(`Bild-${what}`))
+  }
+  for (const [what, act] of [
+    ['schreiben', async (name) => {
+      const typedOnly = await call('writeFile', `${name}.md`, `${textOf(name)}\nMehr.\n`)
+      ok('pictures only: typing in the note leaves every byte of the PDF\'s file', !typedOnly.error && bytes(`${name}.famd`).equals(pictures) && !copies(name).length, typedOnly.error)
+      return call('writeNoteTextFields', `${name}.md`, [{ id: 'new-box', page: 1, x: 0.2, y: 0.3, width: 0.3, fontSize: 16, text: 'Neu', updatedAt: 9 }])
+    }],
+    ['umbenennen', (name) => call('renameEntry', `${name}.md`, `${name}-neu.md`)],
+    ['verschieben', (name) => call('moveEntry', `${name}.md`, 'Ordner')],
+    ['loeschen', (name) => call('trashEntry', `${name}.md`)],
+    ['pdfname', (name) => call('renameEntry', `${name}.pdf`, `${name}-neu.pdf`)],
+    ['malen', async (name) => { await open(`${name}.md`); await stroke(); await until(() => drawn(`${name}.famd`) === 1, 'the stroke', 20_000); return {} }],
+  ]) {
+    const name = `Bild-${what}`
+    const done = await act(name)
+    const kept = copies(name)
+    ok(`pictures only, ${what}: the file is kept as a copy first, byte for byte`, !done.error && kept.length === 1 && bytes(kept[0]).equals(pictures), `${done.error ?? ''} ${kept.join()}`)
+  }
+  // The other way round: the name's file is the note's, so the PDF cannot take a picture. It says so, and shows none.
+  await paste('Belegt.pdf')
+  ok('a picture on a PDF whose name a note has: it says why', await until(async () => (await toasts()).includes('Darum lässt sich auf diesem PDF nicht schreiben'), 'the sentence', 8000).then(() => true, () => false), (await toasts()).slice(0, 300))
+  await shot('picture-refused')
+  ok('and none stands on the page; the note\'s file keeps every byte', await page.locator('.worksheet-page').count() === 0 && untouched('Belegt.famd'), String(await page.locator('.worksheet-page').count()))
 
   const before = Object.fromEntries(['Papier.famd', 'Blatt.famd', 'Heft.famd', 'Weg.famd', 'Offen.famd'].map((name) => [name, ids(name).join()]))
   await quit(app, page)

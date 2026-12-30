@@ -61,6 +61,14 @@ for (const kind of CLOSED) for (const what of ['schreiben', 'umbenennen', 'versc
 }
 for (const whose of WHOSE) make(`statistik-${whose}`, whose)
 for (const kind of CLOSED) files[`Kopie von ${kind}.md`] = '# Kopie\n'
+// A PDF with a pasted picture and nothing drawn: its line in front of the payload is all there is.
+const PICTURE = '<!-- fanotes-worksheet:bild-1 -->\n'
+for (const what of ['schreiben', 'umbenennen', 'verschieben', 'loeschen', 'pdfname']) {
+  const name = `bild-${what}`
+  files[`${name}.md`] = textOf(name)
+  files[`${name}.famd`] = serializeFamd(PICTURE, { ...emptyFamdPayload(), updatedAt: AT })
+  pdfs.push(`${name}.pdf`)
+}
 const original = { ...files }
 const stored = () => page.evaluate(async () => {
   const out = { files: {}, pdfs: [] }
@@ -139,6 +147,19 @@ try {
       const again = await stored()
       ok(`undo, ${whose}: everything is back as it was`, !back.error && again.pdfs.includes(`${name}.pdf`) && again.files[`${name}.famd`] === original[`${name}.famd`], back.error)
     }
+  }
+  // Only a picture on the PDF: a copy before each change, by either side.
+  for (const [what, act] of [
+    ['schreiben', async (name) => { const text = await call('writeFile', `${name}.md`, `${textOf(name)}\nMehr.\n`); const same = (await stored()).files[`${name}.famd`] === original[`${name}.famd`]; ok('picture only: typing in the note leaves the file alone', !text.error && same, text.error); return call('writeNoteTextFields', `${name}.md`, [box]) }],
+    ['umbenennen', (name) => call('renameEntry', `${name}.md`, `${name}-neu.md`)],
+    ['verschieben', (name) => call('moveEntry', `${name}.md`, 'Ordner')],
+    ['loeschen', (name) => call('trashEntry', `${name}.md`)],
+    ['pdfname', (name) => call('renameEntry', `${name}.pdf`, `${name}-neu.pdf`)],
+  ]) {
+    const name = `bild-${what}`
+    const done = await act(name)
+    const kept = Object.entries((await stored()).files).filter(([file]) => file.startsWith(`${name} (Konflikt`))
+    ok(`picture only, ${what}: the file is kept as a copy first`, !done.error && kept.length === 1 && kept[0][1] === original[`${name}.famd`], done.error ?? kept.map(([file]) => file).join())
   }
   // What went along with the note is told exactly: the sync marks nothing else as deleted (null would mean every usual companion).
   for (const [kind, act] of [['weg', (file) => call('trashEntry', file)], ['name', (file) => call('renameEntry', file, file.replace('.md', '-neu.md'))], ['ort', (file) => call('moveEntry', file, 'Ordner')]]) for (const whose of WHOSE) {

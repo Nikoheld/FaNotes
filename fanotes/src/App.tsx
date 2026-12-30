@@ -10450,6 +10450,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
 
   const importImageBytes = useCallback(async (file: File, at?: { x: number; y: number }, besideBox?: string) => {
+    // On a PDF the picture is a line of its `.famd`, which can be the note's of that name. In a note it is a line of the text.
+    if (isPdfNotePath(activePathRef.current ?? '') && inkRefused(activePathRef.current)) return
     // A picture is stored in the note format; for a file outside the vault the person decides first.
     if (!await ensureNoteFormatRef.current('picture')) return
     if (!window.fanotes.importWorksheetFromData) {

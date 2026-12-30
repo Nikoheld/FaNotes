@@ -207,7 +207,8 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
   const keepCopy = async (asked, { writing = false } = {}) => {
     const { entry, famdPath, dir } = asked
     const pdfComes = entry.pdf !== null || (entry.pending ?? []).some((name) => extensionOfName(name) === '.pdf') || saysPdf(entry.famd)
-    if (!famdPath || !entry.famd?.marks || !pdfComes) return null
+    // Words count here as well: they can be somebody's only ones (a `.famd` that was opened as a note, one of another program).
+    if (!famdPath || !(entry.famd?.marks || typedText(entry.famd?.text ?? '')) || !pdfComes) return null
     const bytes = await readBytes(famdPath)
     const hash = await sha256(bytes)
     if (own.get(famdPath) === hash) return null

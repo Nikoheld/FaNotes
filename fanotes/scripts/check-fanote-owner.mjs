@@ -73,7 +73,7 @@ const byRule = (entry) => {
 const consequences = (entry, { owner, noteSide }) => {
   const pdfHere = entry.pdf !== null
   const unreadable = (entry.unreadable ?? []).length > 0
-  const marks = Boolean(entry.famd) && (entry.famd.holds.length > 0 || entry.famd.text.includes('<!-- fanotes-pdf-marks-'))
+  const marks = Boolean(entry.famd) && (entry.famd.holds.length > 0 || /<!--\s*fanotes-(?:pdf-marks-|worksheet:)/u.test(entry.famd.text))
   const outcome = unreadable ? 'unreadable'
     : noteSide === 'note' ? 'pending-claimed'
     : owner === 'unclear' ? (againstPdf(entry) ? 'contradiction' : 'unclear')
@@ -422,6 +422,39 @@ test('the handwriting cannot be read now: the PDF keeps its name and is not shar
     for (const operation of ['rename', 'move', 'share']) await assert.rejects(owners.before(operation, 'A.pdf'), undefined, operation)
     assert.equal((await owners.before('trash', 'A.pdf')).follow, false)
     assert.deepEqual((await readdir(root)).sort(), ['A.famd', 'A.md', 'A.pdf'])
+  })
+})
+
+/** What can lie in front of the payload alone, without a stroke or box in it. */
+const BODY = {
+  'a pasted picture': [famdText({ text: '<!-- fanotes-worksheet:bild-1 -->\n', holds: [] }), true],
+  'two pictures and no payload': ['<!-- fanotes-worksheet:bild-1 -->\n<!-- fanotes-worksheet:bild-2 -->\n', true],
+  'a highlight': [famdText({ text: '<!-- fanotes-pdf-marks-v1\n{"marks":[{"id":"m1","page":1,"quote":"Kern","kind":"highlight"}]}\n-->\n', holds: [] }), true],
+  'typed words': [famdText({ text: 'Seite 3 lernen.\n', holds: [] }), true],
+  'page statistics only': [famdText({ text: '', holds: [] }), false],
+}
+test('content that lies only in the text part of a PDF\'s file: a copy before every change, and nothing is converted', async () => {
+  for (const [what, [content, counts]] of Object.entries(BODY)) await withFiles({ 'A.md': '# A\n', 'A.pdf': fakePdf(64, 1), 'A.famd': content }, async (root) => {
+    const owners = readerOf(root, {})
+    const asked = await owners.ask('A.md')
+    assert.deepEqual([asked.answer.outcome, asked.row.writeText, asked.row.write, (await owners.ask('A.pdf')).row.write], ['unclear', 'md', 'copy-then-famd', 'blocked'], what)
+    const copied = async (label) => {
+      const copies = await copiesIn(root)
+      assert.equal(copies.length, counts ? 1 : 0, label)
+      for (const copy of copies) { assert.equal(await readFile(path.join(root, copy), 'utf8'), content, label); rmSync(path.join(root, copy)) }
+      assert.equal(await readFile(path.join(root, 'A.famd'), 'utf8'), content, label)
+    }
+    await owners.keepCopy(asked, { writing: true })
+    await copied(`${what}: a stroke, box or picture in the note`)
+    for (const operation of ['rename', 'move', 'trash', 'delete']) { assert.equal((await owners.before(operation, 'A.md')).follow, true); await copied(`${what}: ${operation} of the note`) }
+    for (const operation of ['rename', 'move']) { assert.equal((await owners.before(operation, 'A.pdf')).follow, false); await copied(`${what}: ${operation} of the PDF`) }
+    for (const [operation, file] of [['trash', 'A.pdf'], ['share', 'A.pdf'], ['share', 'A.md'], ['duplicate', 'A.md']]) {
+      await owners.before(operation, file)
+      assert.deepEqual([await copiesIn(root), await readFile(path.join(root, 'A.famd'), 'utf8')], [[], content], `${what}: ${operation} of ${file} leaves the file`)
+    }
+    const { left } = await createImporter({ appVersion: 'test', deviceName: 'Testgerät', now: () => T0 + 86_400_000, settleMs: 0 }).run(root, { exclude: [] })
+    assert.ok(left.length > 0, `${what}: named as waiting`)
+    assert.deepEqual([(await readdir(root)).filter((name) => /^A/u.test(name)).sort(), await readFile(path.join(root, 'A.famd'), 'utf8')], [['A.famd', 'A.md', 'A.pdf'], content], `${what}: not converted`)
   })
 })
 
