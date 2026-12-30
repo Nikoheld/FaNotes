@@ -9521,15 +9521,21 @@ export default function App({ startupBootstrap }: AppProps) {
     flushPaperViewMemory()
     // A file that is back (a drive was plugged in again) ends the pause of its tab.
     await Promise.all(Object.keys(tabHoldsRef.current).map((path) => checkTabPathRef.current?.(path)))
+    let settings = flushSettings()
+    let savers = runCloseSavers()
+    let earlyText: Promise<boolean> | undefined
     // The step owns the board until it hands back any strokes drawn meanwhile. A slow handover is not a
     // failed save. Main asks whether to keep waiting even if the renderer hangs. Extend its timer only once.
-    let firstWait = true
     while (!sessionEnding && !await insertStepDone()) {
-      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving', waitingForInsert: firstWait }).catch(() => undefined)
-      firstWait = false
+      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving', waitingForInsert: !earlyText }).catch(() => undefined)
+      // Save writable tabs even if the step never finishes. Leave paused tabs and the board alone.
+      earlyText ??= flushPendingWrites({ keepHeld: true })
     }
-    const settings = flushSettings()
-    const savers = runCloseSavers()
+    if (earlyText) {
+      // The window was usable throughout the wait. Save the latest state after the first writes finish.
+      settings = settings.then(flushSettings)
+      savers = savers.then(runCloseSavers)
+    }
     const stepDone = !sessionEnding || await insertStepDone(1_500)
     if (!stepDone) waitNoLonger()
     const parts = { ink: true, worksheets: true, fields: true, done: false }
@@ -9543,6 +9549,7 @@ export default function App({ startupBootstrap }: AppProps) {
     await Promise.race([layers, new Promise((resolve) => { window.setTimeout(resolve, 3000) })])
     const inkFirst = parts.done
     const flushText = async () => await flushPendingWrites() || (await flushPendingWrites({ keepHeld: true }), false)
+    if (earlyText) await earlyText
     let notesSaved = await flushText()
     await layers
     if (!inkFirst) notesSaved = await flushText()

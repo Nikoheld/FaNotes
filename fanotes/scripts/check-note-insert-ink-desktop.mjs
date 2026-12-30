@@ -62,6 +62,8 @@
 //                     typed and a stroke drawn the note is also left, or FaNotes quit, while the ink is still held
 //   half-redo-slow, half-redo-hung  (.md, small) close during a redo whose ink takes longer than both close timers, or
 //                     stays held until the user chooses to wait. A stroke made while closing must reach the file.
+//   half-redo-text, half-redo-session (.md, small) while the redone page still loads, both panes and settings are saved before the step ends.
+//                     Later typing survives both a normal close and an OS session ending in the middle of the wait.
 //   boxes             (.md, small) a PDF with a text box goes in while the boxes come to the window 1.5 s late
 // NOTE_INSERT_INK=md,pdf  NOTE_INSERT_INK_CASES=key,slow  NOTE_INSERT_INK_ROUNDS=2 narrow or repeat it.
 // NOTE_INSERT_INK_PART=2/4 runs the second of four parts of the cases: desktop-flows.json has every part of every format (check-note-insert.mjs
@@ -97,7 +99,7 @@ const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
 const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'rest-undo', 'rest-redo', 'tidy-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'place-held-leave', 'place-held-quit', 'place-held-shut', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'away-folder', 'away-left', 'away-chosen', 'away-stays', 'away-append', 'away-both', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed', 'draw-quit-late', 'half-draw', 'half-type', 'half-outside', 'half-keys', 'half-fail', 'half-fail-on', 'half-switch', 'half-quit', 'half-redo-slow', 'half-redo-hung']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'rest-undo', 'rest-redo', 'tidy-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'place-held-leave', 'place-held-quit', 'place-held-shut', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'away-folder', 'away-left', 'away-chosen', 'away-stays', 'away-append', 'away-both', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed', 'draw-quit-late', 'half-draw', 'half-type', 'half-outside', 'half-keys', 'half-fail', 'half-fail-on', 'half-switch', 'half-quit', 'half-redo-slow', 'half-redo-hung', 'half-redo-text', 'half-redo-session']
 const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
@@ -825,6 +827,52 @@ const run = async (format, size) => {
           const onDisk = () => fs.readFileSync(text, 'utf8')
           if (name.startsWith('half-redo-')) {
             await history('Control+z'); await untilPut(note, 0, 'undone'); await atRest(1500)
+            if (name === 'half-redo-text' || name === 'half-redo-session') {
+              await page.locator('.file-tree__entry-button').filter({ hasText: 'Start' }).first().click({ modifiers: ['Shift'] })
+              await page.locator('.split-pane .cm-content').first().waitFor()
+              await page.locator('button[aria-label="Tastatur"]').first().click()
+              const ownLine = page.locator('.cm-line', { hasText: 'Eigener Text.' }).first()
+              await ownLine.click()
+              // Hold the step after its files and text are in place, while it still loads the links of the redone page.
+              const held = profile.dialogs + '.held-call'
+              fs.writeFileSync(profile.dialogs + '.hold-call', 'read-note-links ' + note)
+              try {
+                await history('Control+Shift+Z')
+                await until(() => fs.existsSync(held) && onDisk().includes(line), 'redo loading links', 15_000)
+                // Ordinary autosaves must not do the work of the close request.
+                await page.evaluate(() => {
+                  const timer = window.setTimeout.bind(window)
+                  window.setTimeout = (fn, ms, ...args) => timer(fn, ms === 750 || ms === 180 ? 30_000 : ms, ...args)
+                })
+                await ownLine.click(); await page.keyboard.press('End'); await page.keyboard.type(' Hier')
+                const other = ' Dort ' + note
+                await page.locator('.split-pane .cm-line').first().click(); await page.keyboard.press('End'); await page.keyboard.type(other)
+                const settings = () => JSON.parse(fs.readFileSync(path.join(profile.userData, 'config.json'), 'utf8')).settings
+                const marks = Boolean(settings().showFormattingMarks)
+                await page.keyboard.press('Control+Shift+8')
+                app.ending = true
+                await page.evaluate(() => window.fanotes.requestClose())
+                const saved = () => [onDisk().includes(' Hier'), fs.readFileSync(at('Start.md'), 'utf8').split(other).length === 2, Boolean(settings().showFormattingMarks) !== marks]
+                await until(() => saved().every(Boolean), 'text and settings while waiting', 8500).catch(() => {})
+                ok(say('both texts and settings on disk with redo still held'), saved().every(Boolean) && onDisk().split(line).length === 2 && !copies().length, JSON.stringify(saved()))
+                await ownLine.click(); await page.keyboard.press('End'); await page.keyboard.type(' Danach')
+                if (name === 'half-redo-session') {
+                  fs.appendFileSync(profile.dialogs + '.commands', 'session-end\n')
+                  await until(() => app.child.exitCode !== null, 'session end during close', 9000)
+                  await stop(app, browser); await start()
+                  if (!onDisk().includes(' Hier Danach')) {
+                    await page.locator('.unsaved-dialog button', { hasText: 'Wiederherstellen' }).first().click({ timeout: 10_000 })
+                    await until(() => onDisk().includes(' Hier Danach'), 'latest text restored')
+                  }
+                  ok(say('session end keeps typing since the last snapshot'), onDisk().split(' Hier Danach').length === 2 && onDisk().split(line).length === 2)
+                  continue
+                }
+              } finally { fs.rmSync(held, { force: true }) }
+              await until(() => app.child.exitCode !== null, 'closes after loading links', 15_000)
+              ok(say('later typing and the redone text saved once'), onDisk().split(' Hier Danach').length === 2 && onDisk().split(line).length === 2 && !copies().length, onDisk().slice(0, 80))
+              await stop(app, browser); await start()
+              continue
+            }
             const hung = name === 'half-redo-hung'
             const messages = profile.dialogs + '.messages'
             fs.rmSync(messages, { force: true })
@@ -835,13 +883,17 @@ const run = async (format, size) => {
             const from = Date.now()
             app.ending = true
             await page.evaluate(() => window.fanotes.requestClose())
-            await draw()
+            if (!hung) await draw()
             const warning = page.locator('#fanotes-unsaved-title')
             await until(async () => await warning.count() || fs.existsSync(messages) || (!hung && Date.now() - from >= 14_000), 'close while redo is held', 75_000)
             const title = await warning.count() ? await warning.innerText() : ''
             const asked = fs.existsSync(messages) ? fs.readFileSync(messages, 'utf8') : ''
             ok(say(hung ? 'a stuck redo offers to wait after a minute' : 'no question during a slow redo'),
               !title && (hung ? Date.now() - from >= 59_000 && asked.includes('Speichern dauert länger als erwartet') : !asked), title || asked)
+            if (hung && !title) {
+              await draw() // The window is usable after Keep waiting. Another close joins the same save.
+              await page.evaluate(() => window.fanotes.requestClose())
+            }
             inkWrites(null)
             if (title) await page.locator('.unsaved-dialog .primary-button').click()
             await until(() => app.child.exitCode !== null, 'closes after redo', 15_000)
