@@ -409,8 +409,10 @@ try {
   // An older version trashes the note and takes the PDF's handwriting along: here it stays with the PDF, and goes back.
   const trash = (host, engine, path, along) => { for (const file of [path, ...along]) host.files.delete(file); engine.markGone(path, along) }
   const kept = inkOf('ink-alt')
-  for (const [name, famd] of [['AltNotiz', kept], ['AltPdf', inkOf('ink-altpdf')], ['AltNach', inkOf('ink-altnach')], ['AltEigen', inkOf('ink-alteigen', words('AltEigen'), false)], ['AltAllein', inkOf('ink-altallein', undefined, false)]]) {
-    hostA.put(`S/${name}.md`, words(name)); hostA.put(`S/${name}.famd`, famd)
+  // A PDF with a pasted picture and nothing drawn, and a note with a picture of its own.
+  const picture = '<!-- fanotes-worksheet:bild-1 -->\n'
+  for (const [name, famd] of [['AltNotiz', kept], ['AltPdf', inkOf('ink-altpdf')], ['AltNach', inkOf('ink-altnach')], ['AltEigen', inkOf('ink-alteigen', words('AltEigen'), false)], ['AltAllein', inkOf('ink-altallein', undefined, false)], ['AltBild', picture], ['AltBildNotiz', `${words('AltBildNotiz')}${picture}`]]) {
+    hostA.put(`S/${name}.md`, name === 'AltBildNotiz' ? famd : words(name)); hostA.put(`S/${name}.famd`, famd)
     if (name !== 'AltAllein') hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`)
   }
   await A.syncNow()
@@ -421,6 +423,7 @@ try {
   trash(hostA, A, 'S/AltNach.md', ['S/AltNach.famd'])
   trash(hostA, A, 'S/AltEigen.md', ['S/AltEigen.famd'])
   trash(hostA, A, 'S/AltAllein.md', ['S/AltAllein.famd'])
+  for (const name of ['AltBild', 'AltBildNotiz']) trash(hostA, A, `S/${name}.md`, [`S/${name}.famd`])
   await A.syncNow()
   await B.syncNow()
   const here = (host, name) => ['md', 'famd', 'pdf'].filter((extension) => host.files.has(`S/${name}.${extension}`)).join()
@@ -428,6 +431,8 @@ try {
   assert.equal(here(hostB, 'AltPdf'), 'md', 'the PDF itself was trashed: its handwriting goes with it')
   assert.equal(here(hostB, 'AltEigen'), 'pdf', 'what is certainly the note\'s goes with the note')
   assert.equal(here(hostB, 'AltAllein'), '', 'a note without a PDF is as ever')
+  assert.equal(here(hostB, 'AltBild'), 'famd,pdf', 'the pictures stay with the PDF')
+  assert.equal(here(hostB, 'AltBildNotiz'), 'pdf', 'the pictures of the note go with the note')
   assert.equal(here(hostA, 'AltNotiz'), 'pdf', 'not sent back while the delete of the PDF may still come')
   await usual(hostB, 'S/AltNotiz.pdf', 'shown and writable meanwhile')
   // Of the third one the PDF goes a moment later.
@@ -442,8 +447,119 @@ try {
   for (const host of [hostA, hostB]) {
     assert.equal(here(host, 'AltNotiz'), 'famd,pdf', 'back on both')
     assert.equal(host.text('S/AltNotiz.famd'), kept, 'every byte')
+    assert.deepEqual([here(host, 'AltBild'), host.text('S/AltBild.famd')], ['famd,pdf', picture], 'the pictures too')
     assert.deepEqual([here(host, 'AltPdf'), here(host, 'AltNach'), here(host, 'AltEigen'), here(host, 'AltAllein')], ['md', '', 'pdf', ''])
   }
+  // The same after the older version had written the text of the note into the PDF's file, and wherever else the file is not surely
+  // the note's. Each scene is a list of steps of A; B syncs after each. '|': B's wait for the delete of the PDF runs out there.
+  const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')
+  const archiveOf = async (famd) => (await store.core.writeFanote({ kind: 'pdf', title: 'x', created: AT, modified: AT, generator: store.generatorFor('0.0.0'), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE }, entries: new Map([['document.pdf', Buffer.from('%PDF-1.4 made up')], ...(famd ? [['note.famd', Buffer.from(famd)]] : []), ['preview.pdf', store.placeholderPreviewPdf()]]) })).bytes
+  const archives = { whole: await archiveOf(kept), bare: await archiveOf(null) }
+  const typed = (name) => inkOf(`ink-${name}`, `${words(name)}\n<!-- fanotes-ink:ink-${name} -->\n`)
+  const all = (host, name) => [...host.files.keys()].filter((path) => path.startsWith(`S/${name}.`) || path.startsWith(`S/${name}-neu.`)).map((path) => path.slice(2 + name.length)).sort().join(' ')
+  const PDFS = '.famd .pdf', MOVED = '.famd .pdf -neu.famd -neu.md'
+  const sort = (list) => list.split(' ').filter(Boolean).sort().join(' ')
+  const gone = (...kinds) => (name) => { for (const kind of kinds) { hostA.files.delete(`S/${name}.${kind}`); A.markGone(`S/${name}.${kind}`, []) } }
+  const comes = (kind, from) => (name) => { hostA.put(`S/${name}-neu.${kind}`, from === 'pdf' ? `%PDF-1.4 ${name}` : from(name)) }
+  const inOneCycle = (...steps) => (name) => { for (const step of steps) step(name) }
+  const converts = (name, which = 'whole') => { hostA.put(`S/${name}.fanote`, ''); hostA.files.get(`S/${name}.fanote`).bytes = new Uint8Array(archives[which]) }
+  const convertsBare = (name) => converts(name, 'bare')
+  const onB = (step) => Object.assign(step, { onB: true })
+  const unread = (step) => Object.assign(step, { unread: true })
+  const SCENES = {
+    // The note is trashed or renamed by an older version.
+    TippWeg: [typed, [gone('md', 'famd')], PDFS],
+    TippTintenzuerst: [typed, [gone('famd'), gone('md')], PDFS],
+    TippNotizzuerst: [typed, [gone('md'), gone('famd')], PDFS],
+    TippNeuerName: [typed, [inOneCycle(comes('md', words), comes('famd', typed), gone('md', 'famd'))], MOVED],
+    TippNeuzuerst: [typed, [inOneCycle(comes('md', words), comes('famd', typed)), gone('famd'), gone('md')], MOVED],
+    TippNeuzuletzt: [typed, [gone('famd'), gone('md'), inOneCycle(comes('md', words), comes('famd', typed))], MOVED],
+    Unklar: [(name) => inkOf(`ink-${name}`, '', false), [gone('md', 'famd')], PDFS],
+    Andereworte: [(name) => inkOf(`ink-${name}`, 'Andere Worte.\n', false), [gone('md', 'famd')], PDFS],
+    Neuer: [() => 'x\n<!-- fanotes-famd:v3 chars=2 -->\n{}', [gone('md', 'famd')], PDFS],
+    // Surely the note's, and the delete of the note comes first, alone.
+    EigenNotizzuerst: [(name) => inkOf(`ink-${name}`, words(name), false), [gone('md'), gone('famd')], '.pdf'],
+    // PDF and note are taken away together.
+    BeideNotiz: [typed, [gone('md', 'famd'), gone('pdf')], ''],
+    BeidePdf: [typed, [gone('pdf', 'famd'), gone('md')], ''],
+    BeidePauseNotiz: [typed, [gone('md', 'famd'), '|', gone('pdf', 'famd')], ''],
+    BeidePausePdf: [typed, [gone('pdf', 'famd'), '|', gone('md')], ''],
+    BeidePauseAllein: [typed, [gone('md', 'famd'), '|', gone('pdf')], ''],
+    // The PDF is renamed, trashed or converted, and the delete of its handwriting arrives first.
+    PdfWegZugleich: [kept, [unread(gone('famd')), gone('pdf')], '.md'],
+    PdfNameZugleich: [kept, [unread(inOneCycle(comes('pdf', 'pdf'), comes('famd', typed), gone('famd'))), gone('pdf')], '.md -neu.famd -neu.pdf'],
+    PdfWegGeteilt: [kept, [gone('famd'), gone('pdf')], '.md'],
+    PdfWegSpaet: [kept, [gone('famd'), '|', gone('pdf')], '.md'],
+    PdfNameSpaet: [kept, [inOneCycle(comes('pdf', 'pdf'), comes('famd', typed), gone('famd')), '|', gone('pdf')], '.md -neu.famd -neu.pdf'],
+    PdfUmgewandeltZugleich: [kept, [unread(inOneCycle(converts, gone('famd'))), gone('pdf')], '.fanote .md'],
+    PdfUmgewandeltSpaet: [kept, [inOneCycle(converts, gone('famd')), '|', gone('pdf')], '.fanote .md'],
+    // An older version loses the handwriting with the note, and then converts the PDF without it.
+    OhneTinteZugleich: [typed, [unread(gone('md', 'famd')), inOneCycle(convertsBare, gone('pdf'))], '.famd .fanote'],
+    OhneTinteGeteilt: [typed, [gone('md', 'famd'), inOneCycle(convertsBare, gone('pdf'))], '.famd .fanote'],
+    OhneTinteSpaet: [typed, [gone('md', 'famd'), '|', inOneCycle(convertsBare, gone('pdf'))], '.famd .fanote'],
+    // Only looked at since: the statistics of the page are no change.
+    PdfWegAngesehen: [kept, [gone('famd'), '|', onB((name) => { const { markdown, payload } = parseFamd(hostB.text(`S/${name}.famd`)); hostB.put(`S/${name}.famd`, serializeFamd(markdown, { ...payload, pageStats: { version: 2, createdAt: AT, modifiedAt: AT, openCount: 3, dwellMs: 86041 } })) }), gone('pdf')], '.md'],
+    // Drawn on since: that is nothing the other device meant.
+    PdfWegGeaendert: [kept, [gone('famd'), '|', onB((name) => hostB.put(`S/${name}.famd`, inkOf('ink-weiter'))), gone('pdf')], '.famd .md'],
+  }
+  // A device like the tablet of today: it obeys such a delete, and keeps no copy.
+  const hostC = createHost('c')
+  const C = createEngine(hostC, 'C')
+  C.inkStaysWithPdf = async () => null
+  await C.start()
+  await C.login('owner@example.com', 'korrektes pferd batterie')
+  for (const engine of [A, B, C]) engine.archivesAllowed = async () => true
+  const start = {}
+  for (const [name, [famd]] of Object.entries(SCENES)) {
+    hostA.put(`S/${name}.md`, words(name)); hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`); hostA.put(`S/${name}.famd`, typeof famd === 'string' ? famd : famd(name))
+    start[name] = hostA.text(`S/${name}.famd`)
+  }
+  await again(A, 2); await again(B, 2); await again(C, 2)
+  const failures = [], expect = (fine, why) => { if (!fine) failures.push(why) }
+  for (const name of Object.keys(SCENES)) for (const host of [hostB, hostC]) assert.equal(all(host, name), '.famd .md .pdf', `${name}: everything is there`)
+  // Step by step, all scenes at once; those that wait take their next step after the wait.
+  const rounds = [[], []]
+  for (const [name, [, steps]] of Object.entries(SCENES)) {
+    const at = steps.indexOf('|')
+    rounds[0].push([name, at < 0 ? steps : steps.slice(0, at)]); rounds[1].push([name, at < 0 ? [] : steps.slice(at + 1)])
+  }
+  let obeyed = 0
+  for (const [index, round] of rounds.entries()) {
+    B.inkDeleteWaitMs = index ? 1500 : 60_000
+    for (let step = 0; step < 3; step += 1) {
+      const now = round.flatMap(([name, steps]) => (steps[step] ? [[name, steps[step]]] : []))
+      if (!now.length) continue
+      for (const [name, act] of now.filter(([, act]) => act.unread)) act(name)
+      if (now.some(([, act]) => act.unread)) await A.syncNow()
+      // What B has not listed yet comes in one pull with the next step.
+      for (const [name, act] of now.filter(([, act]) => act.unread)) round.find(([other]) => other === name)[1].splice(step, 1), round.find(([other]) => other === name)[1][step](name)
+      for (const [name, act] of now.filter(([, act]) => !act.unread && act.onB)) act(name)
+      for (const [name, act] of now.filter(([, act]) => !act.unread && !act.onB)) act(name)
+      await A.syncNow(); await B.syncNow(); await C.syncNow()
+    }
+    if (!index) {
+      for (const name of ['TippWeg', 'TippTintenzuerst', 'Unklar', 'BeidePauseNotiz', 'PdfWegSpaet']) expect(hostB.text(`S/${name}.famd`) === start[name] && !hostA.files.has(`S/${name}.famd`), `${name}: kept here, and not sent back yet`)
+      obeyed = Object.keys(SCENES).filter((name) => !hostC.files.has(`S/${name}.famd`)).length
+      // The app is closed and started again while it holds them.
+      B.inkDeleteWaitMs = 0
+      await again(B, 2); await again(A, 2); await again(C, 2)
+      await B.stop?.()
+    }
+  }
+  assert.ok(obeyed >= 15, `the third device did what the deletes said (${obeyed})`)
+  await again(A, 2); await again(B, 2); await again(C, 2); await again(A, 2); await again(B, 2)
+  const counted = Object.values(JSON.parse(await hostB.readState(await hostB.vaultId())).files).reduce((sum, file) => sum + file.revision, 0)
+  for (let round = 0; round < 4; round += 1) for (const engine of [A, B, C]) await engine.syncNow()
+  expect(Object.values(JSON.parse(await hostB.readState(await hostB.vaultId())).files).reduce((sum, file) => sum + file.revision, 0) === counted, 'nothing goes back and forth')
+  for (const [name, [, , wanted]] of Object.entries(SCENES)) for (const [device, host] of [['A', hostA], ['B', hostB], ['like the tablet', hostC]]) {
+    expect(all(host, name) === sort(wanted), `${name}, ${device}: "${all(host, name)}" instead of "${sort(wanted)}"`)
+    if (wanted.startsWith(PDFS) && all(host, name) === sort(wanted)) {
+      expect(host.text(`S/${name}.famd`) === start[name], `${name}, ${device}: every byte`)
+      await usual(host, `S/${name}.pdf`, `${name}, ${device}: the PDF shows its strokes`)
+    }
+  }
+  expect(![hostA, hostB, hostC].some((host) => [...host.files.keys()].some((path) => path.includes('(Konflikt'))), 'no copies')
+  assert.deepEqual(failures, [])
   console.log('check-sync-famd-owner: ok')
 } finally {
   await vite.close()

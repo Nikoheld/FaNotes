@@ -1622,9 +1622,21 @@ come last) count as pending, from before its first write. A name leaves the list
 of that sync in any case, so a file that was put off, skipped or refused blocks nothing. After a restart only a missing
 `X.pdf` still counts. Handwriting that is shown already stays visible.
 
-**A delete of `X.famd` from another device** is not followed at once where the file certainly is the PDF's (a `pdfFrame` or
-`ink.pdfLayout`, no typed text) and `X.pdf` stays: up to 2026.12.2-beta.8 trashing `X.md` took it along. If no delete of
-`X.pdf` and no archive in its place comes within a minute, the file is sent again.
+**A delete of `X.famd` from another device** takes the file only where it is certainly the note's (11.3, asked with the files that
+are here before the first delete is applied), or where `X.pdf` goes too. Up to 2026.12.2-beta.8 trashing, renaming or moving `X.md`
+took the handwriting of the PDF along, also after typing had written the note's text into it.
+
+1. The list of the whole pull counts, all its pages and what earlier pulls put off, never the order in it. A delete of `X.pdf` in it
+   (trashed, renamed or converted there): `X.famd` goes along. But where an archive of the PDF is here or listed, it goes only once that
+   archive is here and holds handwriting: an older version can have converted the PDF after it had lost the handwriting. Then
+   the file stays and is sent again.
+2. Else, `X.pdf` is here or on its way, and the file is the PDF's or unclear: it stays, and the delete waits for a minute. With an
+   archive of the PDF beside it, it waits as long as `X.pdf` stays and is not sent back.
+3. After that minute the file is sent again, on top of the delete. A hash of its content, without the page statistics, is
+   remembered in the sync state (`heldInk`).
+4. The delete of `X.pdf` comes later still: a remembered file that has the same content and is the PDF's goes too, here and on the
+   server. Changed since, it stays.
+5. A file changed here since the last sync stays in any case, as after any delete.
 
 **Backups** made by hand of a note whose `X.famd` is not certainly its own are kept on the device, beside the vault, and go into the
 note's own file with the first backup after it has one. Restoring a backup or a version there brings back the text only.

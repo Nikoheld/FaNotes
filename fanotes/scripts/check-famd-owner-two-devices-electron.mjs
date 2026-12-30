@@ -261,16 +261,18 @@ try {
     const pdfTo = await act(operation, `Pdf${operation}.pdf`)
     expected.push([`Pdf${operation}`, pdfTo, 'the PDF takes its ink along'])
     const oldTo = await act(operation, `Alt${operation}.md`)
-    expected.push([`Alt${operation}`, oldTo, 'nobody can say: the note takes it along, a copy stays'])
+    expected.push([`Alt${operation}`, oldTo, 'nobody can say: the note takes it along, a copy stays, and the PDF has it back'])
   }
   // A renamed note is alone with the file: it is its own again, and may have its new title in it.
   const alike = (data, own) => same(data, own) || (strokesIn(data) === INK && data.includes('# Alt'))
   const right = (get, list) => expected.map(([name, to]) => {
     const own = planted.get(`${name}.famd`)
-    const placed = to === null ? !get(`${name}.famd`) : alike(get(`${to}.famd`), own) && (to === name || !get(`${name}.famd`))
+    // Nobody can say: the other device keeps the file for its PDF and sends it back, so both have it, and the note too.
+    const placed = name.startsWith('Alt') ? same(get(`${name}.famd`), own) && (to === null || alike(get(`${to}.famd`), own)) : to === null ? !get(`${name}.famd`) : alike(get(`${to}.famd`), own) && (to === name || !get(`${name}.famd`))
     const kept = copies(name, list())
     return placed && (name.startsWith('Alt') ? kept.length === 1 && same(get(kept[0]), own) : kept.length === 0)
   })
+  tablet.inkDeleteWaitMs = 4000
   await both(() => right(disk, hereList).every(Boolean) && right(there, thereList).every(Boolean), 'the operations are on both')
   const [here, away] = [right(disk, hereList), right(there, thereList)]
   for (const [index, [name, , what]] of expected.entries()) ok(`${name}: ${what}, on both devices`, here[index] && away[index], `here ${hereList().filter((file) => file.startsWith(name))}, there ${thereList().filter((file) => file.startsWith(name))}`)
