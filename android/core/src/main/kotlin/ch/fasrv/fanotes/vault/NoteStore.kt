@@ -394,6 +394,8 @@ const val FAMD_UNREADABLE_MESSAGE = "Die Dateien dieser Notiz lassen sich gerade
 const val FAMD_COPY_MESSAGE = "Von der Handschrift konnte keine Kopie angelegt werden. Nichts wurde geändert."
 /** A damaged `.famd` is not shared: a link would replace the last good state with it. */
 const val FAMD_DAMAGED_SHARE_MESSAGE = "Die Handschrift dieser Notiz ist beschädigt. Darum wird nichts geteilt."
+/** The note claims a `.famd` that says it was made on the PDF (11.3, step 3): a link could show the one's handwriting with the other. */
+const val FAMD_CONTRADICTS_SHARE_MESSAGE = "Es ist nicht sicher, ob die Handschrift zu dieser Notiz oder zum PDF mit demselben Namen gehört. Darum wird nichts geteilt."
 
 /** Most text a note body may have before only its start is shown (the same cap as a sync document). */
 private const val NOTE_TEXT_HEAD_BYTES = 1024 * 1024

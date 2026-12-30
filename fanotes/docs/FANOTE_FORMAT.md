@@ -1596,6 +1596,7 @@ decides what each may do. "Alone" means without `X.famd`, which stays where it i
 | the PDF | text goes into `X.md` only; shows only the `.fanotes/assets` copy of its own ink line, read only; takes no ink; every operation alone | shows and writes `X.famd`; every operation takes it |
 | unclear | shows it as before and stays writable (below); rename, move, delete, trash, duplicate and share take it (shared, the note goes as it shows itself); not converted | shows no handwriting, takes no ink; operations alone, a rename or move after the copy below; not converted |
 | unclear for a transfer only, and a note claims the file on disk | as "that note": writes as ever, no conflict copy; converting and importing wait | as unclear |
+| unclear because a claim contradicts the file (11.3 step 3) | as unclear, but nothing is shared | as unclear; nothing is shared |
 | unclear because `X.famd` is damaged | typing goes into `X.md` only and nobody writes into `X.famd`; rename, move, delete and trash take it (copy first where the PDF is here or pending), duplicate copies both files as they are; nothing is shared; not converted | as unclear; nothing is shared |
 
 With two text notes, the one that does not get the file does everything alone and shows no handwriting of it. A typed
@@ -1604,7 +1605,8 @@ cannot be read, nothing writes, renames, moves or removes it: the note is not ch
 shared. Deleting the PDF alone stays possible.
 
 A damaged `X.famd` is not shared, neither with the note nor is the PDF sent without it: a link or a friend keeps the last
-good state.
+good state. The same holds while a note claims a file that says it was made on the PDF: the handwriting may be the PDF's,
+the note's or both, and a link must not show it with the wrong one.
 
 **A link that shows the note's own.** The answer is the PDF, and the note has an ink line: its own handwriting is not on this
 device. Each upload with handwriting remembers in the link's record the ink id it sent.
@@ -1642,6 +1644,7 @@ and the conversion list an unclear name with the last sentence below.
 | In the note, the answer is the PDF | Es gibt auch ein PDF mit dem Namen „X“, und die Handschrift unter diesem Namen gehört zu ihm. Darum lässt sich in dieser Notiz nicht von Hand schreiben. | A PDF is also called “X”, and the handwriting saved under this name belongs to it. So you cannot write by hand in this note. |
 | Button | Dem PDF einen eigenen Namen geben | Give the PDF its own name |
 | Sharing, `X.famd` is damaged | Die Handschrift dieser Notiz ist beschädigt. Darum wird nichts geteilt. | The handwriting of this note is damaged, so nothing is shared. |
+| Sharing, the note claims a file made on the PDF | Es ist nicht sicher, ob die Handschrift zu dieser Notiz oder zum PDF mit demselben Namen gehört. Darum wird nichts geteilt. | It is not certain whether the handwriting belongs to this note or to the PDF with the same name, so nothing is shared. |
 | Sharing, the link shows the note's own handwriting | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da. Der Link zeigt sie weiter und bleibt, wie er ist. | The handwriting of this note is not on this device. The link still shows it and stays as it is. |
 | Sharing, else, the note has an ink line and the answer is the PDF | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da und fehlt im Link. Unter ihrem Namen liegt die Handschrift des PDFs. | The handwriting of this note is not on this device and is missing in the link. The handwriting under its name is the PDF's. |
 | List of the importer | „X“: Notiz und PDF heissen gleich, und es ist nicht sicher, wem die Handschrift gehört. Nichts wurde geändert. Das PDF hat vielleicht Handschrift, die nicht angezeigt wird. | “X”: a note and a PDF have this name, and it is not certain which of the two the handwriting belongs to. Nothing was changed. The PDF may have handwriting that is not shown. |

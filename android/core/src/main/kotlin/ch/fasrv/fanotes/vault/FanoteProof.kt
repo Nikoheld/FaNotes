@@ -51,7 +51,7 @@ internal fun looseContentFiles(io: VaultIo, main: String, name: FamdName?): Map<
         lower.endsWith(".pdf") -> {
             // What cannot be read or is damaged is not sent, and neither is the PDF without it.
             if (name?.answer?.unreadable == true) throw java.io.IOException(FAMD_UNREADABLE_MESSAGE)
-            if (name?.damaged == true && name.answer.owner == FamdSide.UNCLEAR) throw java.io.IOException(FAMD_DAMAGED_SHARE_MESSAGE)
+            name?.notSent?.let { throw java.io.IOException(it) }
             files[ENTRY_DOCUMENT_PDF] = main
             if (name == null) { if (io.exists(famd)) files[ENTRY_NOTE_FAMD] = famd }
             else if (name.goesWithPdf()) files[ENTRY_NOTE_FAMD] = name.famd!!
@@ -63,7 +63,7 @@ internal fun looseContentFiles(io: VaultIo, main: String, name: FamdName?): Map<
             else {
                 if (name.answer.unreadable) throw java.io.IOException(FAMD_UNREADABLE_MESSAGE)
                 if (name.goesWithNote(main)) {
-                    if (name.damaged) throw java.io.IOException(FAMD_DAMAGED_SHARE_MESSAGE)
+                    name.notSent?.let { throw java.io.IOException(it) }
                     files[ENTRY_NOTE_FAMD] = name.famd!!
                 }
             }

@@ -41,7 +41,7 @@ fun inkIdSent(io: VaultIo, main: String, taken: ShareFiles): String? {
  * The files a link of the note at [main] takes. The one place that says so: the proof and the upload both ask it. A PDF and texts of
  * one name share `X.famd`: whose it is, 11.3 says ([famdName]). It stays out only where it is certainly another one's, as in the
  * computer and web app (`shareOwner.ts`): while it is unclear, a PDF shows it too, so its link does (11.6 has "alone" there, for when
- * the PDF does not show it any more). Throws while a file of the name cannot be read or the `.famd` is damaged: nothing is sent then.
+ * the PDF does not show it any more). Throws while a file of the name cannot be read, or [FamdName.notSent]: nothing is sent then.
  * [awaited] as for [famdOwner]. A PDF that is an archive already counts too ([inkLeftToConvertedPdf]).
  *
  * [sentInk]: the ink id the link remembers of its last upload with handwriting ([inkIdSent]). When the text names it and the
@@ -61,8 +61,8 @@ private fun filesOfLink(io: VaultIo, main: String, awaited: Collection<String>):
     if (isFanotePath(main)) return ShareFiles(mapOf(ENTRY_NOTE_MD to main), famdStays = true)
     val pdf = main.endsWith(".pdf", ignoreCase = true)
     val name = famdName(io, main, awaited, onlyAsked = true)
-    // Of a damaged file the last good state stays in the link (11.6), whoever shows it.
-    if (name?.damaged == true && name.answer.owner == FamdSide.UNCLEAR && !name.answer.unreadable) throw java.io.IOException(FAMD_DAMAGED_SHARE_MESSAGE)
+    // Of a damaged file the last good state stays in the link (11.6), whoever shows it; so it does while a claim contradicts the file.
+    name?.notSent?.let { throw java.io.IOException(it) }
     val files = looseContentFiles(io, main, name)
     fun with(famd: String) = if (files[ENTRY_NOTE_FAMD] == famd) files else files + (ENTRY_NOTE_FAMD to famd)
     val without = files - ENTRY_NOTE_FAMD

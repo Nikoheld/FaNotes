@@ -70,6 +70,15 @@ internal class FamdName(
     /** The `.famd` goes along with the PDF. */
     fun goesWithPdf(): Boolean = famd != null && !answer.unreadable && answer.owner == FamdSide.PDF
 
+    /** Why neither the note nor the PDF is shared; null: nothing speaks against it. */
+    val notSent: String?
+        get() = when {
+            famd == null || answer.unreadable || answer.owner != FamdSide.UNCLEAR -> null
+            damaged -> FAMD_DAMAGED_SHARE_MESSAGE
+            contradicts -> FAMD_CONTRADICTS_SHARE_MESSAGE
+            else -> null
+        }
+
     /** The file is to be kept as a conflict copy before it is changed for the note or moved away from the PDF. */
     val copyBeforeChange: Boolean
         get() = famd != null && holdsMarks && !answer.unreadable && answer.noteSide == FamdSide.UNCLEAR && (pdf != null || pdfAwaited || contradicts)

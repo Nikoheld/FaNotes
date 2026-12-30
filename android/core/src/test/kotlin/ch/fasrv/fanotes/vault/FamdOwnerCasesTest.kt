@@ -37,6 +37,7 @@ class FamdOwnerCasesTest {
         val outcome = when {
             answer.unreadable -> "unreadable"
             name.damaged && hasNote -> "damaged"
+            name.contradicts -> "contradiction"
             noteSide == "note" -> "pending-claimed"
             answer.owner == FamdSide.UNCLEAR -> "unclear"
             answer.owner == FamdSide.PDF -> if (!pdfHere) "pdf-not-here" else if (hasNote) "pdf" else "no-note"
