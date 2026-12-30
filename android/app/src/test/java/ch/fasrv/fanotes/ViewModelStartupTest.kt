@@ -1584,6 +1584,99 @@ class ViewModelStartupTest {
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
+    private val sheetRecord = ".fanotes/worksheets/sheet1.json"
+
+    /** Note A with a placed picture, and the first write of the picture's record held on the disk. */
+    private fun pictureRecordHeld(): Pair<FaNotesViewModel, GatedVault> {
+        sectionNote("A", "sheet1")
+        write("B.md", "# B\n")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        model.backdrop.value = listOf(BackdropSlice(0f, 100f, 200f, null, worksheetId = "sheet1", placement = ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, 0.8, 0.3), storedAspect = 0.5))
+        val gated = gate()
+        gated.holdWrite = sheetRecord
+        model.placeWorksheetImage("sheet1", ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, 1.0, 0.3))
+        awaitHeld(gated)
+        gated.holdWrite = null
+        return model to gated
+    }
+
+    @Test
+    fun aPictureStepThatWaitsCountsFromThePlaceWrittenBeforeIt() {
+        val (model, gated) = pictureRecordHeld()
+        model.nudgeWorksheetImage("sheet1", 0.0, 0.1, 0.0)
+        repeat(10) { idle(); Thread.sleep(10) }
+        gated.release.countDown()
+        settle("both steps") { kotlin.math.abs(storedY("sheet1") - 1.1) < 1e-6 }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun anotherNoteOpensOnlyAfterTheWaitingPictureRecords() {
+        val (model, gated) = pictureRecordHeld()
+        model.nudgeWorksheetImage("sheet1", 0.0, 0.1, 0.0)
+        model.openPath("B.md")
+        repeat(30) { idle(); Thread.sleep(10) }
+        assertEquals("the note waits for its picture", "A.md", model.open.value?.path)
+        gated.release.countDown()
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertEquals("written before B came", 1.1, storedY("sheet1"), 1e-6)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun aWaitingPictureRecordStaysInItsFolderThoughAnotherOneIsOpened() {
+        val (model, gated) = pictureRecordHeld()
+        // The other folder has a picture record of the same name.
+        val other = folderB()
+        val theirs = java.io.File(other, sheetRecord).apply { parentFile!!.mkdirs(); writeText(file(sheetRecord).readText()) }
+        val before = theirs.readText()
+        model.changeFolder(other)
+        repeat(20) { idle(); Thread.sleep(10) }
+        // Asked for while the change already waits: it has to wait for this one too.
+        model.nudgeWorksheetImage("sheet1", 0.0, 0.1, 0.0)
+        repeat(10) { idle(); Thread.sleep(10) }
+        assertTrue("the change waits", graph.vaultId != ch.fasrv.fanotes.vault.directoryVaultId(other.absolutePath))
+        gated.release.countDown()
+        model.changedTo(other)
+        assertEquals("written before the change", 1.1, storedY("sheet1"), 1e-6)
+        repeat(10) { idle(); Thread.sleep(10) }
+        assertEquals("the other folder's record", before, theirs.readText())
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun aWaitingPictureRecordIsWrittenThoughTheScreenEnds() {
+        val (model, gated) = pictureRecordHeld()
+        model.nudgeWorksheetImage("sheet1", 0.0, 0.1, 0.0)
+        model.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        gated.release.countDown()
+        settle("both steps") { kotlin.math.abs(storedY("sheet1") - 1.1) < 1e-6 }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun aPictureRecordThatCannotBeWrittenIsSaidAndTheNextOneGoesThrough() {
+        sectionNote("A", "sheet1")
+        graph.writeDesk(mapOf("last-open" to "A.md", "fanote-format" to "off"))
+        val model = started(expectOpen = "A.md")
+        fun shown() = model.backdrop.value.singleOrNull()?.placement?.y
+        model.backdrop.value = listOf(BackdropSlice(0f, 100f, 200f, null, worksheetId = "sheet1", placement = ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, 0.8, 0.3), storedAspect = 0.5))
+        val gated = gate()
+        for (step in listOf<() -> Unit>({ model.insertSection(0.05) }, { model.nudgeWorksheetImage("sheet1", 0.0, 0.1, 0.0) })) {
+            gated.failWrites = { it == sheetRecord }
+            model.message.value = null
+            step()
+            settle("the notice") { model.message.value != null }
+            assertEquals("the record is whole", 0.8, storedY("sheet1"), 1e-6)
+        }
+        gated.failWrites = { false }
+        model.placeWorksheetImage("sheet1", ch.fasrv.fanotes.desk.SheetImagePlacement(0.5, 1.0, 0.3))
+        settle("the next write") { kotlin.math.abs(storedY("sheet1") - 1.0) < 1e-6 }
+        settle("on show") { shown() == null || kotlin.math.abs(shown()!! - 1.0) < 1e-6 }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
     @Test
     fun aBoxDraggedToItsNarrowestOrWidestAfterASectionStepKeepsThatWidth() {
         sectionNote("A", "sheet1")
