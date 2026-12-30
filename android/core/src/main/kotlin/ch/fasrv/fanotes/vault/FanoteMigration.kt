@@ -615,7 +615,10 @@ class FanoteMigration(
                     // A converted note of the name may have it: then it stays where it is.
                     else ruledOwner(shared)?.let { owner -> (prose + listOfNotNull(pdf)).firstOrNull { nameKey(it) == nameKey(owner) } }
                 }
-                if (famd != null && famdOwner == null && staysLoose(prose, famd)) unplanned[famd] = staysLooseBecause(famd)
+                if (famd != null && famdOwner == null) {
+                    if (staysLoose(prose, famd)) unplanned[famd] = staysLooseBecause(famd)
+                    else if (pdf == null && madeOnPdf(famd)) unplanned[famd] = "$famd was made on a PDF that is not here: it stays as it is until the PDF comes."
+                }
                 // The note that owns the .famd keeps the plain name; the other one is numbered.
                 for (main in (prose + listOfNotNull(pdf)).sortedBy { if (it == famdOwner) 0 else 1 }) mains.add(main to (main == famdOwner))
                 if (famdOwner == famd && famd != null) mains.add(famd to true)

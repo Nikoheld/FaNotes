@@ -263,7 +263,8 @@ class FamdTypingTest {
             if (name == "convert") {
                 val work = Files.createTempDirectory("famd-typing-work").toFile()
                 fun run() = FanoteMigration(disk, work, FanoteTestVault.generator, deviceName = { "Test" }).run()
-                run()
+                // Every run names it, also once the note is an archive.
+                repeat(2) { run().let { report -> assertTrue(report.finished && report.failed.any { it.first == "X.famd" }, "$what $report") } }
                 assertContentEquals(before, disk.read("X.famd"), what)
                 assertTrue(disk.exists("X.fanote") && !disk.exists("X.md"), "$what ${disk.names()}")
                 disk.write("X.pdf", FanoteTestVault.pdfBytes)
