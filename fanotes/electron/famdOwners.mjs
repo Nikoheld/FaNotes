@@ -4,7 +4,7 @@
  * deletes or shares the handwriting of a note or PDF. Every other note costs one listing of its folder and is as ever.
  *
  * `createFamdOwners({ namesIn, statOf, readText, readBytes, archiveText, writeNew, pendingIn, ... })`, paths relative to the vault:
- *   namesIn(dir)             the file names of the folder; throws when it cannot be listed
+ *   namesIn(dir)             the file names of the folder; throws when it cannot be listed. The same array again only while they are the same
  *   statOf(relative)         { mtimeMs, size, ino } or null when it is certainly not there; throws otherwise
  *   readText(relative), readBytes(relative)
  *   archiveText(relative)    the text of the typed archive X.fanote, null for one of another kind; throws when unreadable
@@ -26,6 +26,13 @@ const PDF_LABEL = /^(?: \((?:pdf(?: \d+)?|\d+)\))?$/u
 const MOST_PLAIN = 20_000
 /** What `conflictFamdName` adds to a name, as `nameKey` gives it. */
 const KEPT_COPY = /^ \(konflikt [0-9a-f]{8,64}\)$/u
+
+const PLAIN = /^[\x00-\x7f]*$/u
+/** A quick no for most names of a big folder. Names mapped for Windows, and any with other than plain letters, are compared whole. */
+const mayBegin = (...keys) => {
+  if (!keys.every((key) => PLAIN.test(key))) return () => true
+  return (other) => other.charCodeAt(0) === 46 || keys.some((key) => { const start = other.slice(0, key.length); return start.toLowerCase() === key || !PLAIN.test(start) })
+}
 
 const partsOf = (relative) => {
   const slash = relative.lastIndexOf('/')
@@ -58,16 +65,38 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     return value
   }
 
+  /** listing -> name -> what `matching` found: a caller that hands out one listing for several questions has it searched once. */
+  const searched = new WeakMap()
+  /** Among all names of a folder, those of the name (`same`) and the archives a conversion can have made of its PDF (`converted`). */
+  const matching = (listed, name) => {
+    if (!searched.has(listed)) searched.set(listed, { found: new Map(), byKey: null, archives: null })
+    const seen = searched.get(listed)
+    const known = seen.found.get(name)
+    if (known) return known
+    const key = nameKey(name)
+    // By the original names: with the label a name may no longer have to be mapped for Windows (`.fnw1-CON.md`, `CON (PDF).fanote`).
+    const whole = nameKey(originalName(name))
+    // Asked for one name, most are left out at a glance; for many (a look through the whole folder), all are sorted once.
+    if (seen.found.size > 2 && !seen.byKey) {
+      seen.byKey = new Map()
+      for (const other of listed) if (ASKED.includes(extensionOfName(other))) { const its = nameKey(other); seen.byKey.set(its, [...(seen.byKey.get(its) ?? []), other]) }
+      seen.archives = listed.filter((other) => extensionOfName(other) === '.fanote')
+    }
+    const near = seen.byKey ? null : listed.filter(mayBegin(key, whole))
+    const labelOf = (other) => { const otherKey = nameKey(originalName(other)); return otherKey.startsWith(whole) ? otherKey.slice(whole.length) : null }
+    const found = {
+      same: seen.byKey ? seen.byKey.get(key) ?? [] : near.filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other))),
+      converted: [...new Set(seen.archives ?? near)].filter((other) => extensionOfName(other) === '.fanote' && PDF_LABEL.test(labelOf(other) ?? 'x')).sort(),
+    }
+    seen.found.set(name, found)
+    return found
+  }
+
   /** The files of one name. One listing can lack a file: the usual names are looked up by themselves as well. */
   const filesOf = async (relative) => {
     const { dir, name } = partsOf(relative)
-    const key = nameKey(name)
-    const listed = await namesIn(dir)
-    const names = new Set(listed.filter((other) => nameKey(other) === key && ASKED.includes(extensionOfName(other))))
-    // By the original names: with the label a name may no longer have to be mapped for Windows (`.fnw1-CON.md`, `CON (PDF).fanote`).
-    const whole = nameKey(originalName(name))
-    const labelOf = (other) => { const otherKey = nameKey(originalName(other)); return otherKey.startsWith(whole) ? otherKey.slice(whole.length) : null }
-    const converted = [...new Set(listed)].filter((other) => extensionOfName(other) === '.fanote' && PDF_LABEL.test(labelOf(other) ?? 'x')).sort()
+    const { same, converted } = matching(await namesIn(dir), name)
+    const names = new Set(same)
     const stem = name.slice(0, -extensionOfName(name).length)
     await Promise.all([...TEXT, '.pdf'].map(async (extension) => {
       const usual = `${stem}${extension}`
@@ -186,7 +215,7 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     if (extensionOfName(name) === '.famd') return relative
     try {
       if (await statOf(usual)) return usual
-      const others = (await namesIn(dir)).filter((other) => extensionOfName(other) === '.famd' && nameKey(other) === nameKey(name))
+      const others = matching(await namesIn(dir), name).same.filter((other) => extensionOfName(other) === '.famd')
       return others.length === 1 && (isWindowsAlias(name) || isWindowsAlias(others[0])) ? join(dir, others[0]) : usual
     } catch { return usual }
   }

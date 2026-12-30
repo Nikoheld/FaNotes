@@ -100,7 +100,7 @@ const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
 const { replaceRead } = require('./replace-read.cjs')
-const { changedName, hiddenEntry, originalName, originalPath, OriginalPathMap, windowsPath } = require('./windowsNames.mjs')
+const { changedName, hiddenEntry, isWindowsAlias, originalName, originalPath, OriginalPathMap, windowsPath } = require('./windowsNames.mjs')
 const windowsEntry = { windows: process.platform === 'win32' || (process.env.FANOTES_TEST_WINDOWS_NAMES === '1' && Boolean(process.env.FANOTES_TEST_DIALOGS)) }
 const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
@@ -2943,12 +2943,32 @@ const looseInkStandsAlone = async (famd, note, archiveBeside) => {
   return foreignInk.isForeign(note.relativePath).catch(() => false)
 }
 const looseFile = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then((found) => found.target)
+/**
+ * The folders one call of the window has listed: a save asks several times whose the handwriting is. A listing is used again only
+ * within that call, for a second at most (a call can wait for a lock), and only while the folder itself says that nothing came,
+ * went or was renamed in it. So every question is asked of the disk as it is then, and a big folder is read once.
+ */
+const callListings = new (require('node:async_hooks').AsyncLocalStorage)()
+const LISTING_MS = 1000
+const foldersNow = async (places) => (await Promise.all(places.map(async (place) => {
+  const info = await fsp.stat(place, { bigint: true })
+  // Whole seconds: a drive (FAT) that does not say so exactly, or at all. There every question lists again.
+  if (info.mtimeNs % 1_000_000_000n === 0n) return `${process.hrtime.bigint()}`
+  return `${info.dev}:${info.ino}:${info.mtimeNs}:${info.ctimeNs}`
+}))).join('\n')
 /** Whose `X.famd` is when a PDF and a text note have one name (famd-owner.cjs). Asks the disk, never a working copy. */
 const famdOwners = createFamdOwners({
   namesIn: async (dir) => {
     const root = await assertCurrentVaultRoot()
     const places = folderLocations.exactPaths(folderLocationMap(root), dir) || [(await resolveVaultPathPhysical(dir, { allowRoot: true, expected: 'directory' })).target]
-    return (await Promise.all(places.map((place) => fsp.readdir(place, { withFileTypes: true })))).flat().filter((entry) => entry.isFile()).map((entry) => entry.name)
+    const known = callListings.getStore()
+    const now = known && await foldersNow(places)
+    const before = known?.get(places.join('\n'))
+    if (before && before.now === now && Date.now() - before.at < LISTING_MS) return before.names
+    const names = Promise.all(places.map((place) => fsp.readdir(place, { withFileTypes: true }))).then((all) => all.flat().filter((entry) => entry.isFile()).map((entry) => entry.name))
+    // `now` is from before the listing: what changed meanwhile makes the next question list again. Questions asked side by side share it.
+    known?.set(places.join('\n'), { now, at: Date.now(), names })
+    return names
   },
   statOf: async (relative) => {
     try {
@@ -3840,6 +3860,20 @@ async function noteInkToRead(notePath) {
   return file
 }
 
+/**
+ * The loose `.famd` of a loose note or PDF without a second file of its name, `{ target }`, null in it when there is none, and null
+ * when somebody has to be asked. For the statistics of every note in the vault: a few looks at single files instead of the list
+ * of the folder for each note. Another spelling of the name is not found this way: never for what is written or shown as ink.
+ */
+async function loneInkFile(notePath) {
+  const extension = path.extname(notePath)
+  const stem = notePath.slice(0, notePath.length - extension.length)
+  if (!/^\.(?:md|markdown|pdf)$/u.test(extension) || isWindowsAlias(path.basename(notePath))) return null
+  const there = (name) => looseFile(name).then((target) => target, (error) => { if (error?.code === 'ENOENT') return null; throw error })
+  const [own, famd, ...others] = await Promise.all([notePath, `${stem}.famd`, ...['.md', '.markdown', '.pdf', '.fanote'].filter((other) => other !== extension).map((other) => `${stem}${other}`)].map(there))
+  return own && !others.some(Boolean) ? { target: famd } : null
+}
+
 /** The text of a note's `.famd`, or null without one. */
 async function readNoteInkFile(notePath) {
   try {
@@ -3879,9 +3913,9 @@ const pageStatsByCompanion = new Map()
 // Backup summaries (no content) per companion, keyed by `mtime:size`. The backup browser asks for every note.
 const backupSummaryByCompanion = new Map()
 
-async function loadFamdCompanion(notePath) {
+async function loadFamdCompanion(notePath, file = null) {
   const famdRelative = companionNotePath(notePath, '.famd')
-  const { target, apart } = await noteInkToRead(notePath)
+  const { target, apart } = file ?? await noteInkToRead(notePath)
   if (!target) return null
   // A loose file of the name and the archive's own entry are two files.
   const inflightKey = apart ? `${famdRelative}\0archive` : famdRelative
@@ -3903,7 +3937,7 @@ async function loadFamdCompanion(notePath) {
     // while samples are turned into columns instead of one object per point.
     const parsed = info.size >= FAMD_ASYNC_CHARS
       ? await openFamdOffThread(target, MAX_FAMD_BYTES)
-      : await readNoteInkFile(notePath).then((source) => (source ? readFamdCompanion(source) : null))
+      : await (file ? readRegularFileNoFollow(target, MAX_FAMD_BYTES).then((bytes) => bytes.toString('utf8')) : readNoteInkFile(notePath)).then((source) => (source ? readFamdCompanion(source) : null))
     if (!parsed) return null
     if ((famdCompanionGeneration.get(famdRelative) || 0) !== generation) return parsed
     for (const key of [...famdCompanionCache.keys()]) {
@@ -5821,7 +5855,7 @@ function handle(channel, listener) {
     const startedAt = performance.now()
     try {
       const savedIn = currentVaultPath
-      const result = await windowCalls.run(windowCallCount += 1, () => listener(event, ...args))
+      const result = await windowCalls.run(windowCallCount += 1, () => callListings.run(new Map(), () => listener(event, ...args)))
       await assertSavedInVault(channel, args, savedIn)
       audit.ipcDone(channel, args, startedAt, result)
       writeCapture.settled(write)
@@ -8346,18 +8380,23 @@ function registerIpcHandlers() {
     // The statistics page asks for every note. A stat is cheap; parsing a companion with ink is not.
     const famdRelative = companionNotePath(notePath, '.famd')
     let signature = null
+    const lone = await loneInkFile(notePath).catch(() => null)
     try {
-      const { target } = await noteInkFile(notePath)
+      const { target } = lone ?? await noteInkFile(notePath)
       const info = target ? await statRegularFileNoFollow(target, MAX_FAMD_BYTES) : null
       if (info) signature = `${info.mtimeMs}:${info.size}`
     } catch { signature = null }
     if (!signature) return currentVaultPath ? localPageStats().get(currentVaultPath, notePath) : null
-    // Of a note whose file may be a PDF's they are kept on this device (`keepStatsBeside`).
-    const beside = (await inkSideOf(notePath))?.row.writeText === 'md' ? localPageStats().get(currentVaultPath, notePath) : null
-    if (beside) return beside
     const known = signature ? pageStatsByCompanion.get(famdRelative) : null
-    if (known && known.signature === signature) return known.pageStats
-    const loaded = await loadFamdCompanion(notePath)
+    if (lone && known?.signature === signature) return known.pageStats
+    const alone = lone && await loadFamdCompanion(notePath, { target: lone.target, apart: false })
+    // Handwriting on a PDF that is not here under this very name: that is asked.
+    const plain = alone && (path.extname(notePath) === '.pdf' || !alone.ink?.pdfLayout) ? alone : null
+    // Of a note whose file may be a PDF's they are kept on this device (`keepStatsBeside`).
+    const beside = !plain && (await inkSideOf(notePath))?.row.writeText === 'md' ? localPageStats().get(currentVaultPath, notePath) : null
+    if (beside) return beside
+    if (!plain && known && known.signature === signature) return known.pageStats
+    const loaded = plain ?? await loadFamdCompanion(notePath)
     const pageStats = loaded?.pageStats ?? null
     if (signature) {
       pageStatsByCompanion.delete(famdRelative)
