@@ -1,3 +1,4 @@
+import { originalPath } from '../../../electron/windowsNames.mjs'
 // Public note and folder links. This is not vault sync: encrypted device sync
 // stays on /api/v1/sync. A share uploads the readable title, the markdown, and
 // a public drawing of the handwriting. Undo history stays in the vault.
@@ -293,7 +294,7 @@ export const shareNoteTitle = (path: string, content: string) => {
     const heading = /^#{1,6}\s+(.+?)\s*$/u.exec(line)
     if (heading) return heading[1].trim()
   }
-  const base = normalizePath(path).split('/').pop() || path
+  const base = originalPath(normalizePath(path)).split('/').pop() || path
   return base.replace(/\.md$/iu, '')
 }
 
@@ -772,7 +773,7 @@ const shareNoteFrom = (path: string, content: string, entry: ShareEntry): ShareN
 }
 
 /** The title of a PDF or picture: its file name without the extension. */
-export const shareFileTitle = (path: string) => (normalizePath(path).split('/').pop() || path).replace(/\.[a-z0-9]{2,5}$/iu, '')
+export const shareFileTitle = (path: string) => (originalPath(normalizePath(path)).split('/').pop() || path).replace(/\.[a-z0-9]{2,5}$/iu, '')
 
 /** One note, or every markdown note under a folder, including nested folders. */
 export const collectShareNotes = (entries: readonly ShareEntry[], rootPath: string) => {
@@ -792,7 +793,7 @@ export const collectShareNotes = (entries: readonly ShareEntry[], rootPath: stri
     .filter((entry) => entry.kind !== 'folder' && typeof entry.content === 'string' && isInsideFolder(entry.path, root))
     .map((entry) => shareNoteFrom(normalizePath(entry.path), entry.content ?? '', entry))
     .sort((left, right) => left.path.localeCompare(right.path, 'de'))
-  const title = root.split('/').pop() || root
+  const title = originalPath(root).split('/').pop() || root
   return { kind, title, rootPath: root, notes }
 }
 

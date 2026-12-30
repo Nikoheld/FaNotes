@@ -8,6 +8,7 @@ import type { NoteTab, VaultEntry } from '../types'
 import { companionNotePath, isPdfNotePath } from './famd'
 import { isExternalNotePath } from './externalNote'
 import { noteAfterMove } from './noteMoves'
+import { changedPath } from '../../electron/windowsNames.mjs'
 import { conflictCopyPath } from './sync/engine'
 import { numberedVariant } from './sync/conflicts'
 import { mergeArrivedText } from './arrivedText'
@@ -223,9 +224,12 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const sync = window.fanotes.sync
     if (!sync) return null
     const at = new Date()
-    const first = conflictCopyPath(conflictCopyBase(notePath), conflictDeviceName(depsRef.current.deviceName(), window.fanotes.platform), at)
+    const copyName = (number: number) => changedPath(conflictCopyBase(notePath), (name) => {
+      const first = conflictCopyPath(name, conflictDeviceName(depsRef.current.deviceName(), window.fanotes.platform), at)
+      return number === 1 ? first : numberedVariant(first, number)
+    })
     for (let number = 1; number < 1000; number += 1) {
-      const candidate = number === 1 ? first : numberedVariant(first, number)
+      const candidate = copyName(number)
       const taken = await sync.read(candidate).then(() => true, () => false)
       if (taken) continue
       await sync.write(candidate, new TextEncoder().encode(text.endsWith('\n') ? text : `${text}\n`), at.getTime())

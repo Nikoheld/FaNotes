@@ -1,5 +1,6 @@
 'use strict'
 
+const { hiddenEntry } = require('./windowsNames.mjs')
 const { randomBytes } = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
@@ -472,7 +473,7 @@ async function moveContents(from, to, { rename = fsp.rename } = {}) {
     if (depth > 80) return
     const entries = await fsp.readdir(source, { withFileTypes: true })
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
+      if (hiddenEntry(entry.name) || entry.isSymbolicLink()) continue
       const src = path.join(source, entry.name)
       const dst = path.join(destination, entry.name)
       const info = await fsp.lstat(src).catch(() => null)

@@ -1,7 +1,10 @@
 // Like toolbar profiles, a normal vault JSON document. Each logical path is a separate
 // key for the existing three-way metadata merge. No change to the sync protocol.
+// The document and `paths` hold original names. Callers pass names as the tree shows them; on
+// Windows those can be the local spelling, which must not travel to the other devices.
 import { useEffect, useMemo, useState } from 'react'
 import type { SyncHostApi, VaultEntry } from '../types'
+import { originalPath } from '../../electron/windowsNames.mjs'
 import { dropPins, inside, movePins, type DroppedPins } from './folderPinMoves'
 import { sha256Hex } from './sync/crypto'
 import { syncEngine } from './sync/engine'
@@ -63,12 +66,13 @@ export function useFolderPins(vault: string | undefined, toast: (message: string
       })
     }
     const set = (items: string[], pinned: boolean) => update((pins) => {
-      for (const path of items) {
+      for (const item of items) {
+        const path = originalPath(item)
         if (pinned) pins.add(path)
         else pins.delete(path)
       }
     })
-    const move = (from: string, to: string | null) => update((pins) => movePins(pins, dropped, from, to, Date.now()))
+    const move = (from: string, to: string | null) => update((pins) => movePins(pins, dropped, originalPath(from), to === null ? null : originalPath(to), Date.now()))
     const retarget = (names: Map<string, string>) => {
       if (!names.size) return
       update((pins) => {
@@ -87,15 +91,17 @@ export function useFolderPins(vault: string | undefined, toast: (message: string
         return () => { active = false; window.removeEventListener('focus', reload) }
       },
       set, move,
-      under: (root: string) => [...current].filter((path) => inside(path, root)),
+      under: (root: string) => [...current].filter((path) => inside(path, originalPath(root))),
       changed(written: string[], removed: string[]) {
         if (written.includes(file) || removed.includes(file)) update()
       },
       // A partial listing, including one after a sync, never proves a deletion. Only
       // check named removals. Open tabs may still identify an outside rename.
-      async removed(removed: string[], present: Set<string>, open: Set<string>) {
+      async removed(removed: string[], listed: Set<string>, opened: Set<string>) {
         if (!removed.length || !current.size) return
-        const roots = new Set(removed)
+        const roots = new Map(removed.map((path) => [originalPath(path), path]))
+        const present = new Set([...listed].map(originalPath))
+        const open = new Set([...opened].map(originalPath))
         const candidates = new Set<string>()
         for (const path of current) {
           if (present.has(path) || open.has(path)) continue
@@ -107,11 +113,12 @@ export function useFolderPins(vault: string | undefined, toast: (message: string
         }
         for (const root of candidates) {
           if (!active) return
-          if (!await window.fanotes.entryMissing(root).catch(() => false)) continue
+          if (!await window.fanotes.entryMissing(roots.get(root)!).catch(() => false)) continue
           update((pins) => dropPins(pins, dropped, root, (path) => present.has(path) || open.has(path), Date.now()))
         }
       },
-      renamed(renames: ReadonlyMap<string, string>) {
+      renamed(moved: ReadonlyMap<string, string>) {
+        const renames = new Map([...moved].map(([from, to]) => [originalPath(from), originalPath(to)]))
         const names = new Map<string, string>()
         for (const path of current) {
           const archive = path.replace(/\.(md|markdown|famd|pdf|story)$/iu, '.fanote')
@@ -127,8 +134,9 @@ export function useFolderPins(vault: string | undefined, toast: (message: string
         const present = new Set<string>()
         const visit = (entries: VaultEntry[]) => {
           for (const entry of entries) {
-            if (current.has(entry.relativePath)) present.add(entry.relativePath)
-            for (const old of entry.formerPaths ?? []) if (current.has(old)) names.set(old, entry.relativePath)
+            const name = originalPath(entry.relativePath)
+            if (current.has(name)) present.add(name)
+            for (const old of entry.formerPaths ?? []) if (current.has(old)) names.set(old, name)
             if (entry.children) visit(entry.children)
           }
         }

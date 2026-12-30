@@ -1,3 +1,4 @@
+import { originalName, originalPath, hiddenEntry } from '../electron/windowsNames.mjs'
 import { detachWorksheet } from './lib/detachWorksheet'
 import {
   Archive,
@@ -216,7 +217,7 @@ import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
 import { UnsavedAtCloseDialog, UnsavedRecoveryDialog } from './components/UnsavedWorkDialogs'
 import { clearNoteTextFieldRescue, foldNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
-import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
+import { chooseRestoredNote, collectNotePaths, localNotePath, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
 import { chooseStartSurface } from './lib/dashboardLayout'
 import {
@@ -699,7 +700,7 @@ const NoteTabButton = memo(function NoteTabButton({
     <div
       ref={tabRef}
       className={`note-tab ${active ? 'active' : ''} ${inSplit ? 'in-split' : ''} ${pinned ? 'is-pinned' : ''} ${preview ? 'is-preview' : ''} ${hold ? `is-${hold}` : ''} ${dropSide ? `drop-${dropSide}` : ''} ${isExternalNotePath(path) ? 'is-outside' : ''}`}
-      title={isExternalNotePath(path) ? (externalNoteTooltip(path) || title) : path}
+      title={isExternalNotePath(path) ? (externalNoteTooltip(path) || title) : originalPath(path)}
       role="presentation"
       draggable
       onDragStart={(event) => {
@@ -840,7 +841,7 @@ const INITIAL_UPDATE_STATE: UpdateState = {
   updateChannel: 'stable',
 }
 
-const stripExtension = (name: string) => name.replace(/\.(md|markdown|famd|pdf)$/i, '')
+const stripExtension = (name: string) => originalName(name).replace(/\.(md|markdown|famd|pdf)$/i, '')
 function collectTreePaths(entries: VaultEntry[], files = false, out: string[] = []): string[] {
   for (const entry of entries) {
     if (!files || entry.kind !== 'folder') out.push(entry.relativePath)
@@ -5751,6 +5752,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (path === splitPathRef.current) splitEditorRef.current?.flushChanges()
       return noteContentFlushed(path)
     },
+    localPath: (path) => localNotePath(treeRef.current, path),
     resolveLink: (href, source) => {
       const link = parseHyperlink(href)
       const path = link?.kind === 'note' && !isExternalNotePath(source) ? resolveNoteLinkPath(link.target, link.anchor, source, treeRef.current) : null
@@ -7027,7 +7029,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [noteLinkStyle, persistNoteLinks, refreshTree, toast])
 
   const followPlacedNoteLink = useCallback(async (link: NoteLinkRecord) => {
-    const target = activateNoteLink(link)
+    const target = localNotePath(treeRef.current, activateNoteLink(link))
     const source = activePathRef.current
     if (!target || !source) return
     // The visit history records the jump; Zurück (Alt+←) returns to the source.
@@ -11280,7 +11282,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [isWeb])
 
   const oneNoteFolders = useMemo(() => oneNoteDialogOpen
-    ? [...folderPaths(tree)].filter((entry) => !entry.split('/').some((segment) => segment.startsWith('.') || /\.story$/iu.test(segment)))
+    ? [...folderPaths(tree)].filter((entry) => !entry.split('/').some((segment) => hiddenEntry(segment) || /\.story$/iu.test(segment)))
     : [], [oneNoteDialogOpen, tree])
 
   const finishOneNoteImport = useCallback((result: OneNoteImportResult) => {
@@ -13169,7 +13171,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 >
                 <header className="split-pane-head">
                   {splitTab.kind === 'pdf' || isPdfNotePath(splitTab.path) ? <File aria-hidden="true" size={13} /> : <Files aria-hidden="true" size={13} />}
-                  <strong data-i18n-ignore="" title={splitTab.path}>{splitTab.title}</strong>
+                  <strong data-i18n-ignore="" title={originalPath(splitTab.path)}>{splitTab.title}</strong>
                   {splitTab.content !== splitTab.savedContent && <i className="dirty-dot" title={uiText('Noch nicht gespeichert', 'Not saved yet')} />}
                   <button type="button" title="Notizen tauschen (Strg+Umschalt+\)" aria-label="Notizen tauschen" onClick={() => void swapSplitPanes()}><ArrowLeftRight size={14} /></button>
                   <button type="button" title={splitLayout.orientation === 'columns' ? 'Untereinander anordnen' : 'Nebeneinander anordnen'} aria-label={splitLayout.orientation === 'columns' ? 'Untereinander anordnen' : 'Nebeneinander anordnen'} onClick={toggleSplitOrientation}>{splitLayout.orientation === 'columns' ? <Rows2 size={14} /> : <Columns2 size={14} />}</button>

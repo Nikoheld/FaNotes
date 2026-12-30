@@ -1,4 +1,5 @@
 'use strict'
+const { hiddenEntry } = require('./windowsNames.mjs')
 // Detects files that appear, change or vanish in the vault (or a linked folder
 // location) without FaNotes doing it. fs.watch is only a hint; a periodic and
 // on-focus rescan compares cheap signatures, so it also works where recursive
@@ -10,7 +11,7 @@ function isIgnoredWatchPath(relativePath) {
   const parts = relativePath.split(/[\\/]+/).filter(Boolean)
   if (!parts.length) return true
   for (const part of parts) {
-    if (part.startsWith('.')) return true // .fanotes/, hidden files, atomic-write temp files
+    if (hiddenEntry(part)) return true // .fanotes/, hidden files, atomic-write temp files
   }
   const leaf = parts[parts.length - 1].toLowerCase()
   if (leaf.endsWith('.tmp') || leaf.endsWith('~') || leaf.endsWith('.part') || leaf.endsWith('.crdownload')) return true
@@ -24,7 +25,7 @@ function isIgnoredImportWatchPath(relativePath) {
   const parts = relativePath.split(/[\\/]+/).filter(Boolean)
   if (parts[0] === '.fanotes' && (parts.length === 1 || parts[1] === 'pdf-side')) {
     if (parts.length === 1) return false
-    if (parts.slice(2).some((part) => part.startsWith('.'))) return true
+    if (parts.slice(2).some((part) => hiddenEntry(part))) return true
     const leaf = parts[parts.length - 1].toLowerCase()
     return leaf.endsWith('.tmp') || leaf.endsWith('~') || leaf.endsWith('.part') || leaf.endsWith('.crdownload')
   }

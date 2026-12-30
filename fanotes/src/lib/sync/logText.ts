@@ -26,6 +26,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['„{p1}“: der unterbrochene Upload geht bei {n1} % weiter.', '“{p1}”: the interrupted upload continues at {n1} %.'],
   ['1 Änderung im neuen Notizformat wartet, bis das Konto umgewandelt ist.', '1 change in the new note format is waiting until the account is converted.'],
   ['{n1} Änderungen im neuen Notizformat warten, bis das Konto umgewandelt ist.', '{n1} changes in the new note format are waiting until the account is converted.'],
+  ['„{p1}“ hat auf den anderen Geräten denselben Namen wie „{p2}“, aber einen anderen Inhalt. Beide Fassungen bleiben.', '“{p1}” has the same name as “{p2}” on the other devices, but different content. Both versions stay.'],
+  ['„{p1}“ wird noch nicht auf dem Server gelöscht: Der Ordner konnte hier nicht vollständig gelesen werden.', '“{p1}” is not deleted on the server yet: the folder could not be read completely here.'],
   ['„{p1}“ wird erst gelöscht, wenn die umgewandelte Notiz auf dem Server ist.', '“{p1}” is deleted only once the converted note is on the server.'],
   ['{n1} alte Notizen werden erst gelöscht, wenn die umgewandelten Notizen auf dem Server sind.', '{n1} old notes are deleted only once the converted notes are on the server.'],
   ['1 Bild oder Zusatzseite wird erst gelöscht, wenn die umgewandelte Notiz auf dem Server ist.', '1 picture or side page is deleted only once the converted note is on the server.'],

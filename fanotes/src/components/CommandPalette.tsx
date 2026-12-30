@@ -1,3 +1,4 @@
+import { originalPath } from '../../electron/windowsNames.mjs'
 import { ArrowDown, ArrowUp, Columns2, CornerDownLeft, File, FileText, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { loadUiTextVariants, uiText, uiTextVariants } from '../i18n'
@@ -137,7 +138,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
                     className={`palette-note ${index === selected ? 'selected' : ''} ${row.active ? 'is-active-note' : ''}`}
                     onMouseMove={() => setSelected(index)}
                     onClick={(event) => execute(row, event.shiftKey)}
-                    title={row.note.path}
+                    title={originalPath(row.note.path)}
                   >
                     <span className="palette-action-icon">{isPdfPath(row.note.path) ? <File size={15} /> : <FileText size={15} />}</span>
                     <span className="palette-action-copy"><strong>{row.note.title}</strong>{row.note.folder && <small>{row.note.folder}</small>}</span>

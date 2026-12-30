@@ -10,6 +10,7 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { originalName } = require('./windowsNames.mjs')
 const { spawn } = require('node:child_process')
 const { pathToFileURL } = require('node:url')
 
@@ -40,7 +41,7 @@ function officeKindOf(fileName) {
 
 /** `~$Name.docx` owner files, `.~lock.*` and hidden files are not documents. */
 function isOfficeTempName(fileName) {
-  const name = path.basename(String(fileName))
+  const name = originalName(path.basename(String(fileName)))
   return name.startsWith('~$') || name.startsWith('.') || name.startsWith('~WRL') || /^\.~lock\./u.test(name)
 }
 

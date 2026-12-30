@@ -541,8 +541,14 @@ run:
 - **A folder picked through the system file picker** (tablet, SAF) cannot store `" * : < > ? \ |` or control
   characters in names: the provider would write `a_b.md` for `a:b.md`, and that copy would travel back as a new
   note. Such notes wait on the server (`VaultIo.holdsName`, logged with the reason) until renamed elsewhere; the
-  app-private vault and Kanti+ keep every name Linux keeps. Windows desktops skip the same names (`windowsNames`)
-  and list them as not synced.
+  app-private vault and Kanti+ keep every name Linux keeps. On Windows and in Windows-compatible
+  folder sync the engine keeps local paths in its bases and uses the original path for IDs and encrypted metadata.
+  A local `.fnw-` prefix marks reversible substitutions such as `?` → `？`. Literal look-alikes stay distinct.
+  Numbered prefixes protect reserved devices and case collisions. A note and its drawing share the same stem.
+  Unicode forms with the same server ID remain separate locally and the second upload waits for a rename.
+  The first pull replays the manifest, including names previously skipped. Older builds ignore dot names and
+  their bases. The files stay on disk and on the server, and the next upgrade replays the manifest again.
+  If the resulting path is too long, shorten a file or folder name on another device.
 
 ## Failure behaviour
 
