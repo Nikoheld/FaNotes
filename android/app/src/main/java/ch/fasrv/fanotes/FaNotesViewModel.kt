@@ -7000,8 +7000,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         task?.let(::offerTaskBack)
     }
 
+    // A task gesture changes the calendar before its task write queues a calendar save.
+    private var calendarEditVersion = 0L
+
     fun loadCalendar() {
-        val lastEdit = calendarCopy.last
+        val version = calendarEditVersion
         viewModelScope.launch {
             // As in [loadHomework].
             managedNoteMutex.withLock {
@@ -7016,7 +7019,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val loaded = withContext(Dispatchers.IO) { calendarWithHomework() }
                 // Edits appear immediately, even while their saves wait for this lock. Publishing the
                 // old file now would make the next gesture start from the event before the edit.
-                if (calendarCopy.last !== lastEdit) {
+                if (calendarEditVersion != version) {
                     loadCalendar()
                     return@launch
                 }
@@ -7390,18 +7393,26 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         saveCalendar(ch.fasrv.fanotes.desk.saveEditedOccurrence(calendar.value, key, opened, edited))
     }
 
+    /** Look up the timed block again at drop time, including the original ends of overnight events. */
+    private fun draggedOccurrence(key: String): ch.fasrv.fanotes.desk.LaidOutSpan? {
+        val day = runCatching { java.time.LocalDate.parse(key.substringAfterLast('@')) }.getOrNull() ?: return null
+        val current = calendar.value
+        val event = current.events.find { it.id == key.substringBeforeLast('@') } ?: return null
+        return ch.fasrv.fanotes.desk.timedDayLayout(current.copy(events = listOf(event)), day).find { it.key == key }
+    }
+
     fun moveCalendarOccurrence(key: String, start: java.time.LocalDateTime) {
-        saveCalendarDrag(ch.fasrv.fanotes.desk.moveCalendarOccurrence(calendar.value, key, start))
+        val occurrence = draggedOccurrence(key) ?: return calendarEditRejected()
+        if (start == occurrence.originStart) return
+        saveCalendar(ch.fasrv.fanotes.desk.moveCalendarOccurrence(calendar.value, key, start))
     }
 
     fun resizeCalendarOccurrence(key: String, end: java.time.LocalDateTime) {
-        saveCalendarDrag(ch.fasrv.fanotes.desk.resizeCalendarOccurrence(calendar.value, key, end))
-    }
-
-    private fun saveCalendarDrag(next: ch.fasrv.fanotes.desk.CalendarDocument) {
-        // A reload can remove the dragged occurrence or put its start after the requested end.
-        if (next === calendar.value) return calendarEditRejected()
-        saveCalendar(next)
+        val occurrence = draggedOccurrence(key) ?: return calendarEditRejected()
+        if (end == occurrence.originEnd) return
+        // The handle clamps to 15 minutes after the start it showed. A reload may have moved it later.
+        if (!end.isAfter(occurrence.originStart)) return calendarEditRejected()
+        saveCalendar(ch.fasrv.fanotes.desk.resizeCalendarOccurrence(calendar.value, key, end))
     }
 
     private fun calendarEditRejected() {
@@ -7422,6 +7433,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun saveCalendar(next: ch.fasrv.fanotes.desk.CalendarDocument) {
         val before = calendar.value
+        calendarEditVersion += 1
         calendar.value = next
         if (changesHomeworkEvents(before, next)) return changeTasksOf(before, next)
         persistCalendarNote(serializeCalendarMarkdown(next))

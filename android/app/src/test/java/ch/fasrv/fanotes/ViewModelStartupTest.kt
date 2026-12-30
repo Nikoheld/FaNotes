@@ -691,6 +691,52 @@ class ViewModelStartupTest {
     }
 
     @Test
+    fun unchangedCalendarDragsStaySilentAndDoNotWrite() {
+        val model = calendarOpen()
+        val writes = java.util.concurrent.atomic.AtomicInteger()
+        gate().failWrites = { if (it == "Kalender.md") writes.incrementAndGet(); false }
+        val key = "e@2026-12-10"
+        model.moveCalendarOccurrence(key, java.time.LocalDateTime.parse(choir.start))
+        assertEquals(null, model.message.value)
+        model.resizeCalendarOccurrence(key, java.time.LocalDateTime.parse(choir.end))
+        assertEquals(null, model.message.value)
+        // A real move queues behind both gestures and is the only write.
+        model.moveCalendarOccurrence(key, java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("move saved") { storedEvents().single().start == "2026-12-10T14:00" }
+        assertEquals(1, writes.get())
+    }
+
+    @Test
+    fun aReloadDuringATaskShiftKeepsBothDaysOfTwoShifts() {
+        val task = ch.fasrv.fanotes.desk.HomeworkTask("t", "Lesen", dueDate = "2026-12-10",
+            createdAt = "2026-12-01T10:00:00.000Z", updatedAt = "2026-12-01T10:00:00.000Z")
+        val tasks = ch.fasrv.fanotes.desk.HomeworkDocument(listOf(task))
+        val calendar = ch.fasrv.fanotes.desk.applyHomeworkToCalendar(ch.fasrv.fanotes.desk.emptyCalendar(), tasks)
+        write("A.md", "# A\n")
+        write("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(tasks))
+        write("Kalender.md", ch.fasrv.fanotes.desk.serializeCalendarMarkdown(calendar))
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadCalendar()
+        settle("task in calendar") { model.calendar.value.events.singleOrNull()?.id == "hw:t" }
+        val read = gate().apply { holdRead = "Kalender.md" }
+        model.loadCalendar()
+        awaitHeld(read)
+        val write = gate().apply { holdWrite = "Hausaufgaben.md" }
+        try {
+            model.shiftCalendarEvent("hw:t", 1)
+            read.release.countDown()
+            awaitHeld(write)
+            model.shiftCalendarEvent("hw:t", 1)
+        } finally {
+            read.release.countDown()
+            write.release.countDown()
+        }
+        settle("both shifts saved") { storedEvents().single { it.id == "hw:t" }.start == "2026-12-12" }
+        assertEquals("2026-12-12", ch.fasrv.fanotes.desk.parseHomeworkMarkdown(file("Hausaufgaben.md").readText()).tasks.single().dueDate)
+    }
+
+    @Test
     fun aReloadDuringAMoveKeepsTheMoveForTheNextResize() {
         val model = calendarOpen()
         val read = gate().apply { holdRead = "Kalender.md" }

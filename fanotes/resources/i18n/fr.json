@@ -7576,6 +7576,7 @@
   "Term oder Gleichung schreiben": "Écrire un terme ou une équation",
   "Term vereinfachen": "Simplifier le terme",
   "Termin": "Rendez-vous",
+  "Der Termin konnte nicht geändert werden. Prüfe den aktuellen Kalender und versuche es erneut.": "Impossible de modifier le rendez-vous. Vérifiez le calendrier actuel et réessayez.",
   "Termin gelöscht.": "Rendez-vous supprimé.",
   "Termin verschoben.": "Rendez-vous déplacé.",
   "Terminal · im Ordner mit PKGBUILD": "Terminal · dans le dossier avec PKGBUILD",

@@ -7576,6 +7576,7 @@
   "Term oder Gleichung schreiben": "Write a term or equation",
   "Term vereinfachen": "Simplify term",
   "Termin": "Event",
+  "Der Termin konnte nicht geändert werden. Prüfe den aktuellen Kalender und versuche es erneut.": "Couldn’t change the event. Check the current calendar and try again.",
   "Termin gelöscht.": "Event deleted.",
   "Termin verschoben.": "Event moved.",
   "Terminal · im Ordner mit PKGBUILD": "Terminal · in the folder with PKGBUILD",
