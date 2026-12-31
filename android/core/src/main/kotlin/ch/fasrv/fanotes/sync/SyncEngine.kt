@@ -373,10 +373,10 @@ interface SyncHost {
 /** Free storage kept beyond twice a large file's size before its background download starts. */
 private const val BACKGROUND_SPACE_MARGIN_BYTES = 64L * 1024 * 1024
 
-/** A server file id as a file name in the download directory (the ids are hex). */
 /** The files whose name says whose a `.famd` is (FANOTE_FORMAT.md 11.6). */
 private val COMING_NAMES = listOf(".md", ".markdown", ".famd", ".pdf", ".fanote")
 
+/** A server file id as a file name in the download directory (the ids are hex). */
 private val SAFE_FILE_ID = Regex("[A-Za-z0-9_-]{1,200}")
 
 /** Reads that stop once [job] is cancelled (a logout or a vault switch stops a large download or decryption). */
