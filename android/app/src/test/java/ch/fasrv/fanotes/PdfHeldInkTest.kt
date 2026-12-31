@@ -275,6 +275,152 @@ class PdfHeldInkTest {
         assertFalse(file("X.famd").exists())
     }
 
+    /** What the sync waits for: [paths] by a made-up file id. */
+    @Suppress("UNCHECKED_CAST")
+    private fun waiting() = graph.engine.javaClass.getDeclaredField("waitingPaths").apply { isAccessible = true }.get(graph.engine) as MutableMap<String, String>
+
+    /** A note of the name is on its way: the page waits, says so and offers the own name only while no sync runs. */
+    private fun aNoteOnItsWay(split: Boolean) {
+        start(note = false)
+        graph.store = NoteStore(graph.vault, awaited = graph::awaitedPaths)
+        waiting()["made-up"] = "X.md"
+        show(split)
+        assertEquals(InkMissing.NAME_ARRIVING, missing(split))
+        assertEquals(0, strokes(split))
+        assertTrue(missing(split)!!.offersOwnName(syncing = false))
+        assertFalse(missing(split)!!.offersOwnName(syncing = true))
+        model.refreshTree()
+        quiet()
+        assertEquals("asked again, it still waits", InkMissing.NAME_ARRIVING, missing(split))
+        // No stroke begins before that.
+        val before = file("X.famd").readBytes()
+        line(session(split), 0.7)
+        changed(split)
+        quiet()
+        assertEquals(0, strokes(split))
+        assertFalse(model.unsaved.value || model.splitUnsaved.value)
+        assertArrayEquals(before, file("X.famd").readBytes())
+    }
+
+    /** The next stroke is saved with the [count] - 1 before it, each once, and into no copy. */
+    private fun strokeGoesToTheOthers(split: Boolean, count: Int) {
+        line(session(split), 0.2 + count * 0.06)
+        changed(split)
+        settle("stroke $count in the file") { stored().size == count && !(if (split) model.splitUnsaved.value else model.unsaved.value) }
+        assertEquals("each once", count, stored().toSet().size)
+        assertEquals(count, strokes(split))
+        assertEquals(emptyList<String>(), conflicts())
+    }
+    /** Where each stroke of `X.famd` begins. */
+    private fun stored() = ch.fasrv.fanotes.famd.readFamdForEdit(file("X.famd").readBytes(), "X", null).document.strokes.map { Math.round(it.points.first().y * 1000) }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun syncState() = graph.engine.javaClass.declaredFields.onEach { it.isAccessible = true }.map { it.get(graph.engine) }
+        .first { it is kotlinx.coroutines.flow.MutableStateFlow<*> && it.value is ch.fasrv.fanotes.sync.SyncPublicState } as kotlinx.coroutines.flow.MutableStateFlow<ch.fasrv.fanotes.sync.SyncPublicState>
+    private fun sync(status: ch.fasrv.fanotes.sync.SyncStatus) { syncState().let { it.value = it.value.copy(status = status) } }
+
+    /** `X.famd` says that it was made on the PDF, as every save of a shown page leaves it. */
+    private fun withRecord() {
+        val payload = ch.fasrv.fanotes.famd.parseFamd(file("X.famd").readText()).payload!!
+        payload.obj("ink")!!.fields[ch.fasrv.fanotes.ink.PDF_INK_LAYOUT_KEY] = ch.fasrv.fanotes.json.parseJson("""{"column":760,"top":20,"gap":14,"border":1}""")
+        file("X.famd").writeText(ch.fasrv.fanotes.famd.serializeFamd("", payload))
+    }
+
+    /** The PDF is open and a note of its name is on its way: every stroke is saved by itself, once, whether the note comes or the sync fails. */
+    private fun strokesDuringTheSync(split: Boolean, comes: Boolean) {
+        start(note = false)
+        withRecord()
+        graph.store = NoteStore(graph.vault, awaited = graph::awaitedPaths)
+        show(split)
+        assertEquals(3, strokes(split))
+        sync(ch.fasrv.fanotes.sync.SyncStatus.SYNCING)
+        waiting()["made-up"] = "X.md"
+        for (count in 4..6) strokeGoesToTheOthers(split, count)
+        // One more is not saved yet when the sync ends.
+        line(session(split), 0.95)
+        changed(split)
+        if (comes) file("X.md").writeText("# X\n\nGetippt\n")
+        waiting().clear()
+        sync(if (comes) ch.fasrv.fanotes.sync.SyncStatus.IDLE else ch.fasrv.fanotes.sync.SyncStatus.ERROR)
+        model.refreshTree()
+        settle("the last stroke") { stored().size == 7 }
+        quiet()
+        assertNull(missing(split))
+        assertEquals(7, strokes(split))
+        strokeGoesToTheOthers(split, 8)
+        assertEquals(emptyList<File>(), recovery())
+    }
+    @Test fun strokesOfTheMainViewWhileTheNoteComes() = strokesDuringTheSync(split = false, comes = true)
+    @Test fun strokesOfTheSplitWhileTheNoteComes() = strokesDuringTheSync(split = true, comes = true)
+    @Test fun strokesOfTheMainViewWhileTheSyncFails() = strokesDuringTheSync(split = false, comes = false)
+    @Test fun strokesOfTheSplitWhileTheSyncFails() = strokesDuringTheSync(split = true, comes = false)
+
+    /**
+     * The app is closed while the note is on its way, and starts again: the strokes are in the file already, nothing is put back into a
+     * copy, whether the sync has listed the note again or not yet (after a restart it has not).
+     */
+    private fun closedMeanwhile(split: Boolean, listed: Boolean) {
+        start(note = false)
+        withRecord()
+        graph.store = NoteStore(graph.vault, awaited = graph::awaitedPaths)
+        show(split)
+        waiting()["made-up"] = "X.md"
+        for (count in 4..5) strokeGoesToTheOthers(split, count)
+        line(session(split), 0.95)
+        changed(split)
+        // As the activity does when it goes away.
+        val leaving = model.saveInBackground()
+        settle("the last save") { leaving.isCompleted }
+        assertEquals(6, stored().size)
+        waiting().clear()
+        if (listed) waiting()["made-up"] = "X.md"
+        model = FaNotesViewModel(ApplicationProvider.getApplicationContext())
+        settle("the start") { model.startupFinished }
+        show(split)
+        quiet()
+        assertEquals(emptyList<String>(), conflicts())
+        assertEquals(emptyList<File>(), recovery())
+        assertEquals(6, stored().toSet().size)
+        assertEquals(if (listed) InkMissing.NAME_ARRIVING else null, missing(split))
+        sync(ch.fasrv.fanotes.sync.SyncStatus.SYNCING)
+        shadowOf(Looper.getMainLooper()).idle()
+        file("X.md").writeText("# X\n\nGetippt\n")
+        waiting().clear()
+        sync(ch.fasrv.fanotes.sync.SyncStatus.IDLE)
+        settle("the handwriting") { missing(split) == null && shows(split) && strokes(split) == 6 }
+        strokeGoesToTheOthers(split, 7)
+    }
+    @Test fun theMainViewIsClosedMeanwhile() { closedMeanwhile(split = false, listed = true) }
+    @Test fun theSplitIsClosedMeanwhile() { closedMeanwhile(split = true, listed = true) }
+    @Test fun theMainViewIsClosedMeanwhileAndTheNoteIsNotListedYet() { closedMeanwhile(split = false, listed = false) }
+
+    /** The files of the name are here while the sync goes on with others: the page does not wait for its end. */
+    private fun goesOnDuringTheSync(split: Boolean) {
+        aNoteOnItsWay(split)
+        waiting().clear()
+        syncState().let { state -> state.value = state.value.copy(progress = ch.fasrv.fanotes.sync.SyncProgress("pull", 3, 900)) }
+        settle("the handwriting") { missing(split) == null && shows(split) && strokes(split) == 3 }
+        strokeGoesToTheOthers(split, 4)
+    }
+    @Test fun theMainViewGoesOnDuringTheSync() = goesOnDuringTheSync(split = false)
+    @Test fun theSplitGoesOnDuringTheSync() = goesOnDuringTheSync(split = true)
+
+    /** The note never arrives: under its own name the PDF takes strokes again, and the handwriting is in one named copy. */
+    private fun aNoteThatNeverArrives(split: Boolean) {
+        aNoteOnItsWay(split)
+        val before = file("X.famd").readBytes()
+        model.givePdfItsOwnName("X.pdf")
+        settle("the new name") { if (split) model.splitPath.value == "X (PDF).pdf" && model.splitEditable.value else model.open.value?.path == "X (PDF).pdf" }
+        quiet()
+        line(session(split), 0.6)
+        changed(split)
+        settle("the save") { file("X (PDF).famd").exists() }
+        assertArrayEquals(before, file("X.famd").readBytes())
+        assertArrayEquals(before, file(conflicts().single()).readBytes())
+    }
+    @Test fun aNoteThatNeverArrivesLeavesTheMainViewAWayOut() = aNoteThatNeverArrives(split = false)
+    @Test fun aNoteThatNeverArrivesLeavesTheSplitAWayOut() = aNoteThatNeverArrives(split = true)
+
     /** A pen on such a page is refused with the sentence; a finger only scrolls. */
     @Test
     fun aPenIsRefusedAloud() {

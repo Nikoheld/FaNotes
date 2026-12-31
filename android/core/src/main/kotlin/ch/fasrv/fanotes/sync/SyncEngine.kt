@@ -374,6 +374,9 @@ interface SyncHost {
 private const val BACKGROUND_SPACE_MARGIN_BYTES = 64L * 1024 * 1024
 
 /** A server file id as a file name in the download directory (the ids are hex). */
+/** The files whose name says whose a `.famd` is (FANOTE_FORMAT.md 11.6). */
+private val COMING_NAMES = listOf(".md", ".markdown", ".famd", ".pdf", ".fanote")
+
 private val SAFE_FILE_ID = Regex("[A-Za-z0-9_-]{1,200}")
 
 /** Reads that stop once [job] is cancelled (a logout or a vault switch stops a large download or decryption). */
@@ -1862,7 +1865,9 @@ class SyncEngine(
             error = "Sync paused because memory is low. Local and remote copies were kept. Retry manually."))
     }
 
-    private suspend fun pull(manual: Boolean = false): Int {
+    private suspend fun pull(manual: Boolean = false): Int = try { pullListed(manual) } finally { comingPaths.clear() }
+
+    private suspend fun pullListed(manual: Boolean): Int {
         phase = "pull"
         val active = session ?: return 0
         val currentHost = host ?: return 0
@@ -1920,6 +1925,11 @@ class SyncEngine(
         val fresh = pending.take(listed).toSet()
         val (inkDeletes, others) = pending.partition { it.deleted && idIndex[it.id]?.endsWith(".famd", ignoreCase = true) == true }
         val order = others + inkDeletes
+        for (entry in others) {
+            if (entry.deleted || idIndex[entry.id]?.let { table.files[it] }?.let { it.revision >= entry.revision } == true) continue
+            val path = runCatching { decryptMeta(syncKeys, entry.id, entry.meta ?: continue).path }.getOrNull() ?: continue
+            if (COMING_NAMES.any { path.endsWith(it, ignoreCase = true) } && acceptsPath(path)) comingPaths[entry.id] = path
+        }
         publish(state.value.copy(progress = SyncProgress("pull", 0, pending.size)))
         var conflicts = 0
         val written = mutableListOf<String>()
@@ -1936,6 +1946,8 @@ class SyncEngine(
             }
             val result = applyRemote(entry, idIndex, syncKeys, currentHost, active, table)
             if (result.result == "skipped" && !entry.deleted) result.path?.let { waitingPaths[entry.id] = it }
+            // A file that is open in an editor was put off: it is not here yet.
+            if (result.result != "deferred") comingPaths.remove(entry.id)
             if (result.result == "conflict") conflicts += 1
             if ((result.result == "written" || result.result == "conflict") && result.path != null) written += result.path
             if (result.result == "removed" && result.path != null) removed += result.path
@@ -4198,7 +4210,10 @@ class SyncEngine(
      * or converted as if it knew them all (FANOTE_FORMAT.md 11.3 step 1). After a restart they are known from the stored
      * entries at once, before the first pull ([recallWaiting]).
      */
-    fun awaitedPaths(): Collection<String> = waitingPaths.values.toList()
+    fun awaitedPaths(): Collection<String> = (comingPaths.values + waitingPaths.values).distinct()
+
+    /** File id -> path of the notes and PDFs the running pull has listed and not written yet, from before its first write (11.6). */
+    private val comingPaths = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
      * The paths of the entries a stored state still waits for, read from their encrypted names: nothing new in the state,

@@ -348,4 +348,195 @@ class FamdOwnerSyncTest {
         w.settle()
         w.assertEverywhere(listOf("Blatt.famd", "Blatt.pdf", "Notiz.famd", "Notiz.md"))
     }
+
+    private fun AndroidDevice.awaited() = engine.awaitedPaths().toSet()
+    /** What `Blatt.pdf` shows when it is opened now: its strokes and why it shows none. */
+    private fun World.opened(device: AndroidDevice) = store(device).readNote("Blatt.pdf").let { it.document.strokes.size to it.inkHeld }
+
+    /** Runs [action] once, at the first fetch at which [now] holds. */
+    private fun AndroidDevice.whenFetching(now: () -> Boolean, action: () -> Unit) {
+        duringDownload = { if (now()) action() else whenFetching(now, action) }
+    }
+
+    /** A has a PDF without handwriting, B a note with handwriting under the same name, whose text the server lists after the `.famd`. */
+    private fun noteOnItsWayToThePdf() = World().also {
+        it.a.put("Blatt.pdf", pdfBytes)
+        it.a.sync()
+        it.store(it.b).createMarkdown("", "Blatt")
+        it.draw(it.b, "Blatt.md")
+        it.b.sync()
+        it.b.put("Blatt.md", it.b.bytes("Blatt.md")!! + "\nMore made-up words\n".toByteArray())
+        it.b.sync()
+    }
+
+    /** 11.6: the names a sync has listed count from before its first write, so the PDF neither shows nor takes the note's handwriting. */
+    @Test
+    fun aPdfOpenedBetweenTwoFilesOfOneSyncShowsAndTakesNothingOfTheNote() {
+        val w = noteOnItsWayToThePdf()
+        var seen: Pair<Int, ch.fasrv.fanotes.vault.PdfInkHeld?>? = null
+        var refused = false
+        w.a.whenFetching({ w.a.bytes("Blatt.famd") != null && w.a.bytes("Blatt.md") == null }) {
+            seen = w.opened(w.a)
+            assertTrue("Blatt.md" in w.a.awaited() && "Blatt.famd" !in w.a.awaited(), w.a.awaited().toString())
+            refused = runCatching { w.draw(w.a, "Blatt.pdf") }.isFailure
+        }
+        w.a.sync()
+        assertEquals(0 to ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING, seen)
+        assertTrue(refused, "no stroke is taken")
+        assertEquals(emptySet(), w.a.awaited())
+        w.settle()
+        for (device in listOf(w.a, w.b)) {
+            assertEquals(1, device.strokes("Blatt.famd"))
+            assertEquals(1, w.store(device).readNote("Blatt.md").document.strokes.size)
+        }
+        assertEquals(ch.fasrv.fanotes.vault.FamdSide.NOTE, ch.fasrv.fanotes.vault.famdOwner(w.a.vault, "Blatt.pdf").owner)
+    }
+
+    /** The sync does not know the PDF: copied into the folder without a word, before the sync or in the middle of it. */
+    @Test
+    fun aPdfTheSyncDoesNotKnowWaitsForTheNoteToo() {
+        for (when_ in listOf("before the sync", "in the middle of it")) {
+            val w = World()
+            w.store(w.b).createMarkdown("", "Blatt")
+            w.draw(w.b, "Blatt.md")
+            w.b.sync()
+            w.b.put("Blatt.md", w.b.bytes("Blatt.md")!! + "\nMore made-up words\n".toByteArray())
+            w.b.sync()
+            if (when_ == "before the sync") w.a.vault.write("Blatt.pdf", pdfBytes)
+            var seen: Pair<Int, ch.fasrv.fanotes.vault.PdfInkHeld?>? = null
+            w.a.whenFetching({ w.a.bytes("Blatt.famd") != null && w.a.bytes("Blatt.md") == null }) {
+                w.a.vault.write("Blatt.pdf", pdfBytes)
+                seen = w.opened(w.a)
+            }
+            w.a.sync()
+            assertEquals(0 to ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING, seen, when_)
+            w.settle()
+            for (device in listOf(w.a, w.b)) assertEquals(1, w.store(device).readNote("Blatt.md").document.strokes.size, when_)
+        }
+    }
+
+    /** Known limit (11.6): the app ends in the middle of a pull. The note counts again once the next sync has listed it. */
+    @Test
+    fun afterARestartInTheMiddleOfAPullTheNextSyncListsTheNoteAgain() {
+        val w = noteOnItsWayToThePdf()
+        w.a.whenFetching({ w.a.bytes("Blatt.famd") != null && w.a.bytes("Blatt.md") == null }) { w.a.endAfter = 0 }
+        w.a.trySync()
+        w.a.endAfter = Int.MAX_VALUE
+        w.a.restart()
+        assertNull(w.a.bytes("Blatt.md"))
+        assertEquals(emptySet(), w.a.awaited())
+        var seen: Pair<Int, ch.fasrv.fanotes.vault.PdfInkHeld?>? = null
+        w.a.whenFetching({ w.a.bytes("Blatt.md") == null }) { seen = w.opened(w.a) }
+        w.a.sync()
+        assertEquals(0 to ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING, seen)
+        w.settle()
+        assertEquals(1, w.store(w.a).readNote("Blatt.md").document.strokes.size)
+    }
+
+    /** A long sync: a PDF whose own files are all here does not wait for the others. */
+    @Test
+    fun aNameLeavesTheListWithItsLastFileNotWithTheWholeSync() {
+        val w = World()
+        w.store(w.b).importPdf("", "Blatt.pdf", pdfBytes)
+        w.draw(w.b, "Blatt.pdf")
+        w.b.sync()
+        w.b.put("Blatt.md", "# Made-up text\n".toByteArray())
+        w.b.sync()
+        for (i in 1..4) { w.b.put("Later $i.md", "# Later $i\n".toByteArray()); w.b.sync() }
+        val seen = mutableListOf<Pair<Int, ch.fasrv.fanotes.vault.PdfInkHeld?>>()
+        w.a.whenFetching({ w.a.bytes("Blatt.pdf") != null && w.a.bytes("Blatt.famd") != null && w.a.bytes("Blatt.md") == null }) {
+            seen += w.opened(w.a)
+            w.a.whenFetching({ w.a.bytes("Blatt.md") != null }) {
+                seen += w.opened(w.a)
+                assertTrue(w.a.awaited().isNotEmpty() && w.a.awaited().all { it.startsWith("Later") }, w.a.awaited().toString())
+            }
+        }
+        w.a.sync()
+        assertEquals(listOf(0 to ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING, 1 to null), seen)
+    }
+
+    /** A new text of the note comes while the PDF is open with its own handwriting: it stays, takes strokes, and is asked as before afterwards. */
+    @Test
+    fun aNewTextOfTheNoteDoesNotCloseAnOpenPdf() {
+        val w = pdfThenNote()
+        w.laptop.put("Blatt.md", "# Other made-up text\n")
+        w.laptop.sync()
+        val open = w.store(w.a).readNote("Blatt.pdf")
+        assertNull(open.inkHeld)
+        var ran = false
+        w.a.whenFetching({ "Blatt.md" in w.a.awaited() }) {
+            assertNull(ch.fasrv.fanotes.vault.pdfInkHeld(w.a.vault, "Blatt.pdf"), "an open page is asked by the files that are here")
+            val ink = InkSession(open.document)
+            ink.beginStroke()
+            for (i in 0..3) ink.addSample(StrokePoint(0.2 + i * 0.05, 0.6, i * 9.0, 0.5, 0.0, 0.0, "pen"))
+            ink.endStroke(StrokeStyle(), ch.fasrv.fanotes.famd.isoNow())
+            w.store(w.a).save(open, ink.document, open.markdown, guardDisk = true)
+            ran = true
+        }
+        w.a.engine.notifyLocalChange()
+        w.a.sync()
+        assertTrue(ran)
+        assertEquals(2 to null, w.opened(w.a))
+        w.settle()
+        assertEquals(2, w.b.strokes("Blatt.famd"))
+        w.assertEverywhere(listOf("Blatt.famd", "Blatt.md", "Blatt.pdf"))
+    }
+
+    /** The list ends with its sync, however that ends; a file that was only put off counts until then. */
+    @Test
+    fun whatASyncHasListedIsForgottenAtItsEndHoweverItEnds() {
+        for (how in listOf("an error", "sign-out", "the note is open")) {
+            val w = noteOnItsWayToThePdf()
+            for (i in 1..3) { w.b.put("Later $i.md", "# Later $i\n".toByteArray()); w.b.sync() }
+            var during = emptySet<String>()
+            val out = arrayOfNulls<Thread>(1)
+            if (how == "the note is open") w.a.busy = setOf("Blatt.md")
+            w.a.whenFetching({ if (how == "the note is open") w.a.bytes("Later 1.md") != null else w.a.bytes("Blatt.famd") != null }) {
+                during = w.a.awaited()
+                if (how == "an error") throw java.io.IOException("offline")
+                if (how == "sign-out") out[0] = kotlin.concurrent.thread { kotlinx.coroutines.runBlocking { w.a.engine.logout() } }.also { Thread.sleep(300) }
+            }
+            w.a.trySync()
+            out[0]?.join()
+            assertTrue("Blatt.md" in during, "$how: $during")
+            assertEquals(emptySet(), w.a.awaited(), how)
+        }
+    }
+
+    /**
+     * A note that can never be stored here (damaged on the server) keeps its name waiting, also after a restart. The way out is the
+     * PDF's own name: the PDF takes strokes again, what was in the `.famd` stays there and in one named copy, on every device.
+     */
+    @Test
+    fun aNoteThatNeverArrivesLeavesThePdfAWayOut() {
+        val w = World()
+        w.store(w.a).importPdf("", "Blatt.pdf", pdfBytes)
+        w.draw(w.a, "Blatt.pdf")
+        w.settle()
+        w.b.put("Blatt.md", "# Made-up text\n".toByteArray())
+        w.b.sync()
+        w.a.damaged = true
+        repeat(3) { w.a.trySync() }
+        assertNull(w.a.bytes("Blatt.md"))
+        assertEquals(setOf("Blatt.md"), w.a.awaited())
+        assertEquals(0 to ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING, w.opened(w.a))
+        w.a.restart()
+        assertEquals(0 to ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING, w.opened(w.a))
+        val before = w.a.bytes("Blatt.famd")!!
+        val store = w.store(w.a)
+        val next = store.rename("Blatt.pdf", store.pdfOwnTitle("Blatt.pdf"))
+        assertEquals("Blatt (PDF).pdf", next)
+        val copy = store.takeKeptCopies().single()
+        assertTrue(before.contentEquals(w.a.bytes("Blatt.famd")!!) && before.contentEquals(w.a.bytes(copy)!!))
+        assertNull(store.readNote(next).inkHeld)
+        w.draw(w.a, next)
+        w.a.trySync()
+        w.a.damaged = false
+        w.settle()
+        for (device in listOf(w.a, w.b)) {
+            assertEquals(listOf(1, 1, 1), listOf("Blatt.famd", copy, "Blatt (PDF).famd").map { device.strokes(it) })
+            assertNotNull(device.bytes("Blatt.md"))
+            assertNull(device.bytes("Blatt.pdf"))
+        }
+    }
 }

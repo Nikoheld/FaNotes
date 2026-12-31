@@ -47,6 +47,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkSession
 import ch.fasrv.fanotes.vault.*
@@ -438,6 +439,11 @@ fun NoteEditorScreen(model: CompanionModel) {
             Box(Modifier.padding(Space.md)) {
                 InfoBanner(t(R.string.note_ink_pending_title), t(R.string.note_ink_pending_body), if (model.busy) null else t(R.string.sync_now), tone = StateTone.Warning,
                     onAction = { model.syncThenReopen(editor) })
+            }
+            // A note that never arrives must not keep the PDF read-only for good.
+            val sync by model.graph.engine.state.collectAsStateWithLifecycle()
+            if (editor.note?.inkHeld != null && !model.busy && sync.status != ch.fasrv.fanotes.sync.SyncStatus.SYNCING) {
+                TextButton(onClick = { model.givePdfItsOwnName(editor) }, modifier = Modifier.padding(horizontal = Space.md)) { Text(t(R.string.pdf_own_name)) }
             }
             if (!editor.isPdf) return
         }

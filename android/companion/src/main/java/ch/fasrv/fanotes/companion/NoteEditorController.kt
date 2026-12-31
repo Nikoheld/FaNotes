@@ -37,8 +37,11 @@ import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.takeWhile
 
 /**
@@ -182,7 +185,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         load()
         // Whose the handwriting beside a PDF is can change with any file of its name (FANOTE_FORMAT.md 11.6).
         scope.launch {
-            kotlinx.coroutines.flow.merge(graph.vaultChanges, graph.engine.state.map { it.status == ch.fasrv.fanotes.sync.SyncStatus.SYNCING }.distinctUntilChanged().map { })
+            // A long sync: a page that waits for a file of its name goes on once that is here.
+            val arrived = graph.engine.state.map { it.progress?.done }.distinctUntilChanged().conflate()
+                .filter { note?.inkHeld == ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING }.onEach { delay(500) }
+            kotlinx.coroutines.flow.merge(graph.vaultChanges, graph.engine.state.map { it.status == ch.fasrv.fanotes.sync.SyncStatus.SYNCING }.distinctUntilChanged().map { }, arrived.map { })
                 .takeWhile { !closed }.collect { lookAtPdfName() }
         }
     }

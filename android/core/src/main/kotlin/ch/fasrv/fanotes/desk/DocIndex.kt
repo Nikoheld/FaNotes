@@ -66,12 +66,12 @@ private fun stamp(entry: VaultEntry?) = if (entry == null) "-" else "${entry.siz
  * Every file of the vault that the index covers, with the signature of the files its text comes from. [notShown] is asked for a PDF
  * with a text note of its name: its handwriting is not found under the PDF when the PDF does not show it.
  */
-fun docSources(files: List<VaultEntry>, notShown: (pdf: String) -> Boolean = { false }): List<DocSource> {
+fun docSources(files: List<VaultEntry>, awaited: Collection<String> = emptyList(), notShown: (pdf: String) -> Boolean = { false }): List<DocSource> {
     val byPath = HashMap<String, VaultEntry>(files.size * 2)
     for (file in files) if (!file.directory) byPath[file.path] = file
     val sources = ArrayList<DocSource>()
     val coveredFamd = HashSet<String>()
-    val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(byPath.keys)
+    val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(byPath.keys + awaited)
     for ((path, file) in byPath) {
         if (isMarkdownPath(path) && !path.startsWith(".")) {
             val famd = companionPath(path, ".famd")

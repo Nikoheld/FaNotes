@@ -248,6 +248,22 @@
    "expect": {"owner": "unclear", "step": 1, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
   },
   {
+   "name": "the text note is only on its way, the file has a PDF page layout",
+   "notes": [],
+   "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"], "pdfLayout": true},
+   "pdf": "Biologie.pdf",
+   "pending": ["Biologie.md"],
+   "expect": {"owner": "unclear", "step": 1, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
+  },
+  {
+   "name": "the text note is only on its way, the file says nothing about whose it is",
+   "notes": [],
+   "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"]},
+   "pdf": "Biologie.pdf",
+   "pending": ["Biologie.md"],
+   "expect": {"owner": "unclear", "step": 1, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
+  },
+  {
    "name": "the .famd is still arriving, the note claims the one on disk",
    "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
    "famd": {"text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n", "holds": ["ink"]},

@@ -189,7 +189,7 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
             val files = withContext(Dispatchers.IO) { graph.vault.walkFiles() }
             val sizes = HashMap<String, Long>(files.size * 2)
             for (entry in files) sizes[entry.path] = entry.size
-            val listed = docSources(files) { pdf -> ch.fasrv.fanotes.vault.pdfInkHeld(graph.vault, pdf, graph.awaitedPaths()) != null }
+            val listed = docSources(files, graph.awaitedPaths()) { pdf -> ch.fasrv.fanotes.vault.pdfInkHeld(graph.vault, pdf, graph.awaitedPaths()) != null }
             val plan = planDocIndex(listed, entries.values)
             status.value = DocIndexStatus(total = plan.total, indexed = plan.total - plan.todo.size, running = true)
             if (plan.drop.isNotEmpty()) {

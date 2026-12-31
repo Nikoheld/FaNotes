@@ -358,6 +358,51 @@ class PdfShowsItsInkTest {
         assertEquals(0, strokes(store, "X.pdf"))
     }
 
+    /** A text note that is only on its way counts like one that is here, in every place that asks whose the handwriting is. */
+    @Test
+    fun aNoteThatIsOnlyPendingCountsEverywhere() {
+        val coming = listOf("X.md")
+        fun disk(vararg more: Pair<String, ByteArray>) = folder("X.pdf" to pdf, "X.famd" to ink(), *more).let { it to NoteStore(DirectoryVault(it), awaited = { coming }) }
+        val before = ink()
+        val (root, store) = disk()
+        val io = DirectoryVault(root)
+        fun untouched(root: Path, what: String) = assertContentEquals(before, Files.readAllBytes(root.resolve("X.famd")), what)
+        // Shown, in the list, searched.
+        assertEquals(PdfInkHeld.ARRIVING, store.readNote("X.pdf").inkHeld)
+        assertEquals(0, store.peekNote("X.pdf").document.strokes.size)
+        fun indexed(awaited: List<String>) = docSources(io.walkFiles(), awaited) { pdfInkHeld(io, it, awaited) != null }.single { it.path == "X.pdf" }
+        assertNull(indexed(coming).famdPath)
+        assertEquals("X.famd", indexed(emptyList()).famdPath)
+        // Written into.
+        val note = store.readNote("X.pdf")
+        assertTrue(runCatching { store.save(note, note.document.withLine(0.5), "", guardDisk = true) }.isFailure)
+        untouched(root, "save")
+        // Shared: taken before the sync listed the note, and after.
+        val early = shareFilesOf(io, "X.pdf")
+        assertTrue(ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD in early.files && stillTaken(io, "X.pdf", early))
+        assertFalse(stillTaken(io, "X.pdf", early, coming))
+        assertFalse(ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD in shareFilesOf(io, "X.pdf", coming).files)
+        // Converted: nothing of the name is, until the note is here.
+        val work = Files.createTempDirectory("pdf-shows-work").also { roots.add(it) }
+        fun planned(awaited: List<String>) = FanoteMigration(io, work.toFile(), FanoteTestVault.generator, deviceName = { "Test" }, awaited = { awaited }).plan().map { it.main }
+        assertEquals(emptyList(), planned(coming))
+        assertEquals(listOf("X.pdf"), planned(emptyList()))
+        // Renamed, moved, deleted, put into the trash (a PDF is never duplicated): the handwriting stays where it is.
+        Files.createDirectories(root.resolve("Fach"))
+        val acts = mapOf<String, (NoteStore) -> Unit>(
+            "rename" to { it.rename("X.pdf", "Y") }, "move" to { it.moveEntry("X.pdf", "Fach") }, "delete" to { it.delete("X.pdf") },
+            "trash" to { it.trashEntry("X.pdf", "made-up", "2026-12-31T00:00:00.000Z") },
+        )
+        for ((what, act) in acts) {
+            val (place, notes) = disk("Fach/Z.md" to typed)
+            act(notes)
+            untouched(place, what)
+            val others = DirectoryVault(place).walkFiles().map { it.path }.filter { it.endsWith(".famd") && it != "X.famd" && !it.startsWith(".") }
+            assertEquals(if (what == "rename" || what == "move") 1 else 0, others.size, "$what: $others")
+            assertTrue(others.all { "(Konflikt" in it }, "$what: $others")
+        }
+    }
+
     /** The search finds the handwriting under the note, not under the PDF that does not show it; nobody is asked about other PDFs. */
     @Test
     fun theIndexFollowsThePage() {

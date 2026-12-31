@@ -191,9 +191,11 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     private val http = OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") })
     /** Whatever this device sends of its files does not arrive. */
     @Volatile var onlyReads = false
+    /** Files that are fetched arrive damaged. */
+    @Volatile var damaged = false
     private val counting = object : SyncTransport {
         private fun count(request: SyncHttpRequest) { if (onlyReads && request.method != "GET" && "/files" in request.url) throw java.io.IOException("only reading"); if (request.method == "PUT" && "/files/" in request.url) uploads.incrementAndGet(); if (request.method == "GET" && "/files/" in request.url) { downloads.incrementAndGet(); duringDownload?.let { duringDownload = null; it() } } }
-        override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse { alive(); count(request); return http.execute(request) }
+        override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse { alive(); count(request); return http.execute(request).let { if (damaged && request.method == "GET" && "/files/" in request.url) it.copy(body = it.body.reversedArray()) else it } }
         override suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse { alive(); count(request); return http.executeTo(request, open) }
     }
     val api = SyncApi(

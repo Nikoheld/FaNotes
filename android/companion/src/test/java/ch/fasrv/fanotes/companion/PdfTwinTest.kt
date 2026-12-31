@@ -207,6 +207,82 @@ class PdfTwinTest {
         assertEquals(1, model.graph.store.readNote("Blatt (PDF).pdf").document.strokes.size)
     }
 
+    /** A note of the name is on its way: the page waits, goes on once the files are here, and has a way out when they never come. */
+    @Test
+    fun aNoteOnItsWayKeepsThePageWaitingAndLeavesAWayOut() {
+        fixture.writeBytes("Blatt.pdf", pdfBytes)
+        strayHandwriting()
+        val before = famd()
+        val engine = model.graph.engine
+        @Suppress("UNCHECKED_CAST")
+        val waiting = engine.javaClass.getDeclaredField("waitingPaths").apply { isAccessible = true }.get(engine) as MutableMap<String, String>
+        waiting["made-up"] = "Blatt.md"
+        model.openNote("Blatt.pdf")
+        settle("the page") { model.editor?.note != null }
+        assertEquals(PdfInkHeld.ARRIVING, model.editor!!.note!!.inkHeld)
+        assertTrue(model.editor!!.readOnly && model.editor!!.document!!.strokes.isEmpty())
+        // The sync is still at other files.
+        waiting.clear()
+        val state = engine.javaClass.declaredFields.map { it.isAccessible = true; it.get(engine) }.filterIsInstance<kotlinx.coroutines.flow.MutableStateFlow<*>>().first { it.value is ch.fasrv.fanotes.sync.SyncPublicState }
+        @Suppress("UNCHECKED_CAST")
+        (state as kotlinx.coroutines.flow.MutableStateFlow<ch.fasrv.fanotes.sync.SyncPublicState>).let { it.value = it.value.copy(progress = ch.fasrv.fanotes.sync.SyncProgress("pull", 3, 900)) }
+        settle("the handwriting") { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100)); model.editor?.note?.inkHeld == null && model.editor?.document?.strokes?.size == 1 }
+        waiting["made-up"] = "Blatt.md"
+        model.openNote("Blatt.pdf")
+        settle("the page waits again") { model.editor?.note?.inkHeld == PdfInkHeld.ARRIVING }
+        model.givePdfItsOwnName(model.editor!!)
+        settle("the page under its new name") { model.editor?.path == "Blatt (PDF).pdf" && model.editor?.note != null }
+        assertNull(model.editor!!.note!!.inkHeld)
+        assertTrue(!model.editor!!.readOnly)
+        assertEquals(before, famd())
+        assertEquals(before, file(copies().single()).readBytes().toList())
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun engineField(pick: (Any?) -> Boolean) = model.graph.engine.let { engine -> engine.javaClass.declaredFields.onEach { it.isAccessible = true }.map { it.get(engine) }.first(pick) }
+    @Suppress("UNCHECKED_CAST")
+    private fun waiting() = model.graph.engine.let { it.javaClass.getDeclaredField("waitingPaths").apply { isAccessible = true }.get(it) as MutableMap<String, String> }
+    @Suppress("UNCHECKED_CAST")
+    private fun sync(status: ch.fasrv.fanotes.sync.SyncStatus) =
+        (engineField { it is kotlinx.coroutines.flow.MutableStateFlow<*> && it.value is ch.fasrv.fanotes.sync.SyncPublicState } as kotlinx.coroutines.flow.MutableStateFlow<ch.fasrv.fanotes.sync.SyncPublicState>)
+            .let { it.value = it.value.copy(status = status) }
+
+    /**
+     * A note of the name is on its way while the PDF is open: every stroke is saved, once, whether the note comes, the sync fails, or the
+     * app is closed and started again meanwhile (with the note listed again, or not yet).
+     */
+    @Test
+    fun strokesWhileANoteIsOnItsWayAreSavedOnceEach() {
+        for (how in listOf("comes", "fails", "closed", "closed, not listed yet")) {
+            for (name in listOf("Blatt.md", "Blatt.famd", "Blatt.pdf")) file(name).delete()
+            fixture.writeBytes("Blatt.pdf", pdfBytes)
+            var editor = openPdf().first
+            drawAndSave(editor, 0.1)
+            assertNotNull("the file says that it is the PDF's", layout())
+            sync(ch.fasrv.fanotes.sync.SyncStatus.SYNCING)
+            waiting()["made-up"] = "Blatt.md"
+            for (i in 2..4) { drawAndSave(editor, i * 0.1); assertEquals(how, i, stored().strokes.size) }
+            if (how.startsWith("closed")) {
+                assertTrue(runBlocking { editor.close() })
+                if (how != "closed") waiting().clear()
+                editor = openPdf().first
+                assertEquals(how, if (how == "closed") PdfInkHeld.ARRIVING else null, editor.note!!.inkHeld)
+                assertEquals(how, emptyList<String>(), copies())
+                assertEquals(how, emptyList<Any>(), model.graph.noteRecovery.list())
+            }
+            if (how != "fails") fixture.write("Blatt.md", typedNote)
+            waiting().clear()
+            sync(if (how == "fails") ch.fasrv.fanotes.sync.SyncStatus.ERROR else ch.fasrv.fanotes.sync.SyncStatus.IDLE)
+            settle("$how: the handwriting") { model.graph.vaultChanges.tryEmit(Unit); editor.note?.inkHeld == null && editor.document?.strokes?.size == 4 }
+            editor.preparePdf(upright, false)
+            drawAndSave(editor, 0.5)
+            assertEquals(how, 5, stored().strokes.map { Math.round(it.points.first().y * 1000) }.toSet().size)
+            assertEquals(how, 5, stored().strokes.size)
+            assertEquals(how, emptyList<String>(), copies())
+            assertTrue(runBlocking { editor.close() })
+        }
+    }
+
     /** The app names the copy that a change kept. */
     @Test
     fun theKeptCopyIsNamed() {

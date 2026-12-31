@@ -353,6 +353,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         // What a sync had announced is here now, or was put off: a page that waited for it is asked again.
         viewModelScope.launch { sync.map { it.status == ch.fasrv.fanotes.sync.SyncStatus.SYNCING }.distinctUntilChanged().collect { if (!it && treeLoaded) lookAtPdfNames() } }
+        // A long sync: the page goes on once the files of its name are here, not only when all others are.
+        viewModelScope.launch {
+            sync.map { it.progress?.done }.distinctUntilChanged().conflate().collect {
+                if (treeLoaded && (unloaded.value?.missing == InkMissing.NAME_ARRIVING || splitUnloaded.value?.missing == InkMissing.NAME_ARRIVING)) {
+                    lookAtPdfNames()
+                    kotlinx.coroutines.delay(500)
+                }
+            }
+        }
         viewModelScope.launch {
             sync.map { it.account?.accountId }.distinctUntilChanged().collect { account ->
                 workRequestsAllowed.value = false
@@ -894,9 +903,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Whose the `.famd` of a shown PDF is can have changed with any file of its name: the page then shows or loses its handwriting. */
     private suspend fun lookAtPdfNames() {
-        val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(flatNotes().map { it.path })
+        fun pdf(path: String?) = path?.endsWith(".pdf", ignoreCase = true) == true
+        if (!pdf(open.value?.path) && !pdf(unloaded.value?.path) && !pdf(splitPath.value)) return
+        val beside = withContext(Dispatchers.Default) { ch.fasrv.fanotes.vault.pdfsBesideNotes(flatNotes().map { it.path }) }
         suspend fun changed(shown: OpenNote?, waiting: UnloadedNote?): Boolean {
-            val path = waiting?.takeIf { it.kind == NoteKind.PDF && (it.missing.needsOwnName || it.missing == InkMissing.PENDING) }?.path
+            val path = waiting?.takeIf { it.kind == NoteKind.PDF && (it.missing.needsOwnName || it.missing == InkMissing.NAME_ARRIVING) }?.path
                 ?: shown?.path?.takeIf { it in beside } ?: return false
             return withContext(Dispatchers.IO) {
                 runCatching {

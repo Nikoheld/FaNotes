@@ -241,9 +241,9 @@ class DocIndexRunner(
  * one walk of the vault, [notes] the library's notes, [worksheetIds] the worksheets a note embeds (cached by stamp
  * by the caller, so an unchanged note is never read). The fingerprint format matches earlier versions exactly, so an
  * existing index is not read again after an update. Only a PDF that does not show the handwriting of its name ([notShown], asked
- * where a text note has the name) gets another one, so words an earlier version found under it go.
+ * where a text note has the name, here or on its way: [awaited]) gets another one, so words an earlier version found under it go.
  */
-fun docSources(files: List<VaultEntry>, notes: List<VaultNode>, title: (VaultNode) -> String, notShown: (pdf: String) -> Boolean = { false }, worksheetIds: (path: String, stamp: String) -> List<String>): List<DocSource> {
+fun docSources(files: List<VaultEntry>, notes: List<VaultNode>, title: (VaultNode) -> String, notShown: (pdf: String) -> Boolean = { false }, worksheetIds: (path: String, stamp: String) -> List<String>, awaited: Collection<String> = emptyList()): List<DocSource> {
     val byPath = HashMap<String, VaultEntry>(files.size * 2)
     // The first non-JSON file of a worksheet id, in walk order (as the earlier per-id scan found it).
     val worksheetImages = HashMap<String, String>()
@@ -256,7 +256,7 @@ fun docSources(files: List<VaultEntry>, notes: List<VaultNode>, title: (VaultNod
         }
     }
     fun stat(path: String) = byPath[path]?.let { "${it.size}:${it.mtimeMs}" } ?: "-"
-    val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(byPath.keys)
+    val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(byPath.keys + awaited)
     return notes.map { node ->
         val pdf = node.kind == NoteKind.PDF
         val stem = node.path.substringBeforeLast('.')

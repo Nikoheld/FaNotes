@@ -3302,7 +3302,7 @@ internal fun SplitPane(
                 TextButton(onClick = { model.closeSplit() }) { Text(ui("Schließen")) }
             }
         }
-        if (unloaded != null) UnloadedBanner(unloaded, model::loadSplitAgain, { model.givePdfItsOwnName(unloaded.path) })
+        if (unloaded != null) UnloadedBanner(unloaded, model.sync.collectAsStateWithLifecycle().value.status == ch.fasrv.fanotes.sync.SyncStatus.SYNCING, model::loadSplitAgain, { model.givePdfItsOwnName(unloaded.path) })
         Box(Modifier.weight(1f).fillMaxWidth()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),

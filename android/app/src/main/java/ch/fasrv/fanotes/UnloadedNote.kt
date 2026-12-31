@@ -28,6 +28,8 @@ enum class InkMissing(internal val reason: String) {
     TOO_LARGE("Für die Handschrift reicht der freie Arbeitsspeicher gerade nicht. Schließe andere Notizen und lade sie erneut."),
     /** The note names handwriting whose file is not on this device yet. */
     PENDING("Die Handschrift ist noch nicht auf diesem Tablet angekommen. Sie erscheint nach der Synchronisierung von selbst."),
+    /** A PDF: a file of its name is on its way, perhaps a note (11.6). */
+    NAME_ARRIVING(PENDING.reason),
     /** The file is there and cannot be read. */
     UNREADABLE("Die Datei mit der Handschrift lässt sich nicht lesen."),
     /** A PDF: a note has its name, and what is drawn under it is not certainly the PDF's (FANOTE_FORMAT.md 11.6). */
@@ -36,6 +38,8 @@ enum class InkMissing(internal val reason: String) {
 
     /** The PDF gets handwriting again under a name of its own, not by loading it again. */
     val needsOwnName: Boolean get() = this == MAYBE_ANOTHERS || this == NAME_TAKEN
+    /** A name that never arrives must not keep the PDF read-only for good; while a sync runs, it may still come. */
+    fun offersOwnName(syncing: Boolean): Boolean = needsOwnName || this == NAME_ARRIVING && !syncing
     /** What a refused stroke or edit says. */
     internal val refusal: String get() = if (needsOwnName) reason else INK_NOT_LOADED_NOTICE
 
@@ -43,7 +47,7 @@ enum class InkMissing(internal val reason: String) {
         fun of(held: PdfInkHeld) = when (held) {
             PdfInkHeld.MAYBE_HIDDEN -> MAYBE_ANOTHERS
             PdfInkHeld.NAME_TAKEN -> NAME_TAKEN
-            PdfInkHeld.ARRIVING -> PENDING
+            PdfInkHeld.ARRIVING -> NAME_ARRIVING
         }
     }
 }
@@ -53,15 +57,17 @@ data class UnloadedNote(val path: String, val title: String, val kind: NoteKind,
 
 /** Says that the handwriting is missing and why, and offers to load it again, or to give the PDF its own name. */
 @Composable
-internal fun UnloadedBanner(note: UnloadedNote, onLoad: () -> Unit, onOwnName: () -> Unit, modifier: Modifier = Modifier) {
+internal fun UnloadedBanner(note: UnloadedNote, syncing: Boolean, onLoad: () -> Unit, onOwnName: () -> Unit, modifier: Modifier = Modifier) {
     Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 if (!note.missing.needsOwnName) Text(ui("Handschrift nicht geladen: nur lesen"), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 Text(ui(note.missing.reason), style = MaterialTheme.typography.bodySmall)
             }
-            if (note.missing.needsOwnName) TextButton(onClick = onOwnName) { Text(ui("Dem PDF einen eigenen Namen geben")) }
-            else TextButton(onClick = onLoad) { Text(ui("Erneut laden")) }
+            Column(horizontalAlignment = Alignment.End) {
+                if (!note.missing.needsOwnName) TextButton(onClick = onLoad) { Text(ui("Erneut laden")) }
+                if (note.missing.offersOwnName(syncing)) TextButton(onClick = onOwnName) { Text(ui("Dem PDF einen eigenen Namen geben")) }
+            }
         }
     }
 }
@@ -70,9 +76,10 @@ internal fun UnloadedBanner(note: UnloadedNote, onLoad: () -> Unit, onOwnName: (
 @Composable
 internal fun UnloadedPage(model: FaNotesViewModel, note: UnloadedNote, markdown: String, backdrop: List<BackdropSlice>, token: Int, modifier: Modifier) {
     val images by model.paperImages.collectAsStateWithLifecycle()
+    val sync by model.sync.collectAsStateWithLifecycle()
     val drawn = remember { intArrayOf(token) }
     Column(modifier) {
-        UnloadedBanner(note, model::loadUnloadedAgain, { model.givePdfItsOwnName(note.path) })
+        UnloadedBanner(note, sync.status == ch.fasrv.fanotes.sync.SyncStatus.SYNCING, model::loadUnloadedAgain, { model.givePdfItsOwnName(note.path) })
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { context ->

@@ -104,7 +104,8 @@ fun stillTaken(io: VaultIo, main: String, taken: ShareFiles, awaited: Collection
     if (main.endsWith(FAMD_EXTENSION, ignoreCase = true) || isFanotePath(main)) return true
     val pdf = main.endsWith(".pdf", ignoreCase = true)
     val others = if (pdf) listOf(".md", ".markdown", ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) else listOf(".pdf")
-    if (others.any { io.exists(companionPath(main, it)) }) return false
+    // A name the sync has listed meanwhile counts like one that is here.
+    if (others.any { io.exists(companionPath(main, it)) } || onItsWay(awaited, main, others)) return false
     if (ENTRY_NOTE_FAMD !in taken.files && !taken.famdStays) return !io.exists(companionPath(main, FAMD_EXTENSION))
     // A text with a `.famd` beside a converted PDF: the archive or the file can have come, gone or changed.
     return if (!pdf && (taken.famdStays || convertedPdfNameBeside(io, main))) shareFilesOf(io, main, awaited) == taken else true

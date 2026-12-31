@@ -148,6 +148,10 @@ fun pdfsBesideNotes(paths: Collection<String>): Set<String> {
     return if (texts.isEmpty()) emptySet() else paths.filterTo(HashSet()) { extensionOf(it) == ".pdf" && (parentOf(it).lowercase() to stemKey(it)) in texts }
 }
 
+/** A file of the name of [path] with one of [endings] is on its way. */
+internal fun onItsWay(awaited: Collection<String>, path: String, endings: List<String>): Boolean =
+    awaited.any { extensionOf(it) in endings && parentOf(it).equals(parentOf(path), ignoreCase = true) && stemKey(it) == stemKey(path) }
+
 /** Two files of one ending among [files] of one name: the storage keeps two notes apart that only capitals tell apart. */
 internal fun holdsTwoOfAKind(files: List<String>) = files.groupBy { extensionOf(it) }.any { it.value.size > 1 }
 

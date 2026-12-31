@@ -675,10 +675,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         if (hit != null && hit.first == node.modifiedAt) return@withContext hit.second
         // Only a note has text and handwriting; a media file or a story is never decoded as a note.
         if (!node.kind.isNote) return@withContext NotePreview("", newInkDocument(node.name, "blank", ""))
+        var waits = false
         // A big note is never parsed for a thumbnail: only its text head is read and the row shows a placeholder.
         val limit = previewParseLimit(graph.store.readLimit())
         try {
             val note = graph.store.peekNote(node.path, limit)
+            waits = note.inkHeld == ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING
             if (note.inkTooLarge) {
                 graph.schulnetzLog.info("notes preview skipped for size id=${shortHash(node.path)} bytes=${graph.store.inkFileBytes(node.path)} previewLimit=$limit ${heapSummary()}")
                 NotePreview(noteExcerpt(note.markdown, note.title), newInkDocument(note.title, "blank", ""), largeInk = true)
@@ -687,7 +689,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             previewCache.evictAll()
             graph.schulnetzLog.info("notes preview out of memory id=${shortHash(node.path)} ${heapSummary()}")
             NotePreview("", newInkDocument(node.name, "blank", ""), largeInk = true)
-        }.also { previewCache.put(node.path, node.modifiedAt to it) }
+            // A PDF that waits for a file of its name is asked again: its own date does not change when that comes.
+        }.also { if (!waits) previewCache.put(node.path, node.modifiedAt to it) }
     }
     suspend fun findNotes(query: String): List<NoteResult> = withContext(Dispatchers.IO) {
         flattenNotes(tree).mapNotNull { node ->
@@ -696,7 +699,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             val body = if (cached?.first == node.modifiedAt) cached.second else {
                 // One unreadable or oversized note must not end the whole search.
                 val note = try { graph.store.peekNote(node.path) } catch (_: Exception) { return@mapNotNull null } catch (_: OutOfMemoryError) { return@mapNotNull null }
-                searchableNoteText(note.markdown, note.document.extras.string("searchTranscript").orEmpty()).also { searchCache.put(node.path, node.modifiedAt to it) }
+                searchableNoteText(note.markdown, note.document.extras.string("searchTranscript").orEmpty()).also { if (note.inkHeld != ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING) searchCache.put(node.path, node.modifiedAt to it) }
             }
             if (node.name.contains(query, true) || body.contains(query, true)) {
                 val index = body.indexOf(query, ignoreCase = true).coerceAtLeast(0)

@@ -1657,18 +1657,28 @@ or mark on it. Up to 2026.12.2-beta.8 the desktop wrote it on opening, also into
 file is unclear beside the PDF: the note shows its ink and goes on writing, one copy is kept, and once the PDF has its own
 name the file is the note's again.
 
-**While a sync runs**, the names it has listed and not yet written (`X.md`, `X.markdown`, `X.famd`, `X.pdf`, also large files that
-come last) count as pending, from before its first write. A name leaves the list once its file is written, and at the end
-of that sync in any case, so a file that was put off, skipped or refused blocks nothing. After a restart only a missing
-`X.pdf` still counts. Handwriting that is shown already stays visible.
+**While a sync runs**, the names it has listed and not yet written (`X.md`, `X.markdown`, `X.famd`, `X.pdf`, also large
+files that come last) count as pending, from before its first write. A note on its way counts like one that is here: a PDF
+of its name that is opened meanwhile neither shows nor takes handwriting (`unclear`), also a PDF that only lies on this disk
+and is not synced. A name leaves the list once its file is written, and at the end of that sync in any case, so a file that
+was put off, skipped or refused blocks nothing. After a restart only a missing `X.pdf` still counts. Handwriting that is
+shown already stays visible.
+A PDF that was open before keeps its page and takes strokes: nothing is written while the note is on its way, the page
+keeps the strokes and saves them by itself afterwards, also when the sync ends without the note. The PDF opened meanwhile
+shows its own handwriting by itself once that is known, and takes no stroke before. Strokes that were kept when the app
+closed go back only then; when it takes too long they stay stored, and no copy is made for that.
 
 **A PDF on Android, and where it differs from the desktop on purpose.** The tablet (both panes) and Kanti+ show and take what the
 table gives the PDF, with the sentences and the button below. The sentence stands above the pages from the start, not only at the
-first stroke. Two answers differ while files are on their way:
+first stroke. Three answers differ while files are on their way:
 
 - *Opened while a file of the name is on its way.* Where the files that are here give the PDF its handwriting, the page says that
-  the handwriting has not arrived yet, as for any late handwriting, and is asked again when the sync ends. The sentence about the
-  note would come and go with every sync that brings a new text of the note.
+  the handwriting has not arrived yet, as for any late handwriting, and is asked again when the files of its name are here, at the latest when the sync ends.
+  The sentence about the note would come and go with every sync that brings a new text of the note.
+- *A file of the name that could not be taken from the server* (damaged there, or not to be stored here) stays on the list after the
+  sync and after a restart, for a rename, a share and the conversion too: nobody can say yet whose the handwriting is. So that the PDF
+  is not read-only for good, the page offers the button for its own name whenever no sync runs. The `.famd` then stays where it is,
+  with one conflict copy, as for any unclear one.
 - *A page that is open with its handwriting* saves by the files that are here, not by the list of those on their way. The desktop
   refuses that save and tries it again. On Android a stroke the person sees being accepted is safer on the disk: otherwise every
   word typed into `X.md` on the computer would stop the writing on `X.pdf`, also where the file says that it is the PDF's. The
@@ -1717,7 +1727,9 @@ took the handwriting of the PDF along, also after typing had written the note's 
     new one has all of it (`famdHolds` in `electron/famdOwner.mjs`): typed text, strokes, text boxes, highlights, links (whatever
     the order of their fields) and the app's own lines, which for a drawing of the web app, a picture or a worksheet are all that names it. The path a link starts from does not
     count. In doubt, and for a damaged or newer file, there is a copy. The two are
-    never merged: strokes drawn here while the delete waits go into that copy together with those from before it.
+    never merged: strokes drawn here while the delete waits go into that copy together with those from before it. Only where the new
+    one is certainly what this device had at the last sync (the same hash, without the page statistics) was the delete just taken
+    back: the file here stays with its new strokes, without a copy, and is sent on top of it.
 11. An app that ends at any moment decides the same after its next start. All that the decision needs is in the saved state before
     the cursor moves past the entry it came from: the hash of the PDF (`oldInk`) as soon as `X.pdf` is gone or has other content
     while `X.famd` is still here, not only when another PDF arrives; and that a file is certainly the note's (`noteInk`, by its
