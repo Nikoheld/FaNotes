@@ -458,7 +458,7 @@ import { useBackgroundReading } from './lib/useBackgroundReading'
 import { noteOcrDemand } from './lib/docSearch/ocrShared'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
-import { inkRefused, onFamdRefusal, refreshFamdOwner } from './lib/famdOwnerGate'
+import { famdPageOpened, inkRefused, onFamdRefusal, onFamdSettled, refreshFamdOwner } from './lib/famdOwnerGate'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
 import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
@@ -8058,10 +8058,20 @@ export default function App({ startupBootstrap }: AppProps) {
       },
     } : undefined, WHY)
   }), [renameEntry, toast])
+  // The sync was bringing a file of the name when the page was opened: now it is known whose the handwriting is, and the page shows it.
+  useEffect(() => onFamdSettled({
+    open: (path) => activePathRef.current === path || splitPathRef.current === path,
+    bring: async (path) => {
+      if (isPdfNotePath(path)) await (await loadPdfNoteViewModule()).pdfFrameAgain(path)
+      if (!await reloadCleanTab(path, true)) await checkTabPathRef.current(path)
+    },
+  }), [reloadCleanTab])
+  useEffect(() => { void famdPageOpened(activeTab?.path) }, [activeTab?.path])
+  useEffect(() => { void famdPageOpened(splitTab?.path) }, [splitTab?.path])
   useEffect(() => {
-    void refreshFamdOwner(activeTab?.path)
-    void refreshFamdOwner(splitTab?.path)
-  }, [activeTab?.path, splitTab?.path, tree])
+    void refreshFamdOwner(activePathRef.current)
+    void refreshFamdOwner(splitPathRef.current)
+  }, [tree])
 
   nameFreshNoteRef.current = async (path, stem) => {
     // Its last words and its statistics are written first: a write still under way would look for the old name.

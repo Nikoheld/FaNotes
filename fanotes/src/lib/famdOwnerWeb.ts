@@ -135,7 +135,7 @@ export function createWebFamdOwners({ files, assets, archiveText, pdfArchive, cr
     info: async (path: string): Promise<FamdOwnerInfo | null> => {
       const asked = await ask(path)
       if (!asked || asked.archive) return null
-      return { outcome: asked.answer.outcome as FamdOwnerInfo['outcome'], says: saysOf(asked), withFamd: asked.row.share.endsWith('with-famd'), pdfPath: asked.pdfPath }
+      return { outcome: asked.answer.outcome as FamdOwnerInfo['outcome'], says: saysOf(asked), withFamd: asked.row.share.endsWith('with-famd'), pdfPath: asked.pdfPath, ...(asked.entry.pending ? { waits: true as const } : {}) }
     },
     pdfNameFor: owners.pdfNameFor,
   }

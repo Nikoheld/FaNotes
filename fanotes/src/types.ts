@@ -1613,6 +1613,8 @@ export type FamdOwnerInfo = {
   withFamd: boolean
   /** The PDF of the name, when it is here: the one the button gives its own name. */
   pdfPath: string | null
+  /** Only because the sync is still bringing a file of the name: another answer follows by itself. */
+  waits?: true
 }
 
 /** An old-format note that stays as it is, and why. */

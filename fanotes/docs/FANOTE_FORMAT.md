@@ -1673,8 +1673,8 @@ table gives the PDF, with the sentences and the button below. The sentence stand
 first stroke. Three answers differ while files are on their way:
 
 - *Opened while a file of the name is on its way.* Where the files that are here give the PDF its handwriting, the page says that
-  the handwriting has not arrived yet, as for any late handwriting, and is asked again when the files of its name are here, at the latest when the sync ends.
-  The sentence about the note would come and go with every sync that brings a new text of the note.
+  the handwriting has not arrived yet, as for any late handwriting, and is asked again when the files of its name are here, at the
+  latest when the sync ends. The sentence about the note would come and go with every sync that brings a new text of the note.
 - *A file of the name that could not be taken from the server* (damaged there, or not to be stored here) stays on the list after the
   sync and after a restart, for a rename, a share and the conversion too: nobody can say yet whose the handwriting is. So that the PDF
   is not read-only for good, the page offers the button for its own name whenever no sync runs. The `.famd` then stays where it is,

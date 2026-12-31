@@ -234,6 +234,14 @@ const UNMEASURED_FIT: FitZoom = { width: 1, page: 1, measured: false }
 const pdfFrameMemory = new Map<string, PdfFrame>()
 /** Notes whose frame is known to be stored in the note itself. */
 const pdfFrameStored = new Set<string>()
+/** The open views, each asks for its frame again. */
+const pdfFrameAsks = new Map<string, Set<() => Promise<void>>>()
+/** The handwriting of this PDF was not shown until now, and its frame was answered without it. */
+export const pdfFrameAgain = async (path: string) => {
+  pdfFrameMemory.delete(path)
+  pdfFrameStored.delete(path)
+  await Promise.all([...(pdfFrameAsks.get(path) ?? [])].map((ask) => ask()))
+}
 const knownPdfFrame = (path: string, mode: 'note' | 'legacy'): PdfFrame | null => {
   if (mode === 'legacy' || typeof window === 'undefined' || typeof window.fanotes?.resolvePdfFrame !== 'function') return 'legacy'
   return pdfFrameMemory.get(path) ?? null
@@ -902,6 +910,25 @@ export function PdfNoteView({
       adoptNow?.()
     })
     return () => { alive = false }
+  }, [frameMode, path])
+  useEffect(() => {
+    if (frameMode === 'legacy' || typeof window.fanotes?.resolvePdfFrame !== 'function') return undefined
+    let alive = true
+    const ask = async () => {
+      const result = await window.fanotes.resolvePdfFrame!(path).catch(() => ({ frame: 'legacy' as const, marked: false }))
+      pdfFrameMemory.set(path, result.frame)
+      if (result.marked) pdfFrameStored.add(path)
+      if (!alive) return
+      frameRef.current = result.frame
+      setFrame(result.frame)
+    }
+    const asks = pdfFrameAsks.get(path) ?? new Set()
+    pdfFrameAsks.set(path, asks.add(ask))
+    return () => {
+      alive = false
+      asks.delete(ask)
+      if (!asks.size && pdfFrameAsks.get(path) === asks) pdfFrameAsks.delete(path)
+    }
   }, [frameMode, path])
   const [zoomMode, setZoomMode] = useState<ZoomMode>('fit-width')
   const [scale, setScale] = useState(1)

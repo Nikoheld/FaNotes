@@ -15,7 +15,7 @@
  * and from the caller's own modules: parseFamd, stripFamdPayload, sha256(bytes) in hex. Desktop: famd-owner.cjs, web: src/lib/famdOwnerWeb.ts.
  */
 
-import { conflictFamdName, extensionOfName, famdClosed, famdContradicts, famdOwner, saysPdf, nameKey, ownerAsked, ownPdfName, readFamdFacts, rowOf, typedText } from './famdOwner.mjs'
+import { conflictFamdName, extensionOfName, famdClosed, famdContradicts, famdOwner, isNoteName, saysPdf, nameKey, ownerAsked, ownPdfName, readFamdFacts, rowOf, typedText } from './famdOwner.mjs'
 import { changedName, isWindowsAlias, originalName } from './windowsNames.mjs'
 
 const TEXT = ['.md', '.markdown']
@@ -142,7 +142,7 @@ export function createFamdOwners({ namesIn, statOf, readText, readBytes, archive
     if (pdf !== null) pending = pending.filter((other) => extensionOfName(other) !== '.pdf')
     // Nothing of a second kind: no question, no file is read.
     const mayPdf = pdf !== null || pending.some((other) => extensionOfName(other) === '.pdf')
-    if ((!texts.length && !archives.length) || (!mayPdf && !famd)) return null
+    if ((!texts.length && !archives.length && !pending.some(isNoteName)) || (!mayPdf && !famd)) return null
     const unreadable = []
     const attempt = async (file, run) => {
       try { return await run() } catch { unreadable.push(file); return null }
