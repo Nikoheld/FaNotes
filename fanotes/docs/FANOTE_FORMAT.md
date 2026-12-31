@@ -1716,6 +1716,9 @@ took the handwriting of the PDF along, also after typing had written the note's 
     its own. On a disk that takes both spellings for one file, only the record of the old spelling goes, never the file.
 13. One `X.famd` that cannot be removed now, or whose copy cannot be written, is tried again with the next sync. Everything else in
     the pull is applied, and the device goes on sending.
+14. The tablet and Kanti+ (`ArrivingInk` in the shared core) follow the same points with the same saved fields. In addition such a
+    delete never ends handwriting for good there: a file that goes is moved to the trash of that device first, unless the same
+    handwriting is certainly in another file or was just kept as the conflict copy.
 
 Known limits:
 
@@ -1762,7 +1765,7 @@ can get back:
 | App | After deleting the PDF | After renaming or moving the PDF |
 |---|---|---|
 | Desktop | "Rückgängig", offered right after deleting, puts the PDF and `X.famd` back. Later both are in the trash of the system, as two files; `X.famd` can be restored alone. A device that gets the deletion by sync puts them into its system trash too. | The old name is not given back while the note has it (the PDF gets a number): the file stays with the PDF. |
-| Tablet, Kanti+ | The app's trash holds them; it is not synced. Restored on the deleting device, PDF and `.famd` come back together, as `X 2` while the note has the name. A device that got the deletion by sync holds nothing: what can be restored is in the trash of the deleting device. | The old name is refused while the note has it: the file stays with the PDF. |
+| Tablet, Kanti+ | The app's trash holds them; it is not synced. Restored on the deleting device, PDF and `.famd` come back together, as `X 2` while the note has the name. A device that got the deletion by sync has the handwriting in its own trash, as `X.famd`, unless the same handwriting is in another file there; the PDF is in the trash of the deleting device only. | The old name is refused while the note has it: the file stays with the PDF. |
 | Web | Only the "Rückgängig" offered right after deleting. A deletion that arrives by sync removes the file there, with nothing to take back. | Renaming the PDF back brings the file along, as long as the note has made no new `X.famd`. |
 
 Besides that, on every app:

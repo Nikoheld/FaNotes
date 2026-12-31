@@ -470,7 +470,7 @@ class SyncEngineOptions(
     val onEvent: ((SyncEvent) -> Unit)? = null,
 )
 
-private data class LocalBase(
+internal data class LocalBase(
     val id: String,
     val revision: Long,
     val sha256: String,
@@ -536,6 +536,8 @@ private data class EngineState(
     val leaving: MutableSet<String> = linkedSetOf(),
     /** Random; names the records of uploads without an answer ([SyncEngine.rememberSent]). Null until the first one. Older builds ignore it. */
     var sentKey: String? = null,
+    /** What handwriting whose delete arrives later is decided with: see [ArrivingInk]. */
+    val ink: InkMemory = InkMemory(),
 )
 
 /** A metadata file's text at [revision] ([sha256] of its bytes): the version both devices had, for [mergeMetaJson]. */
@@ -618,6 +620,27 @@ class SyncEngine(
     /** When the last cycle ended (any outcome), from [SyncEngineOptions.now]. */
     @Volatile private var lastCycleAt = 0L
     @Volatile private var phase = "auth"
+    private val arriving = ArrivingInk(object : InkAccess {
+        private fun state() = checkNotNull(engineState)
+        private fun host() = checkNotNull(host)
+        override val table get() = state().files
+        override val memory get() = state().ink
+        override fun now() = options.now()
+        override fun takenHere(path: String) = takenAway(state(), path)
+        override fun busy(path: String) = pathBusy(path)
+        override suspend fun scan() = host().scan().map { it.path }
+        override suspend fun read(path: String) = host().read(path)
+        override suspend fun look(path: String) = localSnapshot(path, host())?.let { inkHere(path, it, state()) }
+        override fun metaOf(entry: SyncRemoteEntry) = entry.meta?.let { meta -> keys?.let { runCatching { decryptMeta(it, entry.id, meta) }.getOrNull() } }
+        override suspend fun writeNew(path: String, bytes: ByteArray) = host().writeIfUnchanged(path, bytes, options.now(), null) != null
+        override suspend fun takeAway(path: String, sha256: String, keep: Boolean) =
+            if (keep) host().trashIfUnchanged(path, sha256) else host().removeIfUnchanged(path, sha256)
+        override suspend fun save() = persistState()
+        override fun log(text: String, word: String, path: String) = log("warn", text, word, path)
+    })
+
+    /** Tests shorten [INK_DELETE_WAIT_MS]. */
+    internal var inkDeleteWaitMs by arriving::waitMs
 
     fun attach(host: SyncHost) {
         this.host = LocalIoGuardHost(host)
@@ -1878,24 +1901,36 @@ class SyncEngine(
             if (backgroundQueue[entry.id]?.revision == entry.revision && table.largeWaiting[entry.id] == entry) continue
             if (seen.add(entry.id)) pending += entry
         }
+        val idIndex = table.files.map { (path, base) -> base.id to path }.toMap(linkedMapOf())
+        arriving.begin(pending + (table.skipped + table.largeWaiting.values).filter { it.id !in seen }, idIndex)
         if (pending.isEmpty()) {
+            val dropped = mutableListOf<String>()
+            arriving.dropSentAgain { dropped += it; markGone(table, listOf(it)) }
+            if (dropped.isNotEmpty() || arriving.copies.isNotEmpty()) {
+                persistState()
+                options.onApplied(arriving.copies.toList(), dropped)
+            }
             if (table.largeRescan) {
                 rescanLostLarge(table, syncKeys, currentHost, active)
                 persistState()
             }
             return 0
         }
+        // Deletes of handwriting come last: whose it is, and whether its PDF goes too, is known once all else is here.
+        val fresh = pending.take(listed).toSet()
+        val (inkDeletes, others) = pending.partition { it.deleted && idIndex[it.id]?.endsWith(".famd", ignoreCase = true) == true }
+        val order = others + inkDeletes
         publish(state.value.copy(progress = SyncProgress("pull", 0, pending.size)))
-        val idIndex = table.files.map { (path, base) -> base.id to path }.toMap(linkedMapOf())
         var conflicts = 0
         val written = mutableListOf<String>()
         val removed = mutableListOf<String>()
         var holdCursor = Long.MAX_VALUE
         var stopped = false
-        for ((index, entry) in pending.withIndex()) {
+        for ((index, entry) in order.withIndex()) {
+            if (index == others.size) arriving.last()
             if (stopRequested) {
                 // The entries not reached yet keep the cursor back, so the next pull lists them again.
-                for (rest in pending.drop(index).take((listed - index).coerceAtLeast(0))) holdCursor = minOf(holdCursor, rest.revision - 1)
+                for (rest in order.drop(index)) if (rest in fresh) holdCursor = minOf(holdCursor, rest.revision - 1)
                 stopped = true
                 break
             }
@@ -1909,6 +1944,10 @@ class SyncEngine(
                 if (!rememberSkip(table, entry)) holdCursor = minOf(holdCursor, entry.revision - 1)
                 retryLater(entry.id)
             }
+            // Asked again with every pull, without the wait of a file that failed.
+            else if (result.result == "waits") {
+                if (!rememberSkip(table, entry)) holdCursor = minOf(holdCursor, entry.revision - 1)
+            }
             // Kept on the large-file list (so the cursor may pass it) until the background download has put it in place.
             // A full list holds the cursor instead, so the server lists it again.
             else if (result.result == "large") {
@@ -1918,6 +1957,11 @@ class SyncEngine(
             publish(state.value.copy(progress = SyncProgress("pull", index + 1, pending.size)))
         }
         if (table.inkRecords.isNotEmpty()) written += writeInkRecords(table, currentHost)
+        if (!stopped) {
+            if (inkDeletes.isEmpty()) arriving.last()
+            arriving.dropSentAgain { removed += it; markGone(table, listOf(it)) }
+        }
+        written += arriving.copies
         table.cursor = maxOf(table.cursor, minOf(since, holdCursor))
         persistState()
         if (written.isNotEmpty() || removed.isNotEmpty()) options.onApplied(written, removed)
@@ -2011,7 +2055,16 @@ class SyncEngine(
         table: EngineState,
         rejected: Boolean = false,
     ): ApplyResult = try {
-        applyRemoteDocument(entry, idIndex, syncKeys, currentHost, active, table, rejected)
+        val ink = idIndex[entry.id]?.takeIf { entry.deleted && it.endsWith(".famd", ignoreCase = true) }
+        if (ink == null) applyRemoteDocument(entry, idIndex, syncKeys, currentHost, active, table, rejected)
+        else try {
+            applyRemoteDocument(entry, idIndex, syncKeys, currentHost, active, table, rejected).let { if (it.result == "deferred") ApplyResult("waits", it.path) else it }
+        } catch (error: Exception) {
+            // One file that cannot be read or taken away now holds back only itself.
+            if (error !is LocalReadFailed && error !is LocalVaultIoFailure && error !is java.io.IOException) throw error
+            arriving.putOff(ink)
+            ApplyResult("waits", ink)
+        }
     } catch (_: LocalReadFailed) {
         // The file is there but could not be read. Writing over it could lose a newer
         // local edit, so the entry waits and holds the cursor.
@@ -2072,9 +2125,14 @@ class SyncEngine(
                 idIndex.remove(entry.id)
                 return ApplyResult("noop", knownPath)
             }
-            if (pathBusy(knownPath)) return ApplyResult("deferred", knownPath)
+            // Handwriting that stays here whatever the delete says need not wait until its page is closed: what is drawn on it
+            // meanwhile could not be sent so long, and would be on this device alone. Nothing below writes a file that stays.
+            val ink = knownPath.endsWith(".famd", ignoreCase = true)
+            val busy = pathBusy(knownPath)
+            if (busy && (!ink || currentHost.unfinishedWrite(knownPath))) return ApplyResult("deferred", knownPath)
             val local = localSnapshot(knownPath, currentHost)
             if (local == null) {
+                if (busy) return ApplyResult("deferred", knownPath)
                 table.files.remove(knownPath)
                 idIndex.remove(entry.id)
                 return ApplyResult("noop", knownPath)
@@ -2083,6 +2141,27 @@ class SyncEngine(
             // same template: known from the mark of the rename or trash here, or from its later date.
             if (isPendingDelete(table, knownPath) && managedKindOfPath(knownPath) == null) table.replaced += knownPath
             // Also our own deletion whose answer was lost, when the note was taken out of the trash or renamed back since; the lists too.
+            if (ink) {
+                val here = inkHere(knownPath, local, table)
+                val verdict = arriving.decide(entry, knownPath, here)
+                if (verdict == ArrivingInk.Verdict.SEND_AGAIN) {
+                    // On top of the tombstone, as an edit that came after a delete.
+                    table.files[knownPath] = base.copy(revision = entry.revision, sha256 = "", contentSha256 = "")
+                    table.ink.held[knownPath] = SentAgain(here.content)
+                    log("info", "“$knownPath” can be the handwriting of a PDF that stays. Another device deleted it with the note of the same name; it stays here and is sent again.", "ink-kept", knownPath)
+                    return ApplyResult("noop", knownPath)
+                }
+                if (verdict == ArrivingInk.Verdict.WAIT || busy && (verdict == ArrivingInk.Verdict.ASIDE || !here.changed)) return ApplyResult("deferred", knownPath)
+                if (verdict == ArrivingInk.Verdict.ASIDE || !here.changed) {
+                    if (verdict == ArrivingInk.Verdict.ASIDE) arriving.setAside(knownPath, here)
+                    if (!arriving.takeAway(knownPath, here)) return ApplyResult("deferred", knownPath)
+                    table.files.remove(knownPath)
+                    table.ink.held.remove(knownPath)
+                    idIndex.remove(entry.id)
+                    dropNoteBase(entry.id, currentHost)
+                    return ApplyResult("removed", knownPath)
+                }
+            }
             val another = knownPath in table.replaced || isPendingDelete(table, knownPath) || isAnotherArchive(knownPath, table, local, syncKeys, currentHost)
             // Unchanged here, apart from what never counts as an edit (a new timestamp, a re-rendered preview): the delete applies.
             if (!another && local.kind != NoteSyncKind.UNREADABLE && (local.sha256 == base.sha256 || local.rawSha256 == base.sha256 ||
@@ -2326,6 +2405,8 @@ class SyncEngine(
                         }
                     }
                 }
+                // Handwriting that another device deleted, and that delete still waits here.
+                val deleteWaits = path.endsWith(".famd", ignoreCase = true) && table.skipped.any { it.id == entry.id && it.deleted }
                 // Both devices changed a note: merged against the version they last shared when that is provably lossless
                 // (the desktop's rules, AutoMerge.kt / FanoteMerge.kt); anything else keeps both copies below.
                 if (local != null && changedLocal != null && !storyAdopt && local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT &&
@@ -2368,6 +2449,10 @@ class SyncEngine(
                             // The same note as another writer stores it (the desktop orders the payload's keys
                             // differently), also without a common version: the server's version is taken, no copy.
                             remoteHoldsLocal = true
+                        } else if (deleteWaits) {
+                            // It was deleted there and drawn anew. Put together with the version before, what was here before the
+                            // delete would go without a trace: unless the new one has all of it, this one becomes a conflict copy.
+                            if (ch.fasrv.fanotes.vault.famdHolds(plain, local.bytes)) remoteHoldsLocal = true
                         } else {
                             var result = (if (managedKind == null) loadNoteBase(path, base, syncKeys, currentHost) else null)?.let { mergeNoteStrict(it, localCanonical, plain) }
                             if (result == null && base == null && path.endsWith(".famd", ignoreCase = true)) {
@@ -2399,6 +2484,15 @@ class SyncEngine(
                     // Everything this device had is in the server's version already.
                     if (remoteHoldsLocal) changedLocal = null
                 }
+                // Drawn elsewhere on the emptied PDF while the handwriting deleted there still waits here: that one is kept beside it.
+                if (deleteWaits && local != null && changedLocal == null && !ch.fasrv.fanotes.vault.famdHolds(plain, local.bytes)) try {
+                    arriving.setAside(path, inkHere(path, local, table))
+                } catch (error: Exception) {
+                    // No room for the copy: the one that waits stays as it is, only this file is tried again.
+                    if (error !is LocalVaultIoFailure && error !is java.io.IOException) throw error
+                    arriving.putOff(path)
+                    return ApplyResult("deferred", path)
+                }
                 // A blank version over this device's unchanged note is the other device's deliberate clear (the server
                 // takes a blank upload only with the clear flag). It applies without a conflict copy; the old version
                 // goes to this device's trash first, so it stays recoverable. A note edited here as well keeps its copy.
@@ -2412,7 +2506,13 @@ class SyncEngine(
                 if (local != null && !storyAdopt && changedLocal != null && !isOnlyZeros(local.bytes)) {
                     val at = java.time.Instant.ofEpochMilli(options.now())
                     val copyPath = freeConflictCopyPath(path, at, currentHost)
-                    currentHost.write(copyPath, local.bytes, at.toEpochMilli())
+                    try {
+                        currentHost.write(copyPath, local.bytes, at.toEpochMilli())
+                    } catch (error: Exception) {
+                        if (!deleteWaits || error !is LocalVaultIoFailure && error !is java.io.IOException) throw error
+                        arriving.putOff(path)
+                        return ApplyResult("deferred", path)
+                    }
                     copyWritten = copyPath
                     conflictToRecord = SyncConflict(path, copyPath, isoNow(at.toEpochMilli()))
                     result = "conflict"
@@ -3770,7 +3870,7 @@ class SyncEngine(
         val idIndex = table.files.map { (filePath, item) -> item.id to filePath }.toMap(linkedMapOf())
         val result = applyRemote(remote, idIndex, syncKeys, currentHost, active, table, rejected = true)
         when (result.result) {
-            "skipped" -> rememberSkip(table, remote)
+            "skipped", "waits" -> rememberSkip(table, remote)
             "deferred" -> Unit
             else -> forgetSkip(table, remote.id)
         }
@@ -4505,6 +4605,14 @@ class SyncEngine(
         throw LocalReadFailed()
     }
 
+    private fun inkHere(path: String, local: Snapshot, table: EngineState): InkHere {
+        val base = table.files[path]
+        val same = base != null && path !in table.replaced && !isPendingDelete(table, path) && local.kind != NoteSyncKind.UNREADABLE &&
+            (local.sha256 == base.sha256 || local.rawSha256 == base.sha256 || base.contentSha256.isNotEmpty() && local.identity == base.contentSha256)
+        val raw = sha256Hex(local.bytes)
+        return InkHere(local.bytes, local.identity.ifEmpty { raw }, raw, !same)
+    }
+
     private class LocalReadFailed : Exception("The local file could not be read.")
 
     /** A remote entry that cannot be applied now. [why] is a fixed word for diagnostics; no content. */
@@ -4717,6 +4825,7 @@ class SyncEngine(
         val id = vaultId ?: return
         // One after the other: an older state must never land over a newer one.
         persistLock.withLock {
+            arriving.remember()
             table.tooLarge.clear()
             table.tooLarge.putAll(refusedTooLarge.entries.take(500).associate { it.key to it.value })
             current.writeState(id, encodeState(table))
@@ -4938,6 +5047,7 @@ private fun encodeState(state: EngineState): String {
         *(if (state.replaced.isNotEmpty()) arrayOf("replaced" to JsonValue.Arr(state.replaced.map { jsonString(it) }.toMutableList())) else emptyArray()),
         *(if (state.leaving.isNotEmpty()) arrayOf("leaving" to JsonValue.Arr(state.leaving.map { jsonString(it) }.toMutableList())) else emptyArray()),
         *(if (state.inkRecords.isNotEmpty()) arrayOf("inkRecords" to JsonValue.Arr(state.inkRecords.map { jsonString(it) }.toMutableList())) else emptyArray()),
+        *state.ink.fields(),
         *(state.sentKey?.let { arrayOf("sentKey" to jsonString(it)) } ?: emptyArray()),
         *(if (state.largeRescan) arrayOf("largeRescan" to ch.fasrv.fanotes.json.jsonBool(true)) else emptyArray()),
     ).stringify()
@@ -5208,6 +5318,7 @@ private fun parseState(raw: String?, accountId: String): EngineState {
             replaced = parsed.array("replaced")?.items.orEmpty().mapNotNullTo(linkedSetOf()) { (it as? JsonValue.Str)?.value },
             edited = parsed.array("edited")?.items.orEmpty().mapNotNullTo(linkedSetOf()) { (it as? JsonValue.Str)?.value },
             inkRecords = parsed.array("inkRecords")?.items.orEmpty().mapNotNullTo(linkedSetOf()) { (it as? JsonValue.Str)?.value },
+            ink = InkMemory.of(parsed),
             leaving = parsed.array("leaving")?.items.orEmpty().mapNotNullTo(linkedSetOf()) { (it as? JsonValue.Str)?.value },
         )
     } catch (_: Exception) {
