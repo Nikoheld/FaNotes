@@ -179,6 +179,12 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     return open(target, ...rest)
   }
   const { FanoteSessions } = require('../electron/fanote-sessions.cjs')
+  // Let the window read an open note before the session checks the archive that took its place.
+  const archiveChanged = FanoteSessions.prototype.archiveChanged
+  FanoteSessions.prototype.archiveChanged = async function (...args) {
+    while (fs.existsSync(`${process.env.FANOTES_TEST_DIALOGS}.hold-archive`)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+    return archiveChanged.apply(this, args)
+  }
   const afterPack = FanoteSessions.prototype.afterPack
   FanoteSessions.prototype.afterPack = async function (session, ...rest) {
     const [knownWish, knownHeld] = ['hold', 'held'].map((word) => `${process.env.FANOTES_TEST_DIALOGS}.${word}-known`)

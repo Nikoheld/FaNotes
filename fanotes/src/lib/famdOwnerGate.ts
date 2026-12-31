@@ -16,8 +16,33 @@ export const onFamdRefusal = (show: (refusal: FamdRefusal) => void) => {
   return () => { if (present === show) present = null }
 }
 
+/** The window's pages: whether this one is on the screen, and how its handwriting gets there when it was not shown until now. */
+type FamdPages = { open: (path: string) => boolean; bring: (path: string) => Promise<unknown> }
+let pages: FamdPages | null = null
+export const onFamdSettled = (these: FamdPages) => {
+  pages = these
+  return () => { if (pages === these) pages = null }
+}
+const ASK_AGAIN_MS = 1_500
+const ASK_AGAIN_MOST_MS = 15_000
+const asking = new Map<string, number>()
+/** Nothing tells the window that a sync ended without that file, so it asks, as long as the page is on the screen. */
+const askAgain = (path: string, wait: number) => {
+  if (asking.has(path)) return
+  asking.set(path, window.setTimeout(() => {
+    asking.delete(path)
+    if (pages?.open(path)) void refreshFamdOwner(path, Math.min(wait * 1.5, ASK_AGAIN_MOST_MS))
+  }, wait))
+}
+
+/** The page is opened now: what was known of it was about a page that is gone, and this one may show no handwriting. */
+export function famdPageOpened(path: string | null | undefined): Promise<void> {
+  if (path) known.delete(path)
+  return refreshFamdOwner(path)
+}
+
 /** Asks again. An answer that does not come leaves the last one: main still refuses what must not be written. */
-export function refreshFamdOwner(path: string | null | undefined): Promise<void> {
+export function refreshFamdOwner(path: string | null | undefined, wait = ASK_AGAIN_MS): Promise<void> {
   const ask = window.fanotes?.famdOwner
   if (!path || !ask) return Promise.resolve()
   const already = running.get(path)
@@ -25,10 +50,19 @@ export function refreshFamdOwner(path: string | null | undefined): Promise<void>
   const run = (async () => {
     try {
       const info = await ask(path)
+      if (info?.waits) askAgain(path, wait)
+      // The page was open for writing before the sync brought something of its name: writing goes on. Main writes nothing until that file is
+      // here, the board keeps the strokes and tries again by itself.
+      if (info?.waits && known.has(path) && !known.get(path)?.says) return
+      // Opened while nobody could say whose the handwriting is, so it shows none. It gets there first; until then no stroke begins.
+      if (!info?.waits && known.get(path)?.waits && pages?.open(path)) await pages.bring(path).catch(() => undefined)
       known.delete(path)
       known.set(path, info)
       while (known.size > MOST_KEPT) known.delete(known.keys().next().value as string)
-    } catch { /* the last answer stays */ } finally { running.delete(path) }
+    } catch {
+      // The last answer stays.
+      if (known.get(path)?.waits) askAgain(path, wait)
+    } finally { running.delete(path) }
   })()
   running.set(path, run)
   return run

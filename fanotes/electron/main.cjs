@@ -6198,8 +6198,21 @@ function keepUnsavedForNextStart(only) {
   writeCapture.disarm()
 }
 
+/**
+ * While the sync brings a file of the name, the handwriting of a PDF is not shown. That does not mean it has none: strokes that go back
+ * wait for that file, and stay stored for the next time when it takes longer than `waitMs`.
+ */
+async function inkIsSettled(notePath, waitMs) {
+  for (const until = Date.now() + waitMs; ;) {
+    const asked = await inkSideOf(notePath)
+    if (!asked?.entry.pending || asked.row.show !== 'none') return
+    if (Date.now() >= until) throw unsureNoteError(path.basename(notePath), 'NOTE_WAITS')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+  }
+}
+
 /** Reads and writes for putting recovered notes back: the same handlers the window uses, so every rule of a save applies. */
-function unsavedRestoreIo() {
+function unsavedRestoreIo({ waitMs = 0 } = {}) {
   const call = (channel, ...args) => ipcListeners.get(channel)({}, ...args)
   const day = new Date()
   const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
@@ -6209,7 +6222,10 @@ function unsavedRestoreIo() {
     noteExists: (notePath) => (externalMarkdown().lookup(notePath) ? externalMarkdown().exists(externalMarkdown().lookup(notePath)) : resolveVaultPath(notePath, { expected: 'file' }).then(() => true, () => false)),
     readText: (notePath) => call(IPC.readFile, textPath(notePath)),
     writeText: (notePath, text) => call(IPC.writeFile, textPath(notePath), text),
-    readInk: (notePath) => call(IPC.readFamdInk, notePath),
+    readInk: async (notePath) => {
+      await inkIsSettled(notePath, waitMs)
+      return call(IPC.readFamdInk, notePath)
+    },
     saveInk: (payload) => call(IPC.saveDrawing, payload),
     noteFacts,
     readInkRecord: async (id) => {
@@ -6346,7 +6362,7 @@ function registerUnsavedHandlers() {
     for (const id of Array.isArray(ids) ? ids : []) {
       const batch = unsavedStore.read(id)
       if (batch.vaultPath !== currentVaultPath) continue
-      const restored = await unsavedWork.restoreBatch(batch, unsavedRestoreIo())
+      const restored = await unsavedWork.restoreBatch(batch, unsavedRestoreIo({ waitMs: 20_000 }))
       result.notes.push(...restored.notes)
       result.stories.push(...restored.stories)
       // Story files stay stored until the window reports them merged (unsavedDiscard with their keys).
@@ -7651,7 +7667,7 @@ function registerIpcHandlers() {
       : asked.file === asked.entry.pdf ? answer.pdfSays
       : ['damaged', 'newer', 'unreadable'].includes(answer.outcome) ? answer.outcome
         : answer.outcome === 'pdf-not-here' ? 'pdf-not-here' : answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
-    return { outcome: answer.outcome, says, withFamd: row.share.endsWith('with-famd'), pdfPath }
+    return { outcome: answer.outcome, says, withFamd: row.share.endsWith('with-famd'), pdfPath, ...(asked.entry.pending ? { waits: true } : {}) }
   })
   handle(IPC.pdfOwnName, async (_event, relativePath) => {
     await ensureBootstrap()
