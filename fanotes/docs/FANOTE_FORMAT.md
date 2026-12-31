@@ -1624,6 +1624,9 @@ of its name that is opened meanwhile neither shows nor takes handwriting (`uncle
 and is not synced. A name leaves the list once its file is written, and at the end of that sync in any case, so a file that
 was put off, skipped or refused blocks nothing. After a restart only a missing `X.pdf` still counts. Handwriting that is
 shown already stays visible.
+A PDF that was open before keeps its page and takes strokes: nothing is written while the note is on its way, the page
+keeps the strokes and saves them by itself afterwards, also when the sync ends without the note. The PDF opened meanwhile
+shows its own handwriting by itself once that is known, and takes no stroke before.
 
 **A delete of `X.famd` from another device** takes the file only where it is certainly the note's (11.3, asked with the files that
 are here before the first delete is applied), or where `X.pdf` goes too. Up to 2026.12.2-beta.8 trashing, renaming or moving `X.md`

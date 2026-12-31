@@ -7651,7 +7651,7 @@ function registerIpcHandlers() {
       : asked.file === asked.entry.pdf ? answer.pdfSays
       : answer.outcome === 'damaged' ? (asked.entry.famd?.newer ? 'newer' : 'damaged')
         : answer.outcome === 'unreadable' ? 'unreadable' : answer.outcome === 'pdf-not-here' ? 'pdf-not-here' : answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
-    return { outcome: answer.outcome, says, withFamd: row.share.endsWith('with-famd'), pdfPath }
+    return { outcome: answer.outcome, says, withFamd: row.share.endsWith('with-famd'), pdfPath, ...(asked.entry.pending ? { waits: true } : {}) }
   })
   handle(IPC.pdfOwnName, async (_event, relativePath) => {
     await ensureBootstrap()
