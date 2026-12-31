@@ -1618,10 +1618,16 @@ or mark on it. Up to 2026.12.2-beta.8 the desktop wrote it on opening, also into
 file is unclear beside the PDF: the note shows its ink and goes on writing, one copy is kept, and once the PDF has its own
 name the file is the note's again.
 
-**While a sync runs**, the names it has listed and not yet written (`X.md`, `X.markdown`, `X.famd`, `X.pdf`, also large files that
-come last) count as pending, from before its first write. A name leaves the list once its file is written, and at the end
-of that sync in any case, so a file that was put off, skipped or refused blocks nothing. After a restart only a missing
-`X.pdf` still counts. Handwriting that is shown already stays visible.
+**While a sync runs**, the names it has listed and not yet written (`X.md`, `X.markdown`, `X.famd`, `X.pdf`, also large
+files that come last) count as pending, from before its first write. A note on its way counts like one that is here: a PDF
+of its name that is opened meanwhile neither shows nor takes handwriting (`unclear`), also a PDF that only lies on this disk
+and is not synced. A name leaves the list once its file is written, and at the end of that sync in any case, so a file that
+was put off, skipped or refused blocks nothing. After a restart only a missing `X.pdf` still counts. Handwriting that is
+shown already stays visible.
+A PDF that was open before keeps its page and takes strokes: nothing is written while the note is on its way, the page
+keeps the strokes and saves them by itself afterwards, also when the sync ends without the note. The PDF opened meanwhile
+shows its own handwriting by itself once that is known, and takes no stroke before. Strokes that were kept when the app
+closed go back only then; when it takes too long they stay stored, and no copy is made for that.
 
 **A delete of `X.famd` from another device** takes the file only where it is certainly the note's (11.3, asked with the files that
 are here before the first delete is applied), or where `X.pdf` goes too. Up to 2026.12.2-beta.8 trashing, renaming or moving `X.md`
@@ -1634,7 +1640,8 @@ took the handwriting of the PDF along, also after typing had written the note's 
 2. Else, `X.pdf` is here or on its way, and the file is the PDF's or unclear: it stays, and the delete waits for a minute. With an
    archive of the PDF beside it, it waits as long as `X.pdf` stays and is not sent back.
 3. After that minute the file is sent again, on top of the delete. A hash of its content, without the page statistics, is
-   remembered in the sync state (`heldInk`).
+   remembered in the sync state (`heldInk`). Until the server has it, its record there has no hash (`sha256: ''`) and the revision of
+   the delete. Such a record is not forgotten when the state is compared with the server.
 4. The delete of `X.pdf` comes later still: a remembered file that has the same content and is the PDF's goes too, here and on the
    server. Changed since, it stays.
 5. A file changed here since the last sync stays in any case, as after any delete.
@@ -1649,18 +1656,35 @@ took the handwriting of the PDF along, also after typing had written the note's 
 8. This is decided when all files of the pull are here, and asked again right before the file is sent again. As long as a new version
    of `X.pdf` is listed and not here, the delete waits, however long that takes.
 9. A PDF that was only saved again, with no delete of `X.famd`, changes nothing.
-10. Another `X.famd` that arrives while a delete still waits replaces the one that stayed, which is kept as a copy first if
-    its strokes are not in the new one.
+10. Another `X.famd` that arrives while a delete still waits replaces the one that stayed, which is kept as a copy first unless the
+    new one has all of it (`famdHolds` in `electron/famdOwner.mjs`): typed text, strokes, text boxes, highlights, links (whatever
+    the order of their fields) and the app's own lines, which for a drawing of the web app, a picture or a worksheet are all that names it. The path a link starts from does not
+    count. In doubt, and for a damaged or newer file, there is a copy. The two are
+    never merged: strokes drawn here while the delete waits go into that copy together with those from before it. Only where the new
+    one is certainly what this device had at the last sync (the same hash, without the page statistics) was the delete just taken
+    back: the file here stays with its new strokes, without a copy, and is sent on top of it.
 11. An app that ends at any moment decides the same after its next start. All that the decision needs is in the saved state before
     the cursor moves past the entry it came from: the hash of the PDF (`oldInk`) as soon as `X.pdf` is gone or has other content
     while `X.famd` is still here, not only when another PDF arrives; and that a file is certainly the note's (`noteInk`, by its
-    SHA-256) before the first delete of the pull is applied. While `X.pdf` is gone and `X.famd` is here, the entry does not expire.
+    SHA-256) before the first delete of the pull is applied. An empty hash is never an answer: for a file that waits to be sent
+    again, `heldInk` says its content. Where that is missing too (changed here, deleted elsewhere, app started again), the entry in
+    `oldInk` is written with an empty `content`, which is read from the disk at the next look.
+    An entry of an earlier PDF never stands in the way: with other content than `X.famd` has now it is replaced, and with the content
+    of the last sync it gets the one that is on the disk, with the strokes that are not sent yet. While `X.pdf` is gone and `X.famd` is here, the entry does not expire.
 12. Another spelling of the same name (`plan.pdf` and `Plan.pdf`, or the two Unicode forms) is decided by the PDF. The same content:
     the PDF was only renamed. The old `plan.famd` goes once the new `Plan.famd` holds the same strokes or more; else it becomes a
     conflict copy first. Other content: point 7. Were both PDFs there before, they are two documents, and each delete applies to
     its own. On a disk that takes both spellings for one file, only the record of the old spelling goes, never the file.
 13. One `X.famd` that cannot be removed now, or whose copy cannot be written, is tried again with the next sync. Everything else in
     the pull is applied, and the device goes on sending.
+
+Known limits:
+
+- The app ends after the new `X.pdf` is written and before the old `X.famd` is set aside, and somebody draws on that PDF before the next
+  sync, or had strokes there that were not sent yet. The file then has other content than the one remembered, so it counts as changed here
+  and stays under the name, with the old strokes in it.
+- Another device deletes `X.famd` and draws a new one before this one syncs. This one never hears of the delete, so the new file is an edit to
+  it: strokes drawn here meanwhile are merged into it, and those from before leave the page. The version history has them where it kept a version.
 
 **Backups** made by hand of a note whose `X.famd` is not certainly its own are kept on the device, beside the vault, and go into the
 note's own file with the first backup after it has one. Restoring a backup or a version there brings back the text only.

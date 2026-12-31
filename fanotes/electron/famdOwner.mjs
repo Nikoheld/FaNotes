@@ -35,6 +35,9 @@ const inked = (value, depth = 0) => {
     || [value.strokes, value.ink, value.hidden, value.sections].some((item) => inked(item, depth + 1))
 }
 
+/** What somebody set on the pages, beside the strokes. */
+const MARK_LISTS = ['textFields', 'annotations', 'noteLinks']
+
 /** What the rule needs of a `.famd`: `text` stands in front of the payload. `marks`: it holds something somebody drew or set. */
 export const famdFacts = (text, payload, damaged = false) => {
   const ink = payload?.ink
@@ -46,7 +49,7 @@ export const famdFacts = (text, payload, damaged = false) => {
     pdfFrame: Boolean(payload?.pdfFrame),
     // A line that names a drawing counts: the web app keeps the strokes beside the `.famd`. So does the one of a picture or a sheet
     // put on the page: it is all that says that the picture is there.
-    marks: damaged || inked(ink) || inkLines(text ?? '').length > 0 || /<!--\s*fanotes-worksheet:/u.test(String(text ?? '')) || filled(payload?.textFields) || filled(payload?.annotations) || filled(payload?.noteLinks) || String(text ?? '').includes('<!-- fanotes-pdf-marks-'),
+    marks: damaged || inked(ink) || inkLines(text ?? '').length > 0 || /<!--\s*fanotes-worksheet:/u.test(String(text ?? '')) || MARK_LISTS.some((list) => filled(payload?.[list])) || String(text ?? '').includes('<!-- fanotes-pdf-marks-'),
   }
 }
 
@@ -88,12 +91,45 @@ export const readFamdFacts = (source, { parseFamd, stripFamdPayload }) => {
   return famdFacts(text, null, cut >= 0)
 }
 
+/** The app's own lines, without the way they are spaced. */
+const appLines = (text) => (String(text).match(/<!--\s*fanotes-[\s\S]*?-->/gu) ?? []).map((line) => line.replace(/\s+/gu, ''))
+/** The same whatever order the fields were written in: the board, a merge and the tablet each have their own. */
+const sorted = (value) => {
+  if (Array.isArray(value)) return value.map(sorted)
+  return value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value
+}
+// Where a link starts is the file it is in: the app writes that anew after a rename.
+const markKeys = (list, items) => (Array.isArray(items) ? items : []).map((item) => `${list}:${JSON.stringify(sorted(item), (key, value) => (list === 'noteLinks' && key === 'sourcePath' ? undefined : value))}`)
+
+/**
+ * Whether `there` has all that makes up the `marks` of `mine`, and its typed text: only then may it take the place of `mine` without a
+ * copy. In doubt it does not: strokes under a folded section are not looked for one by one, and in a damaged or newer file nobody can look.
+ */
+export const famdHolds = (there, mine, parser) => {
+  if (there === mine) return true
+  const facts = [there, mine].map((source) => readFamdFacts(source, parser))
+  if (facts.some(famdClosed)) return false
+  const [other, own] = [there, mine].map((source) => { try { return parser.parseFamd(source).payload } catch { return null } })
+  const { strokes, ...rest } = own?.ink ?? {}
+  if (inked(rest)) return false
+  const known = new Set([...markKeys('strokes', other?.ink?.strokes), ...MARK_LISTS.flatMap((list) => markKeys(list, other?.[list])), ...appLines(facts[0].text)])
+  // A drawing that is in this very file was compared stroke by stroke. Of any other, the line is all there is of it here.
+  const drawings = new Set([...inkLines(facts[0].text), facts[0].inkId, ...(filled(strokes) ? [facts[1].inkId] : [])])
+  return [...markKeys('strokes', strokes), ...MARK_LISTS.flatMap((list) => markKeys(list, own?.[list]))].every((mark) => known.has(mark))
+    && inkLines(facts[1].text).every((id) => drawings.has(id))
+    && appLines(facts[1].text).every((line) => line.startsWith('<!--fanotes-ink:') || known.has(line))
+    && typedText(facts[0].text).includes(typedText(facts[1].text))
+}
+
 /** Read, but nobody here knows what is in it: it goes along byte for byte, and nobody writes into it. */
 export const famdClosed = (famd) => Boolean(famd?.damaged || famd?.newer)
 
-/** Whether the question is asked at all: every other note is read and written as ever. */
+/** Names of text notes. */
+export const isNoteName = (name) => NOTE_ORDER.includes(extensionOfName(name))
+
+/** Whether the question is asked at all: every other note is read and written as ever. A text note on its way counts like one that is here. */
 export const ownerAsked = ({ notes, pdf, famd, pending = [] }) => (
-  notes.length > 0 && (pdf !== null || saysPdf(famd) || famdClosed(famd) || pending.some((name) => extensionOfName(name) === '.pdf'))
+  (notes.length > 0 || pending.some(isNoteName)) && (pdf !== null || saysPdf(famd) || famdClosed(famd) || pending.some((name) => extensionOfName(name) === '.pdf'))
 )
 
 const outcomeOf = ({ owner, noteSide }, { pdf, notes, famd, unreadable = [] }, contradicts) => {
