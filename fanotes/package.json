@@ -96,6 +96,7 @@
     "check:famd-v2": "node scripts/check-famd-v2.cjs",
     "check:point-canvas": "node scripts/check-point-canvas.mjs",
     "check:fanote": "node scripts/check-fanote.mjs",
+    "check:famd-owner-arriving": "node scripts/check-famd-owner-arriving-electron.mjs",
     "check:famd-owner-two-devices": "node scripts/check-famd-owner-two-devices-electron.mjs",
     "check:note-save-cost": "node scripts/check-note-save-cost-electron.mjs",
     "check:famd-owner-two-apps": "node scripts/check-famd-owner-two-apps-electron.mjs",

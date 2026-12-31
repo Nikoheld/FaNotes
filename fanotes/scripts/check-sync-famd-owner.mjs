@@ -42,6 +42,7 @@ const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 's
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { openNames } = await vite.ssrLoadModule('/src/lib/sync/arriving.ts')
+const { createWebFamdOwners } = await vite.ssrLoadModule('/src/lib/famdOwnerWeb.ts')
 
 /** The names of a disk that takes `Plan`, `plan` and both Unicode forms for one file and keeps the spelling it was made with. */
 class FoldingMap extends Map {
@@ -845,6 +846,162 @@ try {
     assert.deepEqual(wrong, [], 'ended after a step and started again')
     for (const engine of [A, B]) engine.dispose()
   }
+  // Handwriting that was sent back to the others, and the app ends before the server has it (or before it knows so): the saved state has
+  // no hash of it then. Another PDF of the name comes after the next start. `sends` false: this device is offline for sending all the time.
+  const drawnAt = (famd, y, add = false) => { const { markdown, payload } = parseFamd(famd); const strokes = payload.ink.strokes.map((stroke) => ({ ...stroke, points: points.map((point) => ({ ...point, y })) })); return serializeFamd(markdown, { ...payload, ink: { ...payload.ink, strokes: add ? [...payload.ink.strokes, ...strokes] : strokes } }) }
+  await Promise.all([false, true].map(async (sends) => {
+    const id = sends ? '7' : '6', hostA = createHost(`a${id}`), hostB = createHost(`b${id}`), wrong = []
+    const A = createEngine(hostA, 'A'), B = createEngine(hostB, 'B')
+    const ready = (engine) => { engine.archivesAllowed = async () => true; engine.inkDeleteWaitMs = 0; return engine }
+    for (const [engine, how] of [[A, 'register'], [B, 'login']]) { await ready(engine).start(); await engine[how](`again${id}@example.com`, 'korrektes pferd batterie') }
+    const take = (name, ...kinds) => { for (const kind of kinds) if (hostA.files.delete(`S/${name}.${kind}`)) A.markGone(`S/${name}.${kind}`, []) }
+    const other = (name) => hostA.put(`S/${name}.pdf`, `%PDF-1.4 another ${name}`)
+    // name -> the steps of A, a pull of B after each; then the handwriting B has. `=` under the name, `*` in a copy, with where it was drawn: o(ld), m(eanwhile on B), n(ew PDF).
+    const SCENES = {
+      gesendet: [[(n) => take(n, 'md', 'famd'), other], '*o'],
+      nurtinte: [[(n) => take(n, 'famd'), other], '*o'],
+      zweipdf: [[(n) => take(n, 'md', 'famd'), other, (n) => hostA.put(`S/${n}.pdf`, `%PDF-1.4 a third ${n}`)], '*o'],
+      gleichespdf: [[(n) => take(n, 'md', 'famd')], '=o'],
+      neuetinte: [[(n) => take(n, 'md', 'famd'), (n) => { other(n); hostA.put(`S/${n}.famd`, drawnAt(inkOf(`ink-neu-${n}`), 0.9)) }], sends ? '*n *o' : '*o =n'],
+      // Drawn on B before it heard of the delete, so it is sent back as an edit. Deleted once more after the other PDF came.
+      weitergemalt: [[(n) => { take(n, 'famd'); hostB.put(`S/${n}.famd`, drawnAt(inkOf(`ink-${n}`), 0.4, true)) }, other, (n) => take(n, 'famd')], sends ? '*om' : '=om'],
+      // The same, and that PDF had only been saved again before (see below): what is remembered of that time says nothing about the handwriting now.
+      neugespeichert: [[(n) => { take(n, 'famd'); hostB.put(`S/${n}.famd`, drawnAt(inkOf(`ink-${n}`), 0.4, true)) }, other, (n) => take(n, 'famd')], sends ? '*om' : '=om'],
+    }
+    const names = Object.keys(SCENES)
+    for (const name of names) { hostA.put(`S/${name}.md`, words(name)); hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`); hostA.put(`S/${name}.famd`, inkOf(`ink-${name}`)) }
+    for (const engine of [A, B, A, B]) await engine.syncNow()
+    hostA.put('S/neugespeichert.pdf', '%PDF-1.4 saved again'); for (const engine of [A, B]) await engine.syncNow()
+    assert.ok(B.state.oldInk?.['S/neugespeichert.famd'], 'the PDF before it was saved again')
+    const only = (host) => { host.net.hold = (method, route) => { if (method !== 'GET' && route.startsWith('/files')) throw new Error('only reading') } }
+    const saved = [], keep = () => { const host = createHost(`again${id}-${saved.length}`); hostB.copyTo(host); saved.push(host) }
+    if (!sends) only(hostB)
+    // Killed between the saved state and the upload, too.
+    else hostB.net.hold = (method, route) => { if (method !== 'GET' && route.startsWith('/files')) keep() }
+    hostB.onStep = keep
+    let twice = 0, asked = 0
+    for (let step = 0; step < 3; step += 1) {
+      for (const [name, [steps]] of Object.entries(SCENES)) steps[step]?.(name)
+      await A.syncNow(); await B.syncNow(); await B.syncNow()
+    }
+    hostB.onStep = () => undefined
+    if (sends) hostB.net.hold = null
+    const drawn = (text) => parseFamd(text).payload.ink.strokes.map((stroke) => ({ 0.1: 'o', 0.4: 'm', 0.9: 'n' })[stroke.points[0].y]).join('')
+    const see = (host) => Object.fromEntries(names.map((name) => [name, [...host.files.keys()].filter((path) => path.startsWith(`S/${name}`) && path.endsWith('.famd')).map((path) => (path.includes('(Konflikt') ? '*' : '=') + drawn(host.text(path))).sort().join(' ')]))
+    for (const [name, [, end]] of Object.entries(SCENES)) if (see(hostB)[name] !== end) wrong.push(`without a crash, ${name}: "${see(hostB)[name]}" instead of "${end}"`)
+    for (let from = 0; from < saved.length; from += 8) await Promise.all(saved.slice(from, from + 8).map(async (host, index) => {
+      const engine = ready(createEngine(host, 'B')); only(host)
+      const unsent = Object.values(JSON.parse(await host.readState(await host.vaultId())).files).some((base) => !base.sha256)
+      await engine.start()
+      // A state saved in the middle of the pull that brings the other PDF says at once what the handwriting was: a version before this one reads that too.
+      const { files: known, heldInk } = engine.state
+      if (heldInk?.['S/gesendet.famd'] && known['S/gesendet.pdf'] && !engine.state.oldInk?.['S/gesendet.famd']) {
+        const saves = structuredClone(engine.state)
+        engine.rememberPdfs(); known['S/gesendet.pdf'].sha256 = '0'.repeat(64); engine.rememberPdfs()
+        if (engine.state.oldInk?.['S/gesendet.famd']?.content !== heldInk['S/gesendet.famd'].content) wrong.push(`started again from step ${from + index + 1}: the state does not say what the handwriting was`)
+        engine.state = saves; asked += 1
+      }
+      for (let time = 0; time < 3; time += 1) await engine.syncNow()
+      const got = see(host), SEEN = Object.fromEntries(names.map((name) => [name, SCENES[name][1]]))
+      // Ended before it heard of the delete at all, it gets everything at once: a delete with other handwriting after it is an edit then,
+      // and what was drawn here meanwhile was drawn on the PDF before.
+      if (!sends && !unsent) { SEEN.neuetinte = '=n'; SEEN.weitergemalt = '*om'; SEEN.neugespeichert = '*om' }
+      // Ended between the ordinary conflict copy and the state that knows of it: that copy is made once more.
+      if (got.neuetinte === '*o *o =n') { twice += 1; got.neuetinte = '*o =n'; }
+      for (const [name, end] of Object.entries(SEEN)) if (got[name] !== end) wrong.push(`ended after step ${from + index + 1} of ${saved.length}, ${name}: "${got[name]}" instead of "${end}"`)
+      engine.dispose()
+    }))
+    assert.ok(twice < 2, `${twice} conflict copies twice`)
+    assert.ok(asked > 0, 'handwriting that was kept')
+    assert.ok(saved.length > 10, `${saved.length} steps`)
+    assert.deepEqual(wrong, [], `sent back, ${sends ? 'then' : 'never'} on the server, ended and started again`)
+    for (const engine of [A, B]) engine.dispose()
+  }))
+  // Other handwriting comes while a delete waits: what lies here is kept beside it, whatever it is made of, unless the other file has all of it.
+  {
+    const hostA = createHost('a8'), hostB = createHost('b8'), wrong = []
+    const A = createEngine(hostA, 'A'), B = createEngine(hostB, 'B')
+    for (const [engine, how] of [[A, 'register'], [B, 'login']]) { engine.archivesAllowed = async () => true; engine.options.mergeBases = true; engine.inkDeleteWaitMs = 60_000; await engine.start(); await engine[how]('kinds@example.com', 'korrektes pferd batterie') }
+    const bare = (text, rest = {}) => serializeFamd(text, { ...emptyFamdPayload(AT), ink: null, pdfFrame: 2, ...rest })
+    const link = (from) => ({ noteLinks: [{ id: 'link-1', sourcePath: from, targetPath: 'S/Ziel.md', page: 1, x: 0.2, y: 0.3, style: 'arrow', label: 'Ziel' }] })
+    const box = { textFields: [{ id: 'box-1', page: 1, x: 0.1, y: 0.1, width: 0.3, fontSize: 16, text: 'Feld', updatedAt: 5 }] }
+    const line = '<!-- fanotes-ink:draw-web -->\n', sheet = '<!-- fanotes-worksheet:sheet-1 -->\n', mark = '<!-- fanotes-pdf-marks-v1\n[{"id":"m1","page":1,"quote":"Kern","kind":"highlight"}]\n-->\n'
+    const more = (famd, y) => { const { markdown, payload } = parseFamd(famd), { payload: next } = parseFamd(drawnAt(famd, y)); return serializeFamd(markdown, { ...payload, ink: { ...payload.ink, strokes: [...payload.ink.strokes, ...next.ink.strokes] } }) }
+    const turned = (value) => Array.isArray(value) ? value.map(turned) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, turned(item)])) : value
+    // Drawn on here while the delete waits.
+    const MEANWHILE = { Weitergemalt: more(inkOf('ink-weiter'), 0.4), Weitergemaltzusammen: more(inkOf('ink-zusammen'), 0.4), Weitergemaltdort: more(inkOf('ink-dort'), 0.4), Weitergemaltzurueck: more(inkOf('ink-zurueck'), 0.4) }
+    // name -> the file here, whether a copy is wanted, and the other file (else new strokes alone).
+    const KINDS = {
+      Strich: [inkOf('ink-alt'), 1],
+      // All that the web app writes for a PDF: the strokes are in the record this line names.
+      Webzeile: [bare(line), 1],
+      Blatt: [bare(sheet), 1],
+      Verweis: [bare('', link('S/Verweis.pdf')), 1],
+      Markiert: [bare(mark), 1],
+      Feld: [bare('', box), 1],
+      Neueres: [bare(line).replace('fanotes-famd:v1', 'fanotes-famd:v3').replaceAll('fanotes-famd-v1', 'fanotes-famd-v3'), 1],
+      Weitergemalt: [inkOf('ink-weiter'), 1],
+      // The other file is of the same drawing, so the two could be put together: the strokes here before would go without a trace.
+      Weitergemaltzusammen: [inkOf('ink-zusammen'), 1, drawnAt(inkOf('ink-zusammen'), 0.9)],
+      Weitergemaltdort: [inkOf('ink-dort'), 0, more(MEANWHILE.Weitergemaltdort, 0.9)],
+      // The other device brings back just what it deleted: what was drawn here on top of it stays on the page, and goes to that device.
+      Weitergemaltzurueck: [inkOf('ink-zurueck'), 0, inkOf('ink-zurueck')],
+      Statistik: [bare(''), 0],
+      // The desktop's board and the tablet write the fields of a stroke in another order.
+      Reihenfolge: [inkOf('ink-reihe'), 0, (() => { const { payload } = parseFamd(more(inkOf('ink-reihe'), 0.9)); return serializeFamd('', { ...payload, ink: { ...payload.ink, strokes: turned(payload.ink.strokes) } }) })()],
+      // The other file has all of it, only written otherwise: no copy.
+      Alles: [bare(`${line}${sheet}${mark}`, { ...link('S/Alles.pdf'), ...box }), 0, (() => { const { payload } = parseFamd(drawnAt(inkOf('ink-neu'), 0.9)); return serializeFamd(`<!--fanotes-ink:draw-web-->\n${mark}\n${sheet}`, { ...payload, ...link('S/anders.pdf'), ...box }) })()],
+      Zeileeingebettet: [inkOf('draw-web', line), 0, more(inkOf('draw-web', ''), 0.9)],
+    }
+    for (const [name, [famd]] of Object.entries(KINDS)) { hostA.put(`S/${name}.md`, words(name)); hostA.put(`S/${name}.pdf`, `%PDF-1.4 ${name}`); hostA.put(`S/${name}.famd`, famd) }
+    for (const engine of [A, B, A, B]) await engine.syncNow()
+    for (const [name, [famd]] of Object.entries(KINDS)) assert.equal(hostB.text(`S/${name}.famd`), famd, name)
+    for (const name of Object.keys(KINDS)) for (const kind of ['md', 'famd']) { hostA.files.delete(`S/${name}.${kind}`); A.markGone(`S/${name}.${kind}`, []) }
+    await A.syncNow(); await B.syncNow()
+    for (const [name, famd] of Object.entries(MEANWHILE)) { assert.ok(B.state.skipped.some(({ id, deleted }) => deleted && id === B.state.files[`S/${name}.famd`].id), `${name}: the delete waits`); hostB.put(`S/${name}.famd`, famd) }
+    for (const [name, [, , next]] of Object.entries(KINDS)) hostA.put(`S/${name}.famd`, next ?? drawnAt(inkOf(`ink-neu-${name}`), 0.9))
+    for (const engine of [A, B, A, B, A]) await engine.syncNow()
+    for (const [name, [famd, wanted, next]] of Object.entries(KINDS)) for (const [device, host] of [['A', hostA], ['B', hostB]]) {
+      const copies = [...host.files.keys()].filter((path) => path.startsWith(`S/${name} (Konflikt`)).map((path) => host.text(path))
+      if (copies.length !== wanted) wrong.push(`${name}, ${device}: ${copies.length} copies instead of ${wanted}`)
+      if (copies.some((text) => stripFamdPayload(text) !== stripFamdPayload(famd) || (name !== 'Neueres' && JSON.stringify(parseFamd(text).payload.noteLinks ?? []) !== JSON.stringify(parseFamd(famd).payload.noteLinks ?? [])))) wrong.push(`${name}, ${device}: the copy lacks something`)
+      if (wanted && MEANWHILE[name] && copies.some((text) => parseFamd(text).payload.ink.strokes.length !== 2)) wrong.push(`${name}, ${device}: a stroke is missing in the copy`)
+      if (host.text(`S/${name}.famd`) !== (name === 'Weitergemaltzurueck' ? MEANWHILE[name] : next ?? drawnAt(inkOf(`ink-neu-${name}`), 0.9))) wrong.push(`${name}, ${device}: the other file is not there`)
+    }
+    assert.deepEqual(wrong, [], 'what waits for its delete is kept beside other handwriting')
+    for (const engine of [A, B]) engine.dispose()
+  }
+  // The handwriting of a note is here, the note is still on its way, and somebody opens the PDF of that name: it is not the PDF's to show or
+  // to write. `known`: the sync knows the PDF, or it only lies on this disk (just copied there, or attachments are not synced).
+  await Promise.all([true, false].map(async (known) => {
+    const hostA = createHost(`a9${known}`), hostB = createHost(`b9${known}`), name = 'Offen'
+    const A = createEngine(hostA, 'A'), B = createEngine(hostB, 'B')
+    for (const [engine, how] of [[A, 'register'], [B, 'login']]) { engine.archivesAllowed = async () => true; await engine.start(); await engine[how](`open${known}@example.com`, 'korrektes pferd batterie') }
+    if (known) hostA.put(`S/${name}.pdf`, '%PDF-1.4 open')
+    hostA.put('S/Anderes.md', words('Anderes'))
+    for (const engine of [A, B]) await engine.syncNow()
+    if (!known) hostB.put(`S/${name}.pdf`, '%PDF-1.4 open')
+    hostA.put(`S/${name}.md`, `${words(name)}<!-- fanotes-ink:ink-offen -->\n`); hostA.put(`S/${name}.famd`, inkOf('ink-offen', undefined, false))
+    await A.syncNow()
+    const note = gate(), { id } = A.state.files[`S/${name}.md`]
+    hostB.net.hold = (method, route) => (method === 'GET' && route.startsWith(`/files/${id}`) ? note.shut : null)
+    const cycle = B.syncNow()
+    await until(() => hostB.files.has(`S/${name}.famd`) && !hostB.waiting().includes(`${name}.famd`), 'the handwriting is here')
+    assert.equal(hostB.text(`S/${name}.md`), null, 'the note is not')
+    const web = createWebFamdOwners({ files: new Map([[`S/${name}.famd`, { content: hostB.text(`S/${name}.famd`) }]]), assets: new Map([[`S/${name}.pdf`, new Blob(['%PDF-1.4 open'])]]), archiveText: async () => null, pdfArchive: async () => false, createFile: async () => assert.fail('nothing is copied by looking') })
+    web.setArriving(hostB.told.at(-1))
+    const asked = await hostB.ask(`S/${name}.pdf`)
+    assert.deepEqual([hostB.waiting(), asked?.row.show, asked?.row.write, asked?.row.share, asked?.row.rename, asked?.row.convert], [[`${name}.md`], 'none', 'blocked', 'alone', 'copy-then-alone', 'waits'], `known ${known}: the PDF beside a note on its way`)
+    assert.equal(await web.shows(`S/${name}.pdf`), false, 'the web app, too')
+    await assert.rejects(web.beforeChange(`S/${name}.pdf`))
+    assert.equal((await web.info(`S/${name}.pdf`)).withFamd, false)
+    note.open(); await cycle
+    hostB.net.hold = null
+    await usual(hostB, `S/${name}.md`, 'the note has its ink')
+    assert.equal((await hostB.ask(`S/${name}.pdf`)).row.show, 'none')
+    assert.deepEqual(hostB.waiting(), [])
+    for (const engine of [A, B]) engine.dispose()
+  }))
   console.log('check-sync-famd-owner: ok')
 } finally {
   await vite.close()

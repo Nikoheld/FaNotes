@@ -23,7 +23,7 @@
 //   trash-open, trash-missing, removed   the open note goes into the trash, its files are gone already, another device deleted it: the stroke is kept as a copy, not put on the next note
 //   finger, finger-pans   a finger, where it draws and where only the pen does
 //   no-lift, no-word, rests   the lift never comes (a hover, silence); or the pen only rested and writes on
-//   replaced, replaced-closed, replaced-gone   another note takes the name of the one that was left (its tab closed; the old file missing for a while), before the stroke is saved
+//   replaced, replaced-first, replaced-closed, replaced-gone   another note takes the name of the one that was left (its tab closed; the old file missing for a while), before the stroke is saved
 //   scribble, look   a scribble erases; colour, width and brush; the eraser touches neither note
 //   quit-waits the app is closed while a stroke waits for its page
 //   desk-open, desk-gap   beside the sheet (its desk): on the note that was seen, as on an open board
@@ -693,7 +693,7 @@ for (const goesOn of [true, false]) await run(goesOn ? 'rests' : 'no-word', asyn
   ok(`${at.label}: ${goesOn ? 'what it writes on without a new press is there too' : 'a new press is a stroke of its own, on the note that is seen by then'}`, (await at.strokes('Heft')).length === heft && (await at.strokes('Feder')).length === feder, JSON.stringify(await pages(at)))
 })
 /** Another note takes the name of the one that was left while the pen writes on, so the stroke is not saved yet. */
-for (const how of ['replaced', 'replaced-closed', 'replaced-gone']) await run(how, async (at) => {
+for (const how of ['replaced', 'replaced-first', 'replaced-closed', 'replaced-gone']) await run(how, async (at) => {
   const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')
   await at.begin()
   await until(async () => { try { return parseFamd(await (await store.readFanoteFile(at.inVault('Heft.fanote'))).archive.readText('note.famd')).payload.ink.strokes.length === 2 } catch { return false } }, 'the file is packed', 15_000)
@@ -706,7 +706,28 @@ for (const how of ['replaced', 'replaced-closed', 'replaced-gone']) await run(ho
   const lift = how !== 'replaced-closed' ? await at.during(at.choose, 'Feder', { when: 'late', lift: false })
     : await at.during(() => { setTimeout(() => document.querySelector('.note-tab.active .note-tab-close, .note-tab.active button[aria-label*="schließen"]').click(), 0) }, null, { when: 'late', lift: false })
   // The pen is still down: nothing of the stroke can be saved before the files change, however slow the computer is.
-  if (how !== 'replaced-gone') { fs.renameSync(arriving, at.inVault('Heft.fanote')); await lift() }
+  if (how === 'replaced') {
+    // The tab checks its old path before the session has noticed the replacement.
+    const hold = `${at.profile.dialogs}.hold-archive`
+    fs.writeFileSync(hold, '')
+    try {
+      fs.renameSync(arriving, at.inVault('Heft.fanote'))
+      await lift()
+      const old = await at.page().evaluate(() => window.fanotes.readFile('Heft.md').catch(() => null))
+      ok('replaced: the old working copy still has its old path', old?.includes('Heft beginnt so.'))
+    } finally { fs.rmSync(hold) }
+  } else if (how === 'replaced-first') {
+    // The session tells the window first, while the pen is still down.
+    await at.page().evaluate(() => { window.fanotes.onNoteReplaced(() => { window.__replaced = true }) })
+    fs.renameSync(arriving, at.inVault('Heft.fanote'))
+    const here = await at.place(2)
+    let step = 0
+    await until(async () => {
+      await at.pen('mouseMoved', { x: here.x + 40 + step++ / 8, y: here.y })
+      return at.page().evaluate(() => window.__replaced)
+    }, 'the window knows of the replacement', 10_000, 100)
+    await lift()
+  } else if (how === 'replaced-closed') { fs.renameSync(arriving, at.inVault('Heft.fanote')); await lift() }
   // The old file is gone for a while first: the stroke cannot be saved then, and is tried again when the other note is there.
   else {
     fs.rmSync(at.inVault('Heft.fanote'))
