@@ -48,6 +48,8 @@ interface DocIndexHost {
     fun scan(): Pair<List<VaultEntry>, List<VaultNode>>
     fun readText(path: String): String?
     fun noteTitle(node: VaultNode): String
+    /** Whether the PDF at [path], beside a text note of its name, shows no handwriting (FANOTE_FORMAT.md 11.6). */
+    fun inkNotShown(path: String): Boolean = false
     fun extractor(ocr: () -> OcrEngine?): DocExtractor
     fun openOcr(): OcrEngine?
     fun power(): PowerState
@@ -61,6 +63,7 @@ class GraphDocIndexHost(private val context: Context, private val graph: Compani
     override fun scan() = graph.vault.walkFiles() to flattenNotes(graph.store.tree())
     override fun readText(path: String) = graph.vault.read(path)?.decodeToString()
     override fun noteTitle(node: VaultNode) = ch.fasrv.fanotes.vault.displayNoteTitle(node.name, t(R.string.untitled_note))
+    override fun inkNotShown(path: String) = ch.fasrv.fanotes.vault.pdfInkHeld(graph.vault, path, graph.engine.awaitedPaths()) != null
     override fun extractor(ocr: () -> OcrEngine?): DocExtractor = KantiDocExtractor(graph, ocr)
     override fun openOcr(): OcrEngine? = TesseractOcr.open(context)
     override fun power() = androidPower(context)
@@ -219,7 +222,7 @@ class DocSearchService(
         val (files, notes) = host.scan()
         val cache = index.sourceCache()
         val changed = HashMap<String, SourceCacheEntry>()
-        val list = docSources(files, notes, host::noteTitle) { path, stamp ->
+        val list = docSources(files, notes, host::noteTitle, host::inkNotShown) { path, stamp ->
             cache[path]?.takeIf { it.stamp == stamp }?.worksheets
                 ?: worksheetIdsIn(host.readText(path).orEmpty()).also { changed[path] = SourceCacheEntry(stamp, it) }
         }

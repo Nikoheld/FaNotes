@@ -440,6 +440,10 @@
     <string name="note_ink_pending_title">Handwriting still on its way</string>
     <string name="note_ink_pending_body">This note\'s handwriting has not reached this phone yet. It opens as soon as sync has brought it in.</string>
     <string name="note_ink_pending_saved">This note\'s handwriting has not reached this phone yet. Nothing was changed.</string>
+    <string name="pdf_ink_maybe_hidden">A note also has this name, so you cannot write on this PDF. The PDF may have handwriting that is not shown here; it is kept with the note.</string>
+    <string name="pdf_name_taken">A note also has this name, so you cannot write on this PDF.</string>
+    <string name="kept_handwriting_copy">A copy of the handwriting is in “%1$s”.</string>
+    <string name="pdf_own_name">Give the PDF its own name</string>
     <string name="note_noun">note</string>
     <string name="note_restored">Note restored</string>
     <string name="note_search_needs_attention">Note search needs attention</string>

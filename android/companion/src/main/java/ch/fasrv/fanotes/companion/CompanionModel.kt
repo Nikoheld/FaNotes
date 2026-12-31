@@ -407,6 +407,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             }
         }
     }
+    /** [said], and the name of a conflict copy the change kept first (FANOTE_FORMAT.md 11.6). */
+    private fun withKeptCopy(said: String): String {
+        val copy = graph.store.takeKeptCopies().lastOrNull() ?: return said
+        return said.trimEnd('.') + ". " + t(R.string.kept_handwriting_copy, copy.substringAfterLast('/').substringBeforeLast('.'))
+    }
+
     fun perform(success: String? = null, onSuccess: () -> Unit = {}, action: suspend () -> Unit) {
         viewModelScope.launch {
             try {
@@ -414,7 +420,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 try { withContext(Dispatchers.IO) { action() } } finally { writes.unlock() }
                 onSuccess()
                 reload()
-                if (success != null) message = success
+                if (success != null) message = withKeptCopy(success)
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 reload()
@@ -641,6 +647,10 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 val paths = flattenNotes(tree).map { it.path }.toSet()
                 searchCache.snapshot().keys.filterNot { it in paths }.forEach { searchCache.remove(it) }
                 previewCache.snapshot().keys.filterNot { it in paths }.forEach { previewCache.remove(it) }
+                // Any file of the name can change whose the handwriting beside a PDF is, and the PDF keeps its date.
+                val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(paths)
+                for (pdf in beside + pdfsBeside) { previewCache.remove(pdf); searchCache.remove(pdf) }
+                pdfsBeside = beside
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -656,6 +666,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         listView = lists.view
         hypothetical = lists.hypothetical; gradeBook = lists.gradeBook; hidden = lists.hidden; colors = lists.colors; plannedAbsences = lists.planned
     }
+
+    /** The PDFs that had a note of their name at the last look (see [reload]). */
+    private var pdfsBeside = emptySet<String>()
 
     suspend fun loadPreview(node: VaultNode): NotePreview = withContext(previewDispatcher) {
         val hit = previewCache.get(node.path)
@@ -1948,6 +1961,14 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun renameNote(node: VaultNode, title: String) = perform(t(R.string.renamed)) {
         changingNote(node.path) { graph.store.rename(node.path, title) }
         graph.engine.notifyLocalChange()
+    }
+    /** "Give the PDF its own name" (FANOTE_FORMAT.md 11.6): a free one, only after the tap; the page then opens under it. */
+    fun givePdfItsOwnName(open: NoteEditorController) {
+        var next = open.path
+        perform(t(R.string.renamed), onSuccess = { if (editor === open) openNote(next) }) {
+            next = changingNote(open.path) { graph.store.rename(open.path, graph.store.pdfOwnTitle(open.path)) }
+            graph.engine.notifyLocalChange()
+        }
     }
     fun moveNote(node: VaultNode, folder: String) = perform(t(R.string.moved)) {
         changingNote(node.path) { graph.store.moveEntry(node.path, folder) }
