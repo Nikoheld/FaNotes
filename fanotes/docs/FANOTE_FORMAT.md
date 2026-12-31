@@ -1665,7 +1665,8 @@ was put off, skipped or refused blocks nothing. After a restart only a missing `
 shown already stays visible.
 A PDF that was open before keeps its page and takes strokes: nothing is written while the note is on its way, the page
 keeps the strokes and saves them by itself afterwards, also when the sync ends without the note. The PDF opened meanwhile
-shows its own handwriting by itself once that is known, and takes no stroke before.
+shows its own handwriting by itself once that is known, and takes no stroke before. Strokes that were kept when the app
+closed go back only then; when it takes too long they stay stored, and no copy is made for that.
 
 **A delete of `X.famd` from another device** takes the file only where it is certainly the note's (11.3, asked with the files that
 are here before the first delete is applied), or where `X.pdf` goes too. Up to 2026.12.2-beta.8 trashing, renaming or moving `X.md`

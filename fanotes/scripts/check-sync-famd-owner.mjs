@@ -879,7 +879,7 @@ try {
     // Killed between the saved state and the upload, too.
     else hostB.net.hold = (method, route) => { if (method !== 'GET' && route.startsWith('/files')) keep() }
     hostB.onStep = keep
-    let twice = 0, asked = 0
+    let asked = 0
     for (let step = 0; step < 3; step += 1) {
       for (const [name, [steps]] of Object.entries(SCENES)) steps[step]?.(name)
       await A.syncNow(); await B.syncNow(); await B.syncNow()
@@ -890,7 +890,10 @@ try {
     const see = (host) => Object.fromEntries(names.map((name) => [name, [...host.files.keys()].filter((path) => path.startsWith(`S/${name}`) && path.endsWith('.famd')).map((path) => (path.includes('(Konflikt') ? '*' : '=') + drawn(host.text(path))).sort().join(' ')]))
     for (const [name, [, end]] of Object.entries(SCENES)) if (see(hostB)[name] !== end) wrong.push(`without a crash, ${name}: "${see(hostB)[name]}" instead of "${end}"`)
     for (let from = 0; from < saved.length; from += 8) await Promise.all(saved.slice(from, from + 8).map(async (host, index) => {
+      const copied = see(host).neuetinte.includes('*')
       const engine = ready(createEngine(host, 'B')); only(host)
+      /** What the state knew of the handwriting when the app ended. */
+      const knew = JSON.parse(await host.readState(await host.vaultId())).files['S/neuetinte.famd']?.revision
       const unsent = Object.values(JSON.parse(await host.readState(await host.vaultId())).files).some((base) => !base.sha256)
       await engine.start()
       // A state saved in the middle of the pull that brings the other PDF says at once what the handwriting was: a version before this one reads that too.
@@ -907,11 +910,10 @@ try {
       // and what was drawn here meanwhile was drawn on the PDF before.
       if (!sends && !unsent) { SEEN.neuetinte = '=n'; SEEN.weitergemalt = '*om'; SEEN.neugespeichert = '*om' }
       // Ended between the ordinary conflict copy and the state that knows of it: that copy is made once more.
-      if (got.neuetinte === '*o *o =n') { twice += 1; got.neuetinte = '*o =n'; }
+      if (got.neuetinte === '*o *o =n' && copied && knew !== B.state.files['S/neuetinte.famd'].revision) got.neuetinte = '*o =n'
       for (const [name, end] of Object.entries(SEEN)) if (got[name] !== end) wrong.push(`ended after step ${from + index + 1} of ${saved.length}, ${name}: "${got[name]}" instead of "${end}"`)
       engine.dispose()
     }))
-    assert.ok(twice < 2, `${twice} conflict copies twice`)
     assert.ok(asked > 0, 'handwriting that was kept')
     assert.ok(saved.length > 10, `${saved.length} steps`)
     assert.deepEqual(wrong, [], `sent back, ${sends ? 'then' : 'never'} on the server, ended and started again`)
