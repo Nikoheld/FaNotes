@@ -639,7 +639,11 @@ const run = async (format, size) => {
           const cdp = await page.context().newCDPSession(page)
           await watchLines()
           const view = await page.locator('.unified-note-view').first().boundingBox()
-          const [x, y] = [Math.round(view.x + view.width / 2 - 100), Math.round(view.y + 150)]
+          // The inserted PDF pages have editable text boxes over the middle of the sheet. A press there before
+          // the handover is for the box, not a buffered stroke. Start all 24 lines in the clear margin.
+          const [x, y] = [Math.round(view.x + (format === 'pdf' ? 40 : view.width / 2 - 100)), Math.round(view.y + 150)]
+          if (format === 'pdf') ok(say('every line starts on the pen layer before the page changes'), await page.evaluate(([x, y]) =>
+            Array.from({ length: 24 }, (_, k) => document.elementFromPoint(x + k, y + k * 16)?.closest('.lw-canvas-surface')).every(Boolean), [x, y]))
           await cdp.send('Emulation.setCPUThrottlingRate', { rate: slower })
           await history(put ? 'Control+Shift+Z' : 'Control+z')
           // Line k starts at x + k and is 40 + 8k px long: a lost, split or joined one is told by its length.
