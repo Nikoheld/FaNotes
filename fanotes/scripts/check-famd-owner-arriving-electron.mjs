@@ -190,11 +190,17 @@ try {
       ok('zu: the app says that something is not saved', await told)
       ok('zu: closed', app.exit !== null, JSON.stringify(app.exit))
       ok('zu: nothing went into a note', !disk('zu.md') || disk('zu.md').toString() === words('zu'))
-      gate.id = ''; gate.open()
+      // The note is still on its way at the next start.
+      gate.open()
+      Object.assign(gate, { hits: 0, open: () => undefined })
       await start()
+      await until(() => gate.hits > 0, 'the app fetches the note again', 30_000, 20)
       const back = page.getByRole('button', { name: 'Wiederherstellen', exact: true })
       ok('zu: the next start offers the strokes', await back.waitFor({ timeout: 20_000 }).then(() => true, () => false))
       await back.click()
+      await sleep(4000)
+      ok('zu: they wait for the note, and nothing is made beside it', others('zu').length === 0 && strokesIn(disk('zu.famd')).join() === own.join(), others('zu').join())
+      gate.id = ''; gate.open()
     } else if (name === 'fehler') { gate.broken = true; gate.open() } else { gate.id = ''; gate.open() }
     const saved = await comes(() => strokesIn(disk(`${name}.famd`)).length === wanted, 'the strokes')
     ok(`${name}: all strokes are saved by themselves`, saved, `${strokesIn(disk(`${name}.famd`)).join()} | ${(await toasts()).join(' | ')}`)
