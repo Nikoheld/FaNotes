@@ -442,6 +442,10 @@
     <string name="note_ink_pending_title">Scrittura a mano in arrivo</string>
     <string name="note_ink_pending_body">La scrittura a mano di questa nota non è ancora su questo telefono. Si apre appena la sincronizzazione l’ha scaricata.</string>
     <string name="note_ink_pending_saved">La scrittura a mano di questa nota non è ancora su questo telefono. Non è stato modificato nulla.</string>
+    <string name="pdf_ink_maybe_hidden">Anche una nota ha questo nome, quindi non puoi scrivere su questo PDF. Il PDF potrebbe avere scrittura a mano che qui non è mostrata; si trova con la nota.</string>
+    <string name="pdf_name_taken">Anche una nota ha questo nome, quindi non puoi scrivere su questo PDF.</string>
+    <string name="kept_handwriting_copy">Una copia della scrittura a mano si trova in «%1$s».</string>
+    <string name="pdf_own_name">Dai al PDF un nome proprio</string>
     <string name="note_noun">nota</string>
     <string name="note_restored">Nota ripristinata</string>
     <string name="note_search_needs_attention">La ricerca delle note richiede attenzione</string>

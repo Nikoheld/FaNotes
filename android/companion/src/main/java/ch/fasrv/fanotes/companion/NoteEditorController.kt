@@ -37,6 +37,12 @@ import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.takeWhile
 
 /**
  * Owns drafts and serialized writes across recomposition, rotation, and editor mode changes: the note's text, its ink
@@ -73,7 +79,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     var canRedo by mutableStateOf(false); private set
     /** A note whose handwriting is too large or still missing must stay unchanged: nothing is written from this screen. */
     /** Also a `.fanote` while this device may not write archives (the flag is off): it shows, but is not edited. */
-    val readOnly: Boolean get() = note?.let { it.inkTooLarge || it.inkPending || (ch.fasrv.fanotes.vault.isFanotePath(it.path) && !graph.fanoteWritable()) } == true
+    val readOnly: Boolean get() = note?.let { it.inkTooLarge || it.inkPending || it.inkHeld != null || (ch.fasrv.fanotes.vault.isFanotePath(it.path) && !graph.fanoteWritable()) } == true
     val isPdf: Boolean get() = note?.kind == NoteKind.PDF
     /** The text boxes as edited here (null until the note is read). */
     private var boxes: NoteTextFieldEditor? = null
@@ -171,8 +177,33 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     /** The text box spans of the last section edit or guide, for one box list and sheet size (see sectionBoxSpans). */
     private var spanCache: Pair<Triple<List<NoteTextField>, Double, Double>, List<ch.fasrv.fanotes.ink.SheetTextBoxSpan>>? = null
 
+    /** The page shows nothing of its handwriting, so nothing put on it is written. */
+    private val OpenNote.withoutInk: Boolean get() = inkPending || inkTooLarge || inkHeld != null
+
     // Every field load() touches must be declared above this line: the load may run before the constructor ends.
-    init { load() }
+    init {
+        load()
+        // Whose the handwriting beside a PDF is can change with any file of its name (FANOTE_FORMAT.md 11.6).
+        scope.launch {
+            // A long sync: a page that waits for a file of its name goes on once that is here.
+            val arrived = graph.engine.state.map { it.progress?.done }.distinctUntilChanged().conflate()
+                .filter { note?.inkHeld == ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING }.onEach { delay(500) }
+            kotlinx.coroutines.flow.merge(graph.vaultChanges, graph.engine.state.map { it.status == ch.fasrv.fanotes.sync.SyncStatus.SYNCING }.distinctUntilChanged().map { }, arrived.map { })
+                .takeWhile { !closed }.collect { lookAtPdfName() }
+        }
+    }
+
+    /** Reads the PDF again when it gets its handwriting back, or has lost it to a note. Unsaved work stays: its save goes into a copy. */
+    private suspend fun lookAtPdfName() {
+        val shown = note ?: return
+        if (loading || closed || shown.kind != NoteKind.PDF || ch.fasrv.fanotes.vault.isFanotePath(shown.path)) return
+        val held = withContext(Dispatchers.IO) {
+            // A page that shows its handwriting is asked by the files that are here, as its save does.
+            runCatching { ch.fasrv.fanotes.vault.pdfInkHeld(graph.vault, shown.path, if (shown.inkHeld != null) graph.engine.awaitedPaths() else emptyList()) }.getOrDefault(shown.inkHeld)
+        }
+        if (held != shown.inkHeld && note === shown && !loading && !dirty && !saving && !penOnSheet) load()
+    }
+
     fun load() {
         if (closed) return
         graph.busy.add(busyOwner, protected)
@@ -226,7 +257,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 // The note's picture records are protected from the start: a section edit may move them at the next save.
                 if (loaded.kind != NoteKind.PDF) protected = protected + loaded.worksheets.map { ".fanotes/worksheets/$it.json" }
                 // Nothing is edited while the handwriting is missing or too large, so sync may replace the files meanwhile.
-                if (loaded.inkPending || loaded.inkTooLarge) graph.busy.clear(busyOwner) else graph.busy.set(busyOwner, protected)
+                if (loaded.withoutInk) graph.busy.clear(busyOwner) else graph.busy.set(busyOwner, protected)
             } catch (cancelled: CancellationException) {
                 // Nothing was opened.
                 graph.busy.clear(busyOwner)
@@ -855,7 +886,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
      */
     private fun keepLateWork() {
         val opened = note ?: return
-        if (opened.inkPending || opened.inkTooLarge) return
+        if (opened.withoutInk) return
         val now = Content(markdown, document ?: return, boxes?.fields.orEmpty())
         // Earlier work is still unsaved: its save, and the copy made when that is refused, holds this too.
         if (dirty && lateCopy?.isActive != true) { revision++; debounce.schedule(); return }
@@ -924,7 +955,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         // The ink is on disk; only picture places may still be missing from their records.
         if (savedRevision == revision) return@withLock writePlaces(LinkedHashMap(pendingPlacements))
         // Never write a sidecar for a note whose handwriting has not arrived (see OpenNote.inkPending).
-        if (opened.inkPending || opened.inkTooLarge) return@withLock true
+        if (opened.withoutInk) return@withLock true
         val target = revision
         val copy = recovery
         // Only now, behind a save that was still running: that one cannot start the half minute anew in between.
@@ -1076,7 +1107,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 // Late work that is still being copied is neither saved nor refused yet.
                 while (lateCopy?.isActive == true) lateCopy?.join()
                 if (!save(urgent = true)) return false
-            } while (dirty && note?.let { it.inkPending || it.inkTooLarge } != true)
+            } while (dirty && note?.withoutInk != true)
         }
         closed = true
         graph.busy.clear(busyOwner)

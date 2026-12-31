@@ -442,6 +442,10 @@
     <string name="note_ink_pending_title">Écriture manuscrite en route</string>
     <string name="note_ink_pending_body">L’écriture manuscrite de cette note n’est pas encore sur ce téléphone. Elle s’ouvrira dès que la synchronisation l’aura récupérée.</string>
     <string name="note_ink_pending_saved">L’écriture manuscrite de cette note n’est pas encore sur ce téléphone. Rien n’a été modifié.</string>
+    <string name="pdf_ink_maybe_hidden">Une note porte aussi ce nom, tu ne peux donc pas écrire sur ce PDF. Le PDF a peut-être de l’écriture manuscrite qui n’est pas affichée ici ; elle se trouve avec la note.</string>
+    <string name="pdf_name_taken">Une note porte aussi ce nom, tu ne peux donc pas écrire sur ce PDF.</string>
+    <string name="kept_handwriting_copy">Une copie des annotations manuscrites se trouve dans «%1$s».</string>
+    <string name="pdf_own_name">Donner un nom propre au PDF</string>
     <string name="note_noun">note</string>
     <string name="note_restored">Note restaurée</string>
     <string name="note_search_needs_attention">La recherche de notes nécessite ton attention</string>

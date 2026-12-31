@@ -59,7 +59,11 @@ class FamdNewerFormatTest {
         val before = disk.files()
         // Opened as an empty page it would be written over with the next word.
         assertTrue("could not be read" in assertFailsWith<IllegalStateException>(what) { store.readNote("X.md") }.message!!, what)
-        if (pdf) assertFails(what) { store.readNote("X.pdf") }
+        // The PDF opens, for it is whole: without handwriting, with the reason, and it takes none.
+        if (pdf) store.readNote("X.pdf").let { page ->
+            assertEquals(PdfInkHeld.MAYBE_HIDDEN, page.inkHeld, what)
+            assertFailsWith<IllegalStateException>(what) { store.save(page, page.document, page.markdown, now, guardDisk = true) }
+        }
         assertFails(what) { store.duplicateNote("X.md", now) }
         for (main in listOfNotNull("X.md", "X.pdf".takeIf { pdf })) {
             assertEquals(FAMD_NEWER_SHARE_MESSAGE, assertFailsWith<java.io.IOException>(what) { shareFilesOf(disk, main) }.message, what)

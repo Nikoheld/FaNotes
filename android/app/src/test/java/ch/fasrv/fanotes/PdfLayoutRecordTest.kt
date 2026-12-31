@@ -23,6 +23,7 @@ import java.io.File
 import java.text.Normalizer
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -121,16 +122,22 @@ class PdfLayoutRecordTest {
         assertEquals("the fixture is what the app writes (FANOTES_WRITE_FIXTURES=1 writes it anew)", fixture.readText(), text)
     }
 
+    /** The PDF shows no handwriting there and takes none: a stroke is refused with its sentence and no file is made. */
+    private fun refused(what: String, path: String) {
+        assertTrue(what, runCatching { drawAndSave(path, listOf(a4)) }.exceptionOrNull()?.message.orEmpty().startsWith("Es gibt auch eine Notiz mit diesem Namen."))
+        assertFalse(what, vault.exists(path.substringBeforeLast('.') + ".famd"))
+    }
+
     @Test
-    fun besideATextNoteOfTheSameNameNothingIsRecorded() {
+    fun besideATextNoteOfTheSameNameNothingIsTaken() {
         for ((index, name) in listOf("Skript.md", "Skript.markdown", "Skript.fanote", "SKRIPT.MD", "skript.Fanote").withIndex()) {
             vault.write("$index/Skript.pdf", "%PDF-1.4 made up".encodeToByteArray())
             vault.write("$index/$name", "x\n".encodeToByteArray())
-            assertNull(name, drawAndSave("$index/Skript.pdf", listOf(a4)).document.pdfLayoutPin())
+            refused(name, "$index/Skript.pdf")
         }
         vault.write("u/Übung.pdf".let { Normalizer.normalize(it, Normalizer.Form.NFC) }, "%PDF-1.4 made up".encodeToByteArray())
         vault.write("u/Übung.md".let { Normalizer.normalize(it, Normalizer.Form.NFD) }, "x\n".encodeToByteArray())
-        assertNull("the other way to write an umlaut", drawAndSave(Normalizer.normalize("u/Übung.pdf", Normalizer.Form.NFC), listOf(a4)).document.pdfLayoutPin())
+        refused("the other way to write an umlaut", Normalizer.normalize("u/Übung.pdf", Normalizer.Form.NFC))
         // Other names, and the same name in another folder, are no reason.
         vault.write("n/Skript.pdf", "%PDF-1.4 made up".encodeToByteArray())
         for (other in listOf("n/Skript 2.md", "n/Skript.txt", "Skript.md")) vault.write(other, "x\n".encodeToByteArray())

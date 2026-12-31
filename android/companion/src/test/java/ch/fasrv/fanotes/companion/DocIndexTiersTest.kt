@@ -151,12 +151,17 @@ class DocIndexTiersTest {
         val cache = HashMap<String, SourceCacheEntry>()
         fun ids(path: String, stamp: String): List<String> =
             cache[path]?.takeIf { it.stamp == stamp }?.worksheets ?: run { reads++; listOf("w1").also { cache[path] = SourceCacheEntry(stamp, it) } }
-        val sources = docSources(files, notes, { it.name }, ::ids)
+        val sources = docSources(files, notes, { it.name }, worksheetIds = ::ids)
         // The fingerprint format of earlier versions: an updated app does not read the whole index again.
         assertEquals("120:1000|900:1001|120:1000|50:7/20:8", sources[0].fingerprint)
         assertEquals("4096:2000|-|-|", sources[1].fingerprint)
         assertEquals(DOC_KIND_PDF, sources[1].kind)
-        docSources(files, notes, { it.name }, ::ids)
+        // Beside a text note, a PDF that does not show the handwriting of its name is read again: an older index has its words.
+        val twins = files + VaultEntry("Skript.md", false, 9, 3)
+        fun pdf(held: Boolean) = docSources(twins, notes, { it.name }, { held }, ::ids)[1].fingerprint
+        assertEquals("4096:2000|-|9:3|", pdf(held = false))
+        assertEquals("4096:2000|-|9:3||not shown", pdf(held = true))
+        docSources(files, notes, { it.name }, worksheetIds = ::ids)
         assertEquals("unchanged note not read again", 1, reads)
         assertEquals(listOf("a1", "b_2"), worksheetIdsIn("x <!-- fanotes-worksheet:a1 --> y <!--fanotes-worksheet:b_2-->"))
     }

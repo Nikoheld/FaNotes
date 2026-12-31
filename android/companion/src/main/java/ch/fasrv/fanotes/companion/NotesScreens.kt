@@ -47,6 +47,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkSession
 import ch.fasrv.fanotes.vault.*
@@ -426,13 +427,25 @@ fun NoteEditorScreen(model: CompanionModel) {
             // The handwriting stays as it is. The text, if there is any, still reads below.
             Box(Modifier.padding(horizontal = Space.md, vertical = Space.sm)) { InfoBanner(t(R.string.note_ink_too_large_title), t(R.string.note_ink_too_large_body), tone = StateTone.Warning) }
         }
+        val held = editor.note?.inkHeld?.takeIf { it != ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING }
+        if (held != null) {
+            // The pages read below. The way out is the one of the computer app.
+            Box(Modifier.padding(horizontal = Space.md, vertical = Space.sm)) {
+                InfoBanner(shownText(held.sentence), "", t(R.string.pdf_own_name), tone = StateTone.Warning, onAction = { model.givePdfItsOwnName(editor) })
+            }
+        }
         if (editor.note?.inkPending == true) {
             // The handwriting is still on its way: say so instead of opening an empty note that could be saved over it.
             Box(Modifier.padding(Space.md)) {
                 InfoBanner(t(R.string.note_ink_pending_title), t(R.string.note_ink_pending_body), if (model.busy) null else t(R.string.sync_now), tone = StateTone.Warning,
                     onAction = { model.syncThenReopen(editor) })
             }
-            return
+            // A note that never arrives must not keep the PDF read-only for good.
+            val sync by model.graph.engine.state.collectAsStateWithLifecycle()
+            if (editor.note?.inkHeld != null && !model.busy && sync.status != ch.fasrv.fanotes.sync.SyncStatus.SYNCING) {
+                TextButton(onClick = { model.givePdfItsOwnName(editor) }, modifier = Modifier.padding(horizontal = Space.md)) { Text(t(R.string.pdf_own_name)) }
+            }
+            if (!editor.isPdf) return
         }
         // A note with oversized handwriting opens for reading only: nothing here may be written back.
         val shownMode = if (editor.readOnly) "read" else mode

@@ -193,7 +193,8 @@ class ShareConvertedPdfTest {
         val pdf = "X.pdf" to FanoteTestVault.pdfBytes
         val unclear = folder(note, pdf, "X.famd" to drawn(), "X (PDF).fanote" to pdfArchive)
         assertGoes(unclear, "unclear: the note shows it")
-        assertGoes(unclear, "and the PDF", "X.pdf")
+        val alone = shareFilesOf(unclear, "X.pdf")
+        assertTrue(alone.pdfAlone && alone.famdStays && ENTRY_NOTE_FAMD !in alone.files, "the PDF does not")
         assertGoes(folder(pdf, "X.famd" to drawn(), "X (PDF).fanote" to pdfArchive), "the PDF alone", "X.pdf")
     }
 

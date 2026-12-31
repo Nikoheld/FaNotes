@@ -201,7 +201,7 @@ read its contents through the format core.
   directions: an incoming file outside the family is never written, and the owner deleting or renaming one never
   removes the friend's copy. See decision 0.5.
   - **`X.md` and `X.pdf` side by side:** a share, by link or with a person, takes `X.famd` along only with the one it belongs to
-    (11.3 and 11.6; `src/lib/sync/shareOwner.ts`, desktop and web app). For `unclear` and `pending-claimed`, only the note takes
+    (11.3 and 11.6; `src/lib/sync/shareOwner.ts`, desktop and web app; `shareFilesOf` on Android). For `unclear` and `pending-claimed`, only the note takes
     the companion. The PDF goes out without the companion's text, handwriting or text boxes, including on refresh.
     When a file of the name cannot be read, nothing is sent this time.
     The same when `X.pdf` is an archive already and `X.md` is still loose: an `X.famd` that is the PDF's by rule 1 of
@@ -1131,9 +1131,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    or unclear. The PDF gets the file only on positive evidence; in doubt the text note keeps it. Cases as data:
    `scripts/fixtures/famd-owner-cases.json`, one list for all apps. **Built in part on Android:** shares ask it (2.5),
    the conversion, the operations of 11.6 on the files (rename, move, delete, trash, duplicate) and the saves of a text
-   note: its text goes into `X.md` alone while `X.famd` is not its own, and a stroke makes the copy first. Showing and
-   writing on the PDF do not ask there yet, nor does the first stroke in a note whose `X.famd` is the PDF's stop (it makes
-   the copy as well).
+   note: its text goes into `X.md` alone while `X.famd` is not its own, and a stroke makes the copy first. Showing,
+   searching and writing on the PDF ask it too (11.6, "A PDF on Android"). The first stroke in a note whose `X.famd` is the
+   PDF's does not stop there yet (it makes the copy as well).
 
    - The name: same folder, same stem after NFC and lowercase. Its text notes: `X.md`, `X.markdown` and the typed archive
      `X.fanote` (its `note.md`).
@@ -1667,6 +1667,34 @@ A PDF that was open before keeps its page and takes strokes: nothing is written 
 keeps the strokes and saves them by itself afterwards, also when the sync ends without the note. The PDF opened meanwhile
 shows its own handwriting by itself once that is known, and takes no stroke before. Strokes that were kept when the app
 closed go back only then; when it takes too long they stay stored, and no copy is made for that.
+
+**A PDF on Android, and where it differs from the desktop on purpose.** The tablet (both panes) and Kanti+ show and take what the
+table gives the PDF, with the sentences and the button below. The sentence stands above the pages from the start, not only at the
+first stroke. Three answers differ while files are on their way:
+
+- *Opened while a file of the name is on its way.* Where the files that are here give the PDF its handwriting, the page says that
+  the handwriting has not arrived yet, as for any late handwriting, and is asked again when the files of its name are here, at the
+  latest when the sync ends. The sentence about the note would come and go with every sync that brings a new text of the note.
+- *A file of the name that could not be taken from the server* (damaged there, or not to be stored here) stays on the list after the
+  sync and after a restart, for a rename, a share and the conversion too: nobody can say yet whose the handwriting is. So that the PDF
+  is not read-only for good, the page offers the button for its own name whenever no sync runs. The `.famd` then stays where it is,
+  with one conflict copy, as for any unclear one.
+- *A page that is open with its handwriting* saves by the files that are here, not by the list of those on their way. The desktop
+  refuses that save and tries it again. On Android a stroke the person sees being accepted is safer on the disk: otherwise every
+  word typed into `X.md` on the computer would stop the writing on `X.pdf`, also where the file says that it is the PDF's. The
+  question and the write are one step under one lock with the sync, which puts no file of the name in between. The save leaves the
+  record it leaves anyway (`ink.pdfLayout`, or `pdfFrame` with a turned page), so a note that arrives after it does not get the
+  handwriting. A page opened without its handwriting writes nothing.
+- Do the files that are here not give it to the PDF any more, nothing is written into `X.famd`: all strokes of the page go into one
+  conflict copy, `X (Konflikt <device> <time>).pdf` with its `.famd`. Only when that is on the disk is the page read again; it takes
+  no more strokes then. If the copy cannot be written, the page stays as it is, unsaved. An `X.famd` or `X.pdf` that was replaced
+  since the page was opened makes the same copy as ever, before this question.
+
+After a rename, move or trash that kept a conflict copy first, both apps name it. An older `.famd` without a record, whose page column
+the height of the sheet does not give back (room for writing was added below the pages), gets no `ink.pdfLayout` at a save: a guess
+would move the strokes in the other apps. Such handwriting becomes unclear when a note of the name arrives later; the PDF says so,
+and the strokes are in the copy after the button. `pdfFrame` is not written in its place: a file with it and one without count as
+different places for the strokes (11.3), so the archive of the PDF would not take newer handwriting any more.
 
 **A delete of `X.famd` from another device** takes the file only where it is certainly the note's (11.3, asked with the files that
 are here before the first delete is applied), or where `X.pdf` goes too. Up to 2026.12.2-beta.8 trashing, renaming or moving `X.md`

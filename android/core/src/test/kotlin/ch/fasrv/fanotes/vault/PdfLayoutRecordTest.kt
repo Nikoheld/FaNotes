@@ -1,6 +1,8 @@
 package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.RecoveredWork
+import ch.fasrv.fanotes.famd.parseFamd
+import ch.fasrv.fanotes.famd.serializeFamd
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.PDF_INK_LAYOUT_KEY
 import ch.fasrv.fanotes.ink.PdfInkEditSetup
@@ -9,13 +11,25 @@ import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.ink.pdfLayoutPin
 import ch.fasrv.fanotes.ink.pdfNoteInkPages
 import ch.fasrv.fanotes.ink.preparePdfInkEdit
+import ch.fasrv.fanotes.json.JsonValue
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.text.Normalizer
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+
+/** The `.famd` of a PDF as an app before `ink.pdfLayout`, or one that kept the record out beside a note, wrote it. */
+internal fun withoutLayoutRecord(famd: ByteArray): ByteArray {
+    val read = parseFamd(famd.decodeToString())
+    val payload = read.payload!!
+    check((payload.fields["ink"] as JsonValue.Obj).fields.remove(PDF_INK_LAYOUT_KEY) != null) { "no record" }
+    return serializeFamd(read.markdown, payload).encodeToByteArray()
+}
 
 /**
  * `ink.pdfLayout` says that a `.famd` is the PDF's (FANOTE_FORMAT.md 11.3, step 9), so a save writes it anew only when
@@ -59,7 +73,7 @@ class PdfLayoutRecordTest {
     }
 
     @Test
-    fun aTextNoteOfTheNameKeepsTheRecordOut() {
+    fun besideATextNoteOfTheNameNothingIsTaken() {
         val twins = listOf(
             "X.pdf" to "X.md", "X.pdf" to "X.markdown", "X.pdf" to "X.fanote", "X.pdf" to "x.MD",
             "Übung.pdf" to Normalizer.normalize("übung.md", Normalizer.Form.NFD),
@@ -67,10 +81,8 @@ class PdfLayoutRecordTest {
         for ((pdf, note) in twins) {
             val root = vault(pdf, note)
             val store = store(root)
-            val setup = draw(store, pdf)
-            assertNull(record(store, setup, pdf), note)
-            // A second save, with the file there, adds none either.
-            assertNull(record(store, draw(store, pdf, 0.3), pdf), note)
+            assertEquals(PdfInkHeld.NAME_TAKEN.sentence, assertFailsWith<IllegalStateException>(note) { draw(store, pdf) }.message, note)
+            assertEquals(setOf(pdf, note), root.toFile().list()!!.toSet(), "nothing is made")
             assertEquals("# Made-up text\n", Files.readString(root.resolve(note)), note)
         }
     }
@@ -87,12 +99,17 @@ class PdfLayoutRecordTest {
     @Test
     fun olderInkGetsTheColumnItsSheetGivesBackUnlessANoteHasTheName() {
         for (beside in listOf(false, true)) {
-            val root = vault("X.pdf", "X.md")
+            val root = vault("X.pdf")
             val store = store(root)
             draw(store)
-            if (!beside) Files.delete(root.resolve("X.md"))
-            val setup = draw(store, y = 0.3)
-            assertEquals(if (beside) null else 820.0, record(store, setup))
+            val famd = root.resolve("X.famd")
+            Files.write(famd, withoutLayoutRecord(Files.readAllBytes(famd)))
+            if (beside) {
+                Files.write(root.resolve("X.md"), "# Made-up text\n".encodeToByteArray())
+                val before = Files.readAllBytes(famd)
+                assertEquals(PdfInkHeld.MAYBE_HIDDEN.sentence, assertFailsWith<IllegalStateException> { draw(store, y = 0.3) }.message)
+                assertContentEquals(before, Files.readAllBytes(famd))
+            } else assertEquals(820.0, record(store, draw(store, y = 0.3)))
         }
     }
 
@@ -113,9 +130,13 @@ class PdfLayoutRecordTest {
         val note = store.readNote("X.pdf")
         val setup = preparePdfInkEdit(note.document, note.payload, pages)
         Files.write(root.resolve("X.md"), "# Made-up text\n".encodeToByteArray())
-        val saved = store.save(note, setup.document.copy(strokes = listOf(stroke(0.2))), note.markdown, guardDisk = true)
-        assertNull(record(store, setup))
-        assertNull(saved.document.pdfLayoutPin(), "what the save returns is what it wrote")
+        val changed = assertFailsWith<NoteChangedOnDiskException> {
+            store.save(note, setup.document.copy(strokes = listOf(stroke(0.2))), note.markdown, guardDisk = true)
+        }
+        // Not beside the note, where the file would be nobody's: in a copy that is a PDF note of its own.
+        assertFalse(Files.exists(root.resolve("X.famd")))
+        assertEquals(820.0, record(store, setup, changed.conflictPath))
+        assertEquals(1, store.readNote(changed.conflictPath).document.strokes.size)
     }
 
     @Test

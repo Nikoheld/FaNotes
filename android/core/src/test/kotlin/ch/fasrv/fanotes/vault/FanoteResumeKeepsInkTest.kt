@@ -174,7 +174,7 @@ class FanoteResumeKeepsInkTest {
     private fun ownerOf(setup: Setup) = if (setup == Setup.TYPED_AND_PDF || setup == Setup.PDF_ALONE) FanoteKind.PDF else FanoteKind.MARKDOWN
 
     /** A stroke drawn in the app has no id in the file: it is known by its colour. */
-    private fun Vault.draw(path: String): Set<String> {
+    private fun Vault.draw(path: String, io: VaultIo = this.io): Set<String> {
         val color = if (path.endsWith(".pdf")) PDF_STROKE_COLOR else NOTE_STROKE_COLOR
         val store = NoteStore(io, deviceName = { "T" })
         val note = store.readNote(path)
@@ -192,9 +192,16 @@ class FanoteResumeKeepsInkTest {
     private fun Vault.drawIfLetIn(path: String): Set<String> = try {
         draw(path)
     } catch (refused: IllegalStateException) {
-        if ("has not reached this device" !in refused.message.orEmpty()) throw refused
-        refusals += 1
-        emptySet()
+        if (refused.message == PdfInkHeld.NAME_TAKEN.sentence) {
+            // Beside a text note this app takes none; a device with an older one writes the file, without the record.
+            val there = DirectoryVault(Files.createTempDirectory("resume-elsewhere"))
+            there.write(path, io.read(path)!!)
+            draw(path, there).also { io.write("X.famd", withoutLayoutRecord(there.read("X.famd")!!)) }
+        } else {
+            if ("has not reached this device" !in refused.message.orEmpty()) throw refused
+            refusals += 1
+            emptySet()
+        }
     }
 
     private fun Vault.write(writer: Writer, setup: Setup): Written = when (writer) {

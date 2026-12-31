@@ -110,6 +110,8 @@ private val FRAGMENTS = Regex(
 )
 
 private val EXACT = mapOf(
+    ch.fasrv.fanotes.vault.PdfInkHeld.MAYBE_HIDDEN.sentence to R.string.pdf_ink_maybe_hidden,
+    ch.fasrv.fanotes.vault.PdfInkHeld.NAME_TAKEN.sentence to R.string.pdf_name_taken,
     ch.fasrv.fanotes.vault.INK_PENDING_MESSAGE to R.string.note_ink_pending_saved,
     ch.fasrv.fanotes.vault.FANOTE_DAMAGED_COPY_MESSAGE to R.string.fanote_damaged_not_copied,
     ch.fasrv.fanotes.vault.FAMD_UNREADABLE_MESSAGE to R.string.note_files_unreadable,

@@ -407,6 +407,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             }
         }
     }
+    /** [said], and the name of a conflict copy the change kept first (FANOTE_FORMAT.md 11.6). */
+    private fun withKeptCopy(said: String): String {
+        val copy = graph.store.takeKeptCopies().lastOrNull() ?: return said
+        return said.trimEnd('.') + ". " + t(R.string.kept_handwriting_copy, copy.substringAfterLast('/').substringBeforeLast('.'))
+    }
+
     fun perform(success: String? = null, onSuccess: () -> Unit = {}, action: suspend () -> Unit) {
         viewModelScope.launch {
             try {
@@ -414,7 +420,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 try { withContext(Dispatchers.IO) { action() } } finally { writes.unlock() }
                 onSuccess()
                 reload()
-                if (success != null) message = success
+                if (success != null) message = withKeptCopy(success)
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 reload()
@@ -641,6 +647,10 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 val paths = flattenNotes(tree).map { it.path }.toSet()
                 searchCache.snapshot().keys.filterNot { it in paths }.forEach { searchCache.remove(it) }
                 previewCache.snapshot().keys.filterNot { it in paths }.forEach { previewCache.remove(it) }
+                // Any file of the name can change whose the handwriting beside a PDF is, and the PDF keeps its date.
+                val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(paths)
+                for (pdf in beside + pdfsBeside) { previewCache.remove(pdf); searchCache.remove(pdf) }
+                pdfsBeside = beside
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
@@ -657,15 +667,20 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         hypothetical = lists.hypothetical; gradeBook = lists.gradeBook; hidden = lists.hidden; colors = lists.colors; plannedAbsences = lists.planned
     }
 
+    /** The PDFs that had a note of their name at the last look (see [reload]). */
+    private var pdfsBeside = emptySet<String>()
+
     suspend fun loadPreview(node: VaultNode): NotePreview = withContext(previewDispatcher) {
         val hit = previewCache.get(node.path)
         if (hit != null && hit.first == node.modifiedAt) return@withContext hit.second
         // Only a note has text and handwriting; a media file or a story is never decoded as a note.
         if (!node.kind.isNote) return@withContext NotePreview("", newInkDocument(node.name, "blank", ""))
+        var waits = false
         // A big note is never parsed for a thumbnail: only its text head is read and the row shows a placeholder.
         val limit = previewParseLimit(graph.store.readLimit())
         try {
             val note = graph.store.peekNote(node.path, limit)
+            waits = note.inkHeld == ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING
             if (note.inkTooLarge) {
                 graph.schulnetzLog.info("notes preview skipped for size id=${shortHash(node.path)} bytes=${graph.store.inkFileBytes(node.path)} previewLimit=$limit ${heapSummary()}")
                 NotePreview(noteExcerpt(note.markdown, note.title), newInkDocument(note.title, "blank", ""), largeInk = true)
@@ -674,7 +689,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             previewCache.evictAll()
             graph.schulnetzLog.info("notes preview out of memory id=${shortHash(node.path)} ${heapSummary()}")
             NotePreview("", newInkDocument(node.name, "blank", ""), largeInk = true)
-        }.also { previewCache.put(node.path, node.modifiedAt to it) }
+            // A PDF that waits for a file of its name is asked again: its own date does not change when that comes.
+        }.also { if (!waits) previewCache.put(node.path, node.modifiedAt to it) }
     }
     suspend fun findNotes(query: String): List<NoteResult> = withContext(Dispatchers.IO) {
         flattenNotes(tree).mapNotNull { node ->
@@ -683,7 +699,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             val body = if (cached?.first == node.modifiedAt) cached.second else {
                 // One unreadable or oversized note must not end the whole search.
                 val note = try { graph.store.peekNote(node.path) } catch (_: Exception) { return@mapNotNull null } catch (_: OutOfMemoryError) { return@mapNotNull null }
-                searchableNoteText(note.markdown, note.document.extras.string("searchTranscript").orEmpty()).also { searchCache.put(node.path, node.modifiedAt to it) }
+                searchableNoteText(note.markdown, note.document.extras.string("searchTranscript").orEmpty()).also { if (note.inkHeld != ch.fasrv.fanotes.vault.PdfInkHeld.ARRIVING) searchCache.put(node.path, node.modifiedAt to it) }
             }
             if (node.name.contains(query, true) || body.contains(query, true)) {
                 val index = body.indexOf(query, ignoreCase = true).coerceAtLeast(0)
@@ -1948,6 +1964,14 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun renameNote(node: VaultNode, title: String) = perform(t(R.string.renamed)) {
         changingNote(node.path) { graph.store.rename(node.path, title) }
         graph.engine.notifyLocalChange()
+    }
+    /** "Give the PDF its own name" (FANOTE_FORMAT.md 11.6): a free one, only after the tap; the page then opens under it. */
+    fun givePdfItsOwnName(open: NoteEditorController) {
+        var next = open.path
+        perform(t(R.string.renamed), onSuccess = { if (editor === open) openNote(next) }) {
+            next = changingNote(open.path) { graph.store.rename(open.path, graph.store.pdfOwnTitle(open.path)) }
+            graph.engine.notifyLocalChange()
+        }
     }
     fun moveNote(node: VaultNode, folder: String) = perform(t(R.string.moved)) {
         changingNote(node.path) { graph.store.moveEntry(node.path, folder) }

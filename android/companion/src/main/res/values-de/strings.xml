@@ -440,6 +440,10 @@
     <string name="note_ink_pending_title">Handschrift noch unterwegs</string>
     <string name="note_ink_pending_body">Die Handschrift dieser Notiz ist noch nicht auf diesem Handy. Sie öffnet sich, sobald der Sync sie geholt hat.</string>
     <string name="note_ink_pending_saved">Die Handschrift dieser Notiz ist noch nicht auf diesem Handy. Es wurde nichts geändert.</string>
+    <string name="pdf_ink_maybe_hidden">Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben. Das PDF hat vielleicht Handschrift, die hier nicht angezeigt wird; sie liegt bei der Notiz.</string>
+    <string name="pdf_name_taken">Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben.</string>
+    <string name="kept_handwriting_copy">Eine Kopie der Handschrift liegt in «%1$s».</string>
+    <string name="pdf_own_name">Dem PDF einen eigenen Namen geben</string>
     <string name="note_noun">Notiz</string>
     <string name="note_restored">Notiz wiederhergestellt</string>
     <string name="note_search_needs_attention">Die Notizsuche braucht Aufmerksamkeit</string>

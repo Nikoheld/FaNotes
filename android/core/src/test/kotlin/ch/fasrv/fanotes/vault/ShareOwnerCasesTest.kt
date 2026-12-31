@@ -14,8 +14,7 @@ import kotlin.test.assertTrue
 
 /**
  * What a link takes, against every `share` value of the cases the computer and web app check too (`famd-owner-cases.json`), with the
- * difference of [untilThePdfHidesIt] that the computer and web app have as well (`check-share-wrong-note.mjs`, scene "whose
- * handwriting goes along, all shared cases").
+ * difference of [asTheSecondNoteShowsIt]. The PDF's link goes by the table: the PDF shows no unclear handwriting.
  */
 class ShareOwnerCasesTest {
     private val data = famdOwnerCases()
@@ -23,11 +22,8 @@ class ShareOwnerCasesTest {
 
     private fun agreed(outcome: String, side: String) = (data.obj("outcomes")!!.obj(outcome)!!.fields[side] as? JsonValue.Obj)?.string("share")
 
-    /**
-     * Where a link differs from the table until the PDF of a shared name shows no handwriting any more that may be the note's:
-     * unclear, also for a transfer only, the handwriting goes along with the PDF and with a second text note too (table: "alone"), as they show it.
-     */
-    private fun untilThePdfHidesIt(outcome: String): String? = when (outcome) {
+    /** Where a link differs from the table: while it is unclear, a second text note takes the handwriting along too (table: "alone"), as it shows it. */
+    private fun asTheSecondNoteShowsIt(outcome: String): String? = when (outcome) {
         "unclear", "pending-claimed" -> "with-famd"
         else -> null
     }
@@ -45,7 +41,7 @@ class ShareOwnerCasesTest {
             val taker = expect.string("note") ?: notes.firstOrNull()
             for (main in notes.filter { !isFanotePath(it) } + listOfNotNull(entry.string("pdf"))) {
                 val table = if (main == entry.string("pdf")) agreed(outcome, "pdf") else agreed(outcome, "note").let { if (it == "with-famd" && main != taker) "alone" else it }
-                val value = untilThePdfHidesIt(outcome) ?: table!!
+                val value = asTheSecondNoteShowsIt(outcome)?.takeIf { main != entry.string("pdf") } ?: table!!
                 if (value != table) differences += outcome
                 check("${entry.string("name")}: $main", vault, entry, main, value)
                 checked++
@@ -67,7 +63,7 @@ class ShareOwnerCasesTest {
         }
         assertEquals(setOf("with-famd", "alone", "refused"), seen)
         assertTrue(checked > cases.size, "$checked")
-        assertEquals(listOf("pending-claimed", "unclear"), differences.toList(), "the only differences from the table")
+        assertEquals(listOf("unclear"), differences.toList(), "the only difference from the table")
     }
 
     /** Told only where a text note's link goes without handwriting that is the PDF's. */

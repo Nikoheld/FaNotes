@@ -240,9 +240,10 @@ class DocIndexRunner(
  * Every document the Notes library shows, with a fingerprint over the files its text comes from. Pure: [files] is
  * one walk of the vault, [notes] the library's notes, [worksheetIds] the worksheets a note embeds (cached by stamp
  * by the caller, so an unchanged note is never read). The fingerprint format matches earlier versions exactly, so an
- * existing index is not read again after an update.
+ * existing index is not read again after an update. Only a PDF that does not show the handwriting of its name ([notShown], asked
+ * where a text note has the name, here or on its way: [awaited]) gets another one, so words an earlier version found under it go.
  */
-fun docSources(files: List<VaultEntry>, notes: List<VaultNode>, title: (VaultNode) -> String, worksheetIds: (path: String, stamp: String) -> List<String>): List<DocSource> {
+fun docSources(files: List<VaultEntry>, notes: List<VaultNode>, title: (VaultNode) -> String, notShown: (pdf: String) -> Boolean = { false }, worksheetIds: (path: String, stamp: String) -> List<String>, awaited: Collection<String> = emptyList()): List<DocSource> {
     val byPath = HashMap<String, VaultEntry>(files.size * 2)
     // The first non-JSON file of a worksheet id, in walk order (as the earlier per-id scan found it).
     val worksheetImages = HashMap<String, String>()
@@ -255,6 +256,7 @@ fun docSources(files: List<VaultEntry>, notes: List<VaultNode>, title: (VaultNod
         }
     }
     fun stat(path: String) = byPath[path]?.let { "${it.size}:${it.mtimeMs}" } ?: "-"
+    val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(byPath.keys + awaited)
     return notes.map { node ->
         val pdf = node.kind == NoteKind.PDF
         val stem = node.path.substringBeforeLast('.')
@@ -262,7 +264,7 @@ fun docSources(files: List<VaultEntry>, notes: List<VaultNode>, title: (VaultNod
         val deps = if (pdf) "" else worksheetIds(node.path, own).joinToString(",") { id ->
             worksheetImages[id]?.let(::stat).orEmpty() + "/" + stat("$WORKSHEET_PREFIX$id.json")
         }
-        DocSource(node.path, title(node), if (pdf) DOC_KIND_PDF else DOC_KIND_NOTE, listOf(own, stat("$stem.famd"), stat("$stem.md"), deps).joinToString("|"), node.modifiedAt)
+        DocSource(node.path, title(node), if (pdf) DOC_KIND_PDF else DOC_KIND_NOTE, listOf(own, stat("$stem.famd"), stat("$stem.md"), deps).joinToString("|") + (if (pdf && node.path in beside && notShown(node.path)) "|not shown" else ""), node.modifiedAt)
     }
 }
 
