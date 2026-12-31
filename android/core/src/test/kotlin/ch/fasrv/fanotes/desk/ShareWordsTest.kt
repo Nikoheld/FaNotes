@@ -11,6 +11,7 @@ class ShareWordsTest {
             "Notiz", "Ordner", "Kopie", "live", "beendet", "live, wird nicht aktualisiert",
             "„{1}“ konnte nicht gelesen werden. Es wurde nichts gesendet.", "Es gibt nichts zu teilen.",
             ch.fasrv.fanotes.share.SHARE_INK_LEFT_OUT, ch.fasrv.fanotes.share.SHARE_FOLDER_INK_LEFT_OUT,
+            ch.fasrv.fanotes.vault.SHARE_PDF_ALONE, ch.fasrv.fanotes.vault.KEPT_COPY_NOTICE,
             ch.fasrv.fanotes.share.SHARE_INK_CUT, ch.fasrv.fanotes.share.SHARE_TEXT_CUT,
             ch.fasrv.fanotes.share.SHARE_FOLDER_INK_CUT, ch.fasrv.fanotes.share.SHARE_FOLDER_TEXT_CUT,
             ch.fasrv.fanotes.vault.FANOTE_DAMAGED_COPY_MESSAGE,

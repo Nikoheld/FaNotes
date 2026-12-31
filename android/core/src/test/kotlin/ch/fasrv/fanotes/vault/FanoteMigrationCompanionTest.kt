@@ -57,6 +57,14 @@ class FanoteMigrationCompanionTest {
             assertTrue(has(note) && has("Andere.fanote"))
         }
 
+        /** As another device with an older app does beside a text note of the name, where this one refuses (11.6). */
+        fun drawElsewhere(pdf: String) {
+            val there = Vault().apply { put(pdf, this@Vault.bytes(pdf)); draw(pdf) }
+            val famd = pdf.removeSuffix(".pdf") + ".famd"
+            assertFalse(has(famd))
+            put(famd, withoutLayoutRecord(there.bytes(famd)))
+        }
+
         /** Handwriting on a PDF through the app's own store. */
         fun draw(pdf: String, x: Double = 0.2) {
             val now = "2026-12-01T08:00:00.000Z"
@@ -207,7 +215,7 @@ class FanoteMigrationCompanionTest {
         assertTrue(v.has("Mix.fanote") && v.has("Mix.pdf") && !v.has("Mix.md") && !v.has("Mix.famd"))
         // By the next start that moment is over.
         assertTrue(v.root.resolve("Mix.pdf").toFile().setLastModified(clock - 60_000))
-        v.draw("Mix.pdf")
+        v.drawElsewhere("Mix.pdf")
         v.expectMix(mixInk, v.bytes("Mix.famd"), "waiting PDF")
     }
 
@@ -238,7 +246,7 @@ class FanoteMigrationCompanionTest {
             // Every file of the text is gone, the list does not say so yet.
             runCatching { v.start(at = { if (it.main == "Mix.md" && it.state == MigrationItemState.REMOVED) throw MigrationKilled() }) }
             assertFalse(v.has("Mix.md") || v.has("Mix.famd"))
-            v.draw("Mix.pdf")
+            v.drawElsewhere("Mix.pdf")
             v.expectMix(ink, v.bytes("Mix.famd"), "changed=$changed")
         }
     }

@@ -365,6 +365,8 @@ data class OpenNote(
     val pdf: OpenedPdf? = null,
     /** [payload] as it was read or last saved: an editor puts its boxes, links and pictures into [payload] before the save. */
     val storedPayload: JsonValue.Obj? = null,
+    /** A PDF without the handwriting of its name, because that is not certainly its own. Nothing is written for it. */
+    val inkHeld: PdfInkHeld? = null,
 )
 
 /** SHA-256 (hex) of a note's `.famd` sidecar and of its Markdown file; null when that file was missing. */
@@ -531,7 +533,7 @@ class NoteStore(
     fun peekNote(path: String, limit: Long = noteReadLimit()): OpenNote {
         val normalized = normalize(path)
         val workspace = fanote
-        if (workspace == null || !isFanotePath(normalized) || workspace.sessionIfOpen(normalized) != null) return readNote(normalized, limit)
+        if (workspace == null || !isFanotePath(normalized) || workspace.sessionIfOpen(normalized) != null) return readNote(normalized, limit, exact = false, look = true)
         // A note the snapshot cannot read (an entry past the limit holds the main text) opens the normal way.
         return readFanoteNoteSnapshot(io, normalized, limit) ?: readNote(normalized, limit)
     }
@@ -588,7 +590,7 @@ class NoteStore(
         return read
     }
 
-    internal fun readNote(path: String, limit: Long, exact: Boolean, copies: Boolean = true, sidecar: String? = companionPath(normalize(path), FAMD_EXTENSION)): OpenNote {
+    internal fun readNote(path: String, limit: Long, exact: Boolean, copies: Boolean = true, sidecar: String? = companionPath(normalize(path), FAMD_EXTENSION), look: Boolean = false): OpenNote {
         val normalized = normalize(path)
         if (isFanotePath(normalized)) return readFanoteNote(normalized, limit, exact)
         // A path from before the conversion (a link, a reminder, a tab kept open) opens its archive, so an edit never
@@ -598,6 +600,13 @@ class NoteStore(
         // Media and story folders are no notes: never decode them as text.
         if (fileKindOf(normalized) != null || StoryFiles.isStoryFolder(normalized)) {
             throw IllegalArgumentException("Dieser Eintrag ist keine Notiz.")
+        }
+        // A PDF shows only what is certainly its own (11.6). An upload has asked already ([shareFilesOf]); a list has nothing to ask
+        // about a PDF that has no handwriting beside it.
+        if (extension == ".pdf" && inVault && !exact && sidecar != null && (!look || io.exists(sidecar))) {
+            pdfInkHeld(io, normalized, awaited())?.let { held ->
+                return readNote(normalized, limit, exact, copies, sidecar = null).copy(inkHeld = held, inkPending = held == PdfInkHeld.ARRIVING)
+            }
         }
         val famdPath = if (extension == FAMD_EXTENSION) normalized else sidecar ?: companionPath(normalized, FAMD_EXTENSION)
         val markdownPath = when (extension) {
@@ -760,12 +769,30 @@ class NoteStore(
         inVault: Boolean = true,
         before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
+        fun write() = writeFiles(opened, document, text, now, textFieldBase, guardDisk, payloadPatch, own, inVault, before)
+        // Whose handwriting it is, and the write, are one step also for the sync.
+        return if (inVault && opened.kind == NoteKind.PDF && !isFanotePath(opened.path)) NameLocks.holding(opened.path, ::write) else write()
+    }
+
+    private fun writeFiles(
+        opened: OpenNote,
+        document: InkDocument,
+        text: String,
+        now: String,
+        textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
+        guardDisk: Boolean,
+        payloadPatch: ((JsonValue.Obj) -> Unit)?,
+        own: (String, String?) -> Boolean,
+        inVault: Boolean,
+        before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
+    ): OpenNote {
         if (isFanotePath(opened.path)) return saveFanoteNote(opened, document, text, now, textFieldBase, guardDisk, payloadPatch, own, before)
         // The editor's text may still have the line it was opened with: there is one line, and it names this note's record.
         val inkId = if (opened.inkFromCopy) inkCopies.ownId(opened.path, opened.inkId) else opened.inkId
         val note = if (inkId == opened.inkId) opened else opened.copy(inkId = inkId)
         val markdown = noteInkId(text)?.takeIf { it != inkId }?.let { withFreshInkId(text, inkId) } ?: text
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
+        note.inkHeld?.let { throw IllegalStateException(it.sentence) }
         val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
         if (note.inkPending && (!io.exists(famdPath) || note.diskStamp?.famd != null)) throw IllegalStateException(INK_PENDING_MESSAGE)
         val markdownNote = note.kind == NoteKind.MARKDOWN && !note.path.endsWith(FAMD_EXTENSION)
@@ -791,6 +818,10 @@ class NoteStore(
         val page = (if (inVault) withPdfRecordAllowed(note, document) else document).copy(title = note.title, updatedAt = now)
         // Emptied by the person, not only empty: the note was read with strokes, or it already said so.
         val ink = withoutEmptiedSign(if (documentHasMarks(note.document) || emptiedOnPurpose(note.document)) withEmptiedSign(page) else page)
+        // A copy is a PDF note on its own: no text note has its name, so it says by which column its strokes were drawn.
+        val key = ch.fasrv.fanotes.ink.PDF_INK_LAYOUT_KEY
+        val ofItsOwn = document.extras.fields[key]?.takeIf { note.kind == NoteKind.PDF && key !in ink.extras.fields }
+            ?.let { record -> ink.copy(extras = (ink.extras.deepCopy() as JsonValue.Obj).also { it.fields[key] = record }) } ?: ink
         val historyPath = if (note.kind == NoteKind.PDF || note.path.endsWith(FAMD_EXTENSION)) famdPath else note.path
         // Desktop parity: the temp-file replace would bypass a read-only flag, so refuse instead.
         if (io.isReadOnly(famdPath) || (note.kind == NoteKind.MARKDOWN && io.isReadOnly(note.path))) {
@@ -803,6 +834,11 @@ class NoteStore(
             // Boxes written unchanged keep their stored JSON (desktop side-page boxes stay byte for byte).
             ch.fasrv.fanotes.desk.keepStoredTextFieldItems(payload, note.payload.array("textFields"))
         }
+        // A text note of the name came since the PDF was opened, or its record went: the `.famd` is not certainly the PDF's any more.
+        // What was drawn goes into a copy with the PDF. By the files that are here: a sync that only brings some stops no writing.
+        if (inVault && note.kind == NoteKind.PDF && pdfInkHeld(io, note.path) != null) {
+            throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, ofItsOwn, now))
+        }
         // The sidecar of an own failed try holds this device's boxes already: nothing there to merge in.
         var mergeBase = textFieldBase.takeUnless { own(famdPath, famdOnDiskSha) }
         val stamp = note.diskStamp
@@ -813,7 +849,7 @@ class NoteStore(
             // The PDF alone can be another note's or gone, too: before the first stroke there is no handwriting that could differ.
             val pdfReplaced = note.pdf?.isAnother(io, note.path, stamp.famd) == true
             if (mdChanged || pdfReplaced || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
-                throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, ink, now))
+                throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, ofItsOwn, now))
             }
             // Only boxes or statistics changed there: merge the boxes against the version this edit started from.
             if (famdChanged && mergeBase == null) mergeBase = ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
@@ -1015,7 +1051,15 @@ class NoteStore(
             val pdf = (if (note.pdf != null) note.pdf.find(io, note) else io.read(note.path)) ?: throw IllegalStateException(note.pdf?.whyNotFound(io, note.path) ?: if (io.exists(note.path)) PDF_UNCHECKED else PDF_MISSING)
             io.write(copyPath, pdf)
         }
-        io.write(copyFamd, famdBytes)
+        try {
+            io.write(copyFamd, famdBytes)
+            // The page is let go for this copy.
+            if (note.kind == NoteKind.PDF && io.read(copyFamd)?.contentEquals(famdBytes) != true) throw java.io.IOException("$copyFamd was not written")
+        } catch (error: Throwable) {
+            // The next try would make another one: a PDF without the handwriting stays nowhere.
+            if (note.kind == NoteKind.PDF && had == null) for (file in listOf(copyFamd, copyPath)) runCatching { io.delete(file) }
+            throw error
+        }
         note.pdf?.copy = OpenedPdf.Copy(copyPath, inkId, sha256OrNull(famdBytes)!!)
         if (note.kind == NoteKind.MARKDOWN && !copyPath.endsWith(FAMD_EXTENSION)) {
             io.write(copyPath, markdownFileText(null, markdownFileBody(body)).encodeToByteArray())
@@ -1495,6 +1539,18 @@ class NoteStore(
         return next
     }
 
+    /**
+     * The title for "Give the PDF its own name": `X (PDF)`, `X (PDF 2)`, ... of the PDF at [path], the first one no note, PDF or
+     * `.famd` has, here or on its way. For [rename].
+     */
+    fun pdfOwnTitle(path: String): String {
+        val normalized = normalize(path)
+        val taken = namesBeside(normalized) + awaited().map { nameKey(it) }
+        val stem = normalized.substringAfterLast('/').substringBeforeLast('.')
+        return (1..10_000).asSequence().map { "$stem (PDF${if (it == 1) "" else " $it"})" }
+            .first { !nameTaken(joinLeaf(normalized.substringBeforeLast('/', ""), "$it.pdf"), taken) }
+    }
+
     /** The note or folder with all that goes along. The sync hears of all of it before the first file moves. */
     private fun takeTo(path: String, next: String, folder: Boolean) {
         // The sync is told first: nothing of the name is replaced by it between the look at the files and the move.
@@ -1568,8 +1624,13 @@ class NoteStore(
     }
 
     private fun keepFirst(leaves: Leaves) {
-        leaves.keep?.let { onSaved(keepFamdCopy(io, it)) }
+        leaves.keep?.let { famd -> keepFamdCopy(io, famd).let { onSaved(it); keptCopies += it } }
     }
+
+    private val keptCopies = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    /** The conflict copies a rename, move or trash kept since this was last asked: the app names them ([KEPT_COPY_NOTICE]). */
+    fun takeKeptCopies(): List<String> = generateSequence { keptCopies.poll() }.toList().distinct()
 
     /** [next], or with the label of its kind when the archive at [path] is no list and would get the name of one. One nobody can read stays where it is. */
     private fun besideTheLists(path: String, next: String, folder: Boolean): String {

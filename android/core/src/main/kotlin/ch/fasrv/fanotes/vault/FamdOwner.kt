@@ -100,6 +100,54 @@ internal class FamdName(
         get() = famd != null && worthACopy && !answer.unreadable && answer.owner == FamdSide.UNCLEAR && (pdf != null || pdfAwaited)
 }
 
+/**
+ * Why a PDF shows no handwriting and takes none: a text note has its name, and the `.famd` is that one's or nobody can say whose
+ * (FANOTE_FORMAT.md 11.6). [sentence] is a German catalog key, the same as in the computer app.
+ */
+enum class PdfInkHeld(val sentence: String) {
+    /** The `.famd` holds marks, or could not be read: some of them may be the PDF's. */
+    MAYBE_HIDDEN("Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben. Das PDF hat vielleicht Handschrift, die hier nicht angezeigt wird; sie liegt bei der Notiz."),
+    NAME_TAKEN("Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben."),
+    /** By the files that are here it is the PDF's, but one of them is on its way: the page waits as it does for late handwriting. */
+    ARRIVING(INK_PENDING_MESSAGE),
+}
+
+/** What the PDF of this name says instead of its handwriting; null: the `.famd` is its own. */
+internal fun FamdName.heldFromPdf(): PdfInkHeld? = when {
+    answer.owner == FamdSide.PDF -> null
+    answer.unreadable || holdsMarks -> PdfInkHeld.MAYBE_HIDDEN
+    else -> PdfInkHeld.NAME_TAKEN
+}
+
+/**
+ * Whether the loose PDF at [path] shows its `.famd` and takes strokes (null), or why not. Without a text note of its name only the
+ * folder is listed. [awaited] as for [famdOwner]; a page that is open already asks without it, by the files that are here.
+ */
+fun pdfInkHeld(io: VaultIo, path: String, awaited: Collection<String> = emptyList()): PdfInkHeld? {
+    val name = famdName(io, path, awaited, onlyAsked = true) ?: return null
+    val held = name.heldFromPdf()
+    // The sentence would come and go with every sync that brings a new text of the note.
+    return if (held != null && name.awaited && awaited.isNotEmpty() && pdfInkHeld(io, path) == null) PdfInkHeld.ARRIVING else held
+}
+
+/**
+ * One lock for all files of a name: "whose is the `.famd`" and the write that follows are one step for the sync too, which puts
+ * arriving files in place under it ([ifFileUnchanged]). Taken last, after the planner's lock and that of an archive; whoever has it
+ * waits for no other one.
+ */
+internal object NameLocks {
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    fun <T> holding(path: String, action: () -> T): T =
+        synchronized(locks.computeIfAbsent(parentOf(path).lowercase() + "/" + stemKey(path)) { Any() }, action)
+}
+
+/** The PDFs among [paths] with a text note or typed archive of their name beside them: only those can lose or get back their handwriting. */
+fun pdfsBesideNotes(paths: Collection<String>): Set<String> {
+    val texts = paths.filter { extensionOf(it) in TEXT_ENDINGS }.mapTo(HashSet()) { parentOf(it).lowercase() to stemKey(it) }
+    return if (texts.isEmpty()) emptySet() else paths.filterTo(HashSet()) { extensionOf(it) == ".pdf" && (parentOf(it).lowercase() to stemKey(it)) in texts }
+}
+
 /** Two files of one ending among [files] of one name: the storage keeps two notes apart that only capitals tell apart. */
 internal fun holdsTwoOfAKind(files: List<String>) = files.groupBy { extensionOf(it) }.any { it.value.size > 1 }
 
@@ -390,6 +438,9 @@ internal fun hasKeptFamdCopy(io: VaultIo, famd: String): Boolean {
     val stem = stemKey(famd)
     return io.list(parentOf(famd)).any { !it.directory && KEPT_COPY.matches(nameKey(it.path.trim('/')).removePrefix(stem)) && nameKey(it.path.trim('/')).startsWith(stem) }
 }
+
+/** Said after a rename, move or trash that kept a copy first; `{1}` is its name (German catalog key). */
+const val KEPT_COPY_NOTICE = "Eine Kopie der Handschrift liegt in „{1}“."
 
 private val KEPT_COPY = Regex(""" \(konflikt [0-9a-f]{8,64}\)\.(?:famd|fanote)""")
 

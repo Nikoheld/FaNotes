@@ -102,7 +102,9 @@ fun <T : Any> ifFileUnchanged(io: VaultIo, workspace: FanoteWorkspace?, path: St
         return try { change() } finally { workspace?.fileReplaced(path) }
     }
     val locked = if (isFanotePath(path)) path else listArchiveOf(path)
-    return if (workspace != null && locked != null) workspace.locked(locked, ::look) else look()
+    // A save asks whose the `.famd` of a shared name is and writes it in one step: no file of the name comes in between.
+    fun alone() = NameLocks.holding(path, ::look)
+    return if (workspace != null && locked != null) workspace.locked(locked, ::alone) else alone()
 }
 
 /** `Kalender.fanote` for `Kalender.md`, the same for the task list; null for every other file. */

@@ -62,12 +62,16 @@ data class DocSource(
 
 private fun stamp(entry: VaultEntry?) = if (entry == null) "-" else "${entry.size}:${entry.mtimeMs}"
 
-/** Every file of the vault that the index covers, with the signature of the files its text comes from. */
-fun docSources(files: List<VaultEntry>): List<DocSource> {
+/**
+ * Every file of the vault that the index covers, with the signature of the files its text comes from. [notShown] is asked for a PDF
+ * with a text note of its name: its handwriting is not found under the PDF when the PDF does not show it.
+ */
+fun docSources(files: List<VaultEntry>, notShown: (pdf: String) -> Boolean = { false }): List<DocSource> {
     val byPath = HashMap<String, VaultEntry>(files.size * 2)
     for (file in files) if (!file.directory) byPath[file.path] = file
     val sources = ArrayList<DocSource>()
     val coveredFamd = HashSet<String>()
+    val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(byPath.keys)
     for ((path, file) in byPath) {
         if (isMarkdownPath(path) && !path.startsWith(".")) {
             val famd = companionPath(path, ".famd")
@@ -83,11 +87,12 @@ fun docSources(files: List<VaultEntry>): List<DocSource> {
             val sidecars = listOf(desktopPageTextSidecar(path), desktopPdfOcrSidecar(path))
             val famd = companionPath(path, ".famd")
             coveredFamd += famd
+            val shown = byPath[famd]?.takeUnless { path in beside && notShown(path) }
             sources += DocSource(
                 path = path,
                 type = DOC_INDEX_PDF,
-                signature = (listOf(stamp(file)) + sidecars.map { stamp(byPath[it]) } + stamp(byPath[famd])).joinToString("|"),
-                famdPath = famd.takeIf { it in byPath },
+                signature = (listOf(stamp(file)) + sidecars.map { stamp(byPath[it]) } + stamp(shown)).joinToString("|"),
+                famdPath = famd.takeIf { shown != null },
                 sidecars = sidecars.filter { it in byPath },
             )
         }

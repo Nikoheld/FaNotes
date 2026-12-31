@@ -90,7 +90,7 @@ data class ShareNote(
     /** The note has more handwriting or text boxes than a link takes ([shareInkFrom], [shareTextFieldsFrom]). Not sent. */
     val inkCut: Boolean = false,
     val textCut: Boolean = false,
-    /** Handwriting of the note's name stays out: it is the PDF's ([ch.fasrv.fanotes.vault.shareFilesOf]). Not sent. */
+    /** Handwriting of the name stays out: this is not the one it belongs to ([ch.fasrv.fanotes.vault.shareFilesOf]). Not sent. */
     val inkLeftOut: Boolean = false,
 )
 
@@ -490,7 +490,7 @@ data class ShareLinkRecord(
     /** The link shows only a part of the handwriting or of the text boxes: sent by an app version from before. */
     val inkCut: Boolean = false,
     val textCut: Boolean = false,
-    /** The link goes without handwriting that is a PDF's of the same name. */
+    /** The link goes without the handwriting of the name: it is the PDF's, or for a PDF the note's or nobody can say whose. */
     val inkLeftOut: Boolean = false,
     /** A folder link's notes, so that another folder under the old name is told apart. */
     val folder: ShareFolderMemory = ShareFolderMemory(),
@@ -505,7 +505,8 @@ fun shareCutMessages(record: ShareLinkRecord): List<String> {
         if (record.tooLarge) SHARE_STANDS_STILL_LARGE else null,
         if (!record.inkCut) null else if (folder) SHARE_FOLDER_INK_CUT else SHARE_INK_CUT,
         if (!record.textCut) null else if (folder) SHARE_FOLDER_TEXT_CUT else SHARE_TEXT_CUT,
-        if (!record.inkLeftOut) null else if (folder) SHARE_FOLDER_INK_LEFT_OUT else SHARE_INK_LEFT_OUT,
+        if (!record.inkLeftOut) null else if (folder) SHARE_FOLDER_INK_LEFT_OUT
+        else if (record.rootPath.endsWith(".pdf", ignoreCase = true)) ch.fasrv.fanotes.vault.SHARE_PDF_ALONE else SHARE_INK_LEFT_OUT,
     )
 }
 
