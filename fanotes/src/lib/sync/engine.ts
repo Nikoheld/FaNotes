@@ -3317,7 +3317,7 @@ export class SyncEngine {
     const { files } = state
     const learning = this.inkPairsOf !== state
     // Handwriting that waits to be sent on top of its delete has no hash until the server has it (`sha256: ''`): then what was kept says it.
-    const contentOf = (ink: string) => files[ink]?.contentSha256 || files[ink]?.sha256 || state.heldInk?.[ink]?.content || this.inkPairs.get(ink)?.content || null
+    const contentOf = (ink: string) => files[ink]?.contentSha256 || files[ink]?.sha256 || state.heldInk?.[ink]?.content || (files[ink] ? null : this.inkPairs.get(ink)?.content) || null
     if (learning) { this.inkPairs.clear(); this.inkParted.clear() }
     this.inkPairsOf = state
     const old = state.oldInk ?? {}, pdfs = new Map<string, string>()
@@ -3329,8 +3329,11 @@ export class SyncEngine {
       // Changed here and deleted elsewhere, and the app started again since: its content is read from the disk (`lookAtPdfs`). Until
       // then the entry has none, so the state still says which PDF it was.
       const was = contentOf(ink) ?? (files[ink] ? '' : null)
-      // Of several PDFs one after the other, the first is the one it was made on.
-      if (was === null || old[ink] && (!was || old[ink].content === was)) continue
+      // Of several PDFs one after the other, the first is the one it was made on. What is remembered with other content is of a time
+      // before the handwriting was changed (its PDF was only saved again then) and says nothing about it now.
+      if (was === null) continue
+      // Strokes that are not sent yet are only on the disk, also where the entry is from before them.
+      if (old[ink]?.content === was) { this.inkParted.add(ink); continue }
       const own = !pdfs.has(ink) && [...this.inkPairs.keys()].some((other) => other !== ink && pdfs.has(other) && nameKey(other) === nameKey(ink) && folderKey(other.slice(0, other.lastIndexOf('/') + 1)) === folderKey(ink.slice(0, ink.lastIndexOf('/') + 1)))
       old[ink] = { pdf: before.pdf, content: was, at: Date.now(), ...(own ? { own: true as const } : {}) }
       this.inkParted.add(ink)
@@ -4208,6 +4211,8 @@ export class SyncEngine {
       // this device keeps no common version of it: the server's archive is taken, no copy.
       else if (!outcome && await runNoteWork('sameFanote', { local: local.bytes, remote: plain })) localChanged = false
     }
+    // Handwriting that another device deleted, and that delete still waits here (`inkStaysWithPdf`).
+    const deleteWaits = extensionOfName(path) === '.famd' && this.state.skipped.some((skipped) => skipped.id === entry.id && skipped.deleted)
     if (local && !storyAdopt && localChanged && local.kind === 'present' && remoteKind === 'present' && isFamdSyncPath(path) && !storyRoleOf(path)) {
       const localCanonical = (await canonicalNote(path, local.bytes, local.judged)).bytes
       if (await runNoteWork('sameNote', { local: localCanonical, remote: plainCanonical })) {
@@ -4215,6 +4220,10 @@ export class SyncEngine {
         // it (the desktop and Android order the payload's keys differently), also when this device keeps no common
         // version of it: not a conflict, the server's version is taken, no copy.
         localChanged = false
+      } else if (deleteWaits) {
+        // It was deleted there and drawn anew. Put together with the version before, what was here before the delete would go without a
+        // trace: unless the new one has all of it, this one becomes a conflict copy.
+        if (holdsInk(plain, local.bytes)) localChanged = false
       } else {
         const baseBytes = await this.loadBase(path, base)
         const merging = baseBytes || managed ? await runNoteWork('mergeNote', { base: baseBytes, local: localCanonical, remote: plainCanonical, raw: local.bytes }) : null
@@ -4244,7 +4253,7 @@ export class SyncEngine {
       this.log('warn', `„${path}“ wurde hier gelöscht, auf einem anderen Gerät aber inzwischen geändert. Die neuere Fassung ist wieder da.`)
     }
     // Drawn elsewhere on the emptied PDF while the handwriting deleted there still waits here: that one is kept beside it.
-    if (local && !localChanged && extensionOfName(path) === '.famd' && this.state.skipped.some((skipped) => skipped.id === entry.id && skipped.deleted) && !holdsInk(plain, local.bytes)) await this.setInkAside(path, local)
+    if (local && !localChanged && deleteWaits && !holdsInk(plain, local.bytes)) await this.setInkAside(path, local)
     let newCopy: SyncConflict | null = null
     // A blank version over this device's unchanged note is the other device's deliberate clear (the server takes a blank
     // upload only with the clear flag): it applies, and the host keeps the replaced version in the note's history. A
