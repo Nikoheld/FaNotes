@@ -153,6 +153,8 @@ class PdfPageStore(
                     val bitmap = draw(page, width, reuse = true)?.let(::forScreen)
                     if (bitmap != null) synchronized(lock) {
                         cache.put(page, width, pixelBytes(bitmap), bitmap, frame)?.let { recycleDropped(listOf(it)) }
+                        // A view may already have drawn a blank frame. No further render is needed at this width.
+                        postReady()
                     }
                 }
                 latch.countDown()

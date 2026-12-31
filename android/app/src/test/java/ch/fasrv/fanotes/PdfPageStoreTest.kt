@@ -17,6 +17,9 @@ import ch.fasrv.fanotes.desk.pdfRenderWidth
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.StrokePoint
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -78,6 +81,49 @@ class PdfPageStoreTest {
         pdfPagesIn(tops, heights, top - screen * PDF_KEEP_SCREENS, top + screen * (1 + PDF_KEEP_SCREENS)),
         width,
     )
+
+    @Test
+    fun firstFrameWhileThePdfIsWarmingGetsRedrawnWithoutScrolling() {
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val pages = FakePages()
+        val source = object : PdfPageSource by pages {
+            override fun render(index: Int, width: Int, obtain: (Int, Int) -> Bitmap?): Bitmap? {
+                started.countDown()
+                if (!finish.await(5, TimeUnit.SECONDS)) return null
+                return pages.render(index, width, obtain)
+            }
+        }
+        val store = PdfPageStore(source, listOf(aspects.first()), budget)
+        val warming = thread { store.warm(0, 1024) }
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            val painted = mutableSetOf<String>()
+            fun show(view: String, height: Double, width: Int) {
+                assertTrue("first frame is still blank", store.bitmap(0) == null)
+                val visible = pdfPagesIn(doubleArrayOf(18.0), doubleArrayOf(pageHeight), 0.0, height)
+                store.want(view, PdfPageWant(visible, visible, visible, width)) {
+                    if (store.bitmap(0) != null) painted.add(view)
+                }
+            }
+            // The banner changes height. Another view closes and the PDF opens again before the render finishes.
+            show("read only", 700.0, 768)
+            show("read only", 600.0, 768)
+            show("split", 700.0, 384)
+            show("closed", 700.0, 1024)
+            store.release("closed")
+            show("reopened", 700.0, 1024)
+            finish.countDown()
+            warming.join(5_000)
+            assertNotNull("the page reached the cache", store.bitmap(0))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(setOf("read only", "split", "reopened"), painted)
+            assertEquals(listOf(0), pages.drawn)
+        } finally {
+            finish.countDown()
+            store.close()
+        }
+    }
 
     @Test
     fun scrollingTwoHundredPagesDrawsEachOnceNearTheViewAndStaysInBudget() {
