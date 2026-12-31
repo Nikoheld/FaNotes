@@ -8,11 +8,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { tempFolder } from './lib/temp-folder.cjs'
 import { viteInThread } from './lib/vite-thread.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 // For the rules of part 1 only.
-const modules = await createServer({ root, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
+const cache = tempFolder('fanotes-split-view-vite-')
+const modules = await createServer({ root, cacheDir: join(cache, 'rules'), appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 // The app comes from a thread of its own: compiling must not hold up the finger, which has to move 250 to 500 ms after it went down.
 let server = null
 
@@ -55,7 +57,7 @@ try {
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
     const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
-    server = await viteInThread({ root, logLevel: 'error', server: { fs: { strict: false } } })
+    server = await viteInThread({ root, cacheDir: join(cache, 'browser'), logLevel: 'error', server: { fs: { strict: false } } })
     const url = `${server.url}?web`
     // Through the first-run screen to an open note, and until the page stops loading. A cold dev server reloads the
     // page whenever it has to bundle another dependency ("optimized dependencies changed"), which can bring the

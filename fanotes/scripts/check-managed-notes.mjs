@@ -38,7 +38,7 @@ httpServer.on('request', async (request, response) => {
   response.writeHead(404)
   response.end()
 })
-const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
+const vite = await createServer({ root: appRoot, cacheDir: join(temporary, 'vite'), appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const load = (file) => vite.ssrLoadModule(file)
 const { SyncApi } = await load('/src/lib/sync/api.ts')
 const { SyncEngine } = await load('/src/lib/sync/engine.ts')

@@ -265,7 +265,7 @@ const site = createHttpServer(async (request, response) => {
 await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve))
 const origin = `http://127.0.0.1:${site.address().port}`
 process.env.FANOTES_PUBLIC_ORIGIN = origin
-const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
+const vite = await createServer({ root: appRoot, cacheDir: path.join(scratch, 'vite'), appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const share = await vite.ssrLoadModule('/src/lib/sync/share.ts')
 const gate = existsSync(path.join(appRoot, 'src', 'lib', 'sync', 'shareSource.ts')) ? await vite.ssrLoadModule('/src/lib/sync/shareSource.ts') : null
 const storage = new Map()
