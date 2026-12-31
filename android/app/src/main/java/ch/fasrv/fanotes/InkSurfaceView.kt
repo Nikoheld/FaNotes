@@ -148,6 +148,8 @@ class InkSurfaceView @JvmOverloads constructor(
     var fingerDraws: Boolean = false
     /** The page is shown to read: a pen moves it like a finger, and no tool changes anything on it. */
     var readOnly: Boolean = false
+    /** The pen came down on a page that takes no strokes: it only scrolls there. */
+    var onRefusedPen: () -> Unit = {}
 
     /** The page is the second note beside the main view. */
     var splitPane: Boolean = false
@@ -1226,6 +1228,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     if (at >= 0) fingers[first] = event.getX(at) to event.getY(at)
                     peakFingers = fingers.size
                 }
+                if (readOnly && event.getToolType(index).let { it == MotionEvent.TOOL_TYPE_STYLUS || it == MotionEvent.TOOL_TYPE_ERASER }) onRefusedPen()
                 if (!rejectInk && !readOnly && (isPenTool(tool) || tool == PointerTool.MOUSE || (tool == PointerTool.FINGER && fingerDraws))) {
                     if (shouldRejectFinger(tool, palm, now, fingerDraws)) return true
                     if (inkPointer != MotionEvent.INVALID_POINTER_ID) return true

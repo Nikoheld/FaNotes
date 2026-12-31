@@ -357,7 +357,7 @@ private fun shareNoteOf(
     known: ch.fasrv.fanotes.vault.ShareFiles? = null,
 ): ShareNote = try {
     val taken = known ?: ch.fasrv.fanotes.vault.shareFilesOf(vault, file, awaited())
-    val note = shareNoteFrom(store.peekExactNote(file, sidecar = taken.sidecar(file)), path).copy(inkLeftOut = taken.inkLeftOut)
+    val note = shareNoteFrom(store.peekExactNote(file, sidecar = taken.sidecar(file)), path).copy(inkLeftOut = taken.inkLeftOut || taken.pdfAlone)
     if (!ch.fasrv.fanotes.vault.stillTaken(vault, file, taken, awaited())) throw unreadable(file)
     note
 } catch (_: Exception) {
@@ -452,7 +452,7 @@ class ShareService(
      */
     private fun ShareLinkRecord.sent(before: ShareLinkRecord, content: ShareContent): ShareLinkRecord {
         val root = rootPath.trim('/')
-        val next = looked(before, content).copy(notUpdated = false, targetUnknown = false, unrecognised = false, tooLarge = false, inkCut = content.notes.any { it.inkCut }, textCut = content.notes.any { it.textCut }, inkLeftOut = content.notes.any { it.inkLeftOut }, candidate = null)
+        val next = looked(before, content).copy(notUpdated = false, targetUnknown = false, unrecognised = false, tooLarge = false, inkCut = content.notes.any { it.inkCut }, textCut = content.notes.any { it.textCut }, inkLeftOut = content.notes.any { it.inkLeftOut && (kind != "folder" || !it.path.endsWith(".pdf", ignoreCase = true)) }, candidate = null)
         return when {
             content.file.isEmpty() || archive != before.archive -> next
             content.file != root -> next.copy(archive = content.file, identity = content.identity)

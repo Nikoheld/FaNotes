@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.fasrv.fanotes.vault.NoteKind
+import ch.fasrv.fanotes.vault.PdfInkHeld
 
 /** Why the handwriting of a note is not on its page. */
 enum class InkMissing(internal val reason: String) {
@@ -29,21 +30,38 @@ enum class InkMissing(internal val reason: String) {
     PENDING("Die Handschrift ist noch nicht auf diesem Tablet angekommen. Sie erscheint nach der Synchronisierung von selbst."),
     /** The file is there and cannot be read. */
     UNREADABLE("Die Datei mit der Handschrift lässt sich nicht lesen."),
+    /** A PDF: a note has its name, and what is drawn under it is not certainly the PDF's (FANOTE_FORMAT.md 11.6). */
+    MAYBE_ANOTHERS(PdfInkHeld.MAYBE_HIDDEN.sentence),
+    NAME_TAKEN(PdfInkHeld.NAME_TAKEN.sentence);
+
+    /** The PDF gets handwriting again under a name of its own, not by loading it again. */
+    val needsOwnName: Boolean get() = this == MAYBE_ANOTHERS || this == NAME_TAKEN
+    /** What a refused stroke or edit says. */
+    internal val refusal: String get() = if (needsOwnName) reason else INK_NOT_LOADED_NOTICE
+
+    companion object {
+        fun of(held: PdfInkHeld) = when (held) {
+            PdfInkHeld.MAYBE_HIDDEN -> MAYBE_ANOTHERS
+            PdfInkHeld.NAME_TAKEN -> NAME_TAKEN
+            PdfInkHeld.ARRIVING -> PENDING
+        }
+    }
 }
 
 /** A note shown without its handwriting: to read only, because nothing put on it could be saved. */
 data class UnloadedNote(val path: String, val title: String, val kind: NoteKind, val missing: InkMissing)
 
-/** Says that the handwriting is missing and why, and offers to load it again. */
+/** Says that the handwriting is missing and why, and offers to load it again, or to give the PDF its own name. */
 @Composable
-internal fun UnloadedBanner(note: UnloadedNote, onLoad: () -> Unit, modifier: Modifier = Modifier) {
+internal fun UnloadedBanner(note: UnloadedNote, onLoad: () -> Unit, onOwnName: () -> Unit, modifier: Modifier = Modifier) {
     Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(ui("Handschrift nicht geladen: nur lesen"), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                if (!note.missing.needsOwnName) Text(ui("Handschrift nicht geladen: nur lesen"), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                 Text(ui(note.missing.reason), style = MaterialTheme.typography.bodySmall)
             }
-            TextButton(onClick = onLoad) { Text(ui("Erneut laden")) }
+            if (note.missing.needsOwnName) TextButton(onClick = onOwnName) { Text(ui("Dem PDF einen eigenen Namen geben")) }
+            else TextButton(onClick = onLoad) { Text(ui("Erneut laden")) }
         }
     }
 }
@@ -54,7 +72,7 @@ internal fun UnloadedPage(model: FaNotesViewModel, note: UnloadedNote, markdown:
     val images by model.paperImages.collectAsStateWithLifecycle()
     val drawn = remember { intArrayOf(token) }
     Column(modifier) {
-        UnloadedBanner(note, model::loadUnloadedAgain)
+        UnloadedBanner(note, model::loadUnloadedAgain, { model.givePdfItsOwnName(note.path) })
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { context ->
@@ -63,6 +81,7 @@ internal fun UnloadedPage(model: FaNotesViewModel, note: UnloadedNote, markdown:
                     readOnly = true
                     showMarkdown = true
                     session = model.session
+                    onRefusedPen = model::penRefused
                 }
             },
             update = { view ->

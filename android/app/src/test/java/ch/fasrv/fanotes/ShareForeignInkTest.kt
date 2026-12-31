@@ -17,6 +17,8 @@ import ch.fasrv.fanotes.vault.VaultIo
 import ch.fasrv.fanotes.vault.shareFilesOf
 import java.io.File
 import org.json.JSONObject
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,17 +94,19 @@ class ShareForeignInkTest {
         // The owner is told where the PDF's stays out.
         assertEquals(listOf(SHARE_INK_LEFT_OUT), messages("A/Skript.md"))
         assertEquals(listOf(SHARE_FOLDER_INK_LEFT_OUT), messages("A"))
-        for (root in listOf("A/Skript.pdf", "B/Skript.md", "B/Skript.pdf", "B")) assertEquals("$root is certain", emptyList<String>(), messages(root))
+        assertEquals(listOf(ch.fasrv.fanotes.vault.SHARE_PDF_ALONE), messages("B/Skript.pdf"))
+        for (root in listOf("A/Skript.pdf", "B/Skript.md", "B")) assertEquals("$root is certain", emptyList<String>(), messages(root))
     }
 
     @Test
-    fun inDoubtBothAreSharedAsTheyShowThemselves() {
-        // Nothing says whose it is: both show it, so both links do, without a hint.
+    fun inDoubtOnlyTheNoteTakesTheHandwriting() {
+        // Nothing says whose it is: the note shows it and its link does; the PDF shows none, and its link says so.
         file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "")
         assertEquals("A/Skript.md=Getippt [1, 1]", share("A/Skript.md"))
-        assertEquals("A/Skript.pdf= [1, 1]", share("A/Skript.pdf"))
+        assertEquals("A/Skript.pdf= [0, 0]", share("A/Skript.pdf"))
         assertEquals("A/Skript.md=Getippt [1, 1]", share("A", folder = true))
-        for (root in listOf("A/Skript.md", "A/Skript.pdf", "A")) assertEquals(root, emptyList<String>(), messages(root))
+        for (root in listOf("A/Skript.md", "A")) assertEquals(root, emptyList<String>(), messages(root))
+        assertEquals(listOf(ch.fasrv.fanotes.vault.SHARE_PDF_ALONE), messages("A/Skript.pdf"))
         // The ink line names the note, though its text has changed since.
         file("C/Skript.md").writeText("<!-- fanotes-ink:abc-1 -->\nNeuer Text\n"); pdf("C/Skript.pdf"); ink("C/Skript.famd", "Alter Text", id = "abc-1")
         assertEquals("C/Skript.md=Neuer Text [1, 1]", share("C/Skript.md"))
@@ -143,6 +147,22 @@ class ShareForeignInkTest {
         settle("the update") { server.uploads.size > before }
         assertEquals("A/Skript.md=Getippt [0, 0]", server.uploads.last())
         settle("the hint") { later.shares.value.single().let(::shareCutMessages) == listOf(SHARE_INK_LEFT_OUT) }
+    }
+
+    /** A link of a PDF that was sent with handwriting nobody can place any more: the next update drops it, the link and the files stay. */
+    @Test
+    fun theNextUpdateOfAPdfDropsUnclearHandwriting() {
+        pdf("A/Skript.pdf"); ink("A/Skript.famd", "")
+        assertEquals("alone, it is the PDF's", "A/Skript.pdf= [1, 1]", share("A/Skript.pdf"))
+        val bytes = file("A/Skript.famd").readBytes()
+        file("A/Skript.md").writeText("Getippt\n")
+        val before = server.uploads.size
+        service.noteSaved("A/Skript.pdf")
+        settle("the update") { server.uploads.size > before }
+        assertEquals("A/Skript.pdf= [0, 0]", server.uploads.last())
+        settle("the hint") { messages("A/Skript.pdf") == listOf(ch.fasrv.fanotes.vault.SHARE_PDF_ALONE) }
+        assertFalse(service.shares.value.single().stopped)
+        assertArrayEquals(bytes, file("A/Skript.famd").readBytes())
     }
 
     /** Handwriting made on a PDF arrived before it: it is not the note's, also while nothing tells of the PDF (11.3 step 9). */

@@ -351,6 +351,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (message.value == text) message.value = null
             }
         }
+        // What a sync had announced is here now, or was put off: a page that waited for it is asked again.
+        viewModelScope.launch { sync.map { it.status == ch.fasrv.fanotes.sync.SyncStatus.SYNCING }.distinctUntilChanged().collect { if (!it && treeLoaded) lookAtPdfNames() } }
         viewModelScope.launch {
             sync.map { it.account?.accountId }.distinctUntilChanged().collect { account ->
                 workRequestsAllowed.value = false
@@ -636,6 +638,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         folderColors.value = loaded.second
         lastOwnTreeLoadMs = System.currentTimeMillis()
         treeLoaded = true
+        lookAtPdfNames()
     }
 
     /** The notice about an unreachable vault folder, shown once until a tree loads again. */
@@ -796,7 +799,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 note = read()
             }
             if (note == null) return ReadNote(textOnly(path), InkMissing.TOO_LARGE)
-            return ReadNote(note, if (note.inkTooLarge) InkMissing.TOO_LARGE else if (note.inkPending) InkMissing.PENDING else null)
+            return ReadNote(note, note.inkHeld?.let(InkMissing::of) ?: if (note.inkTooLarge) InkMissing.TOO_LARGE else if (note.inkPending) InkMissing.PENDING else null)
         } catch (error: Exception) {
             // A page that is shown stays when its storage does not answer; a damaged file can no longer be saved to.
             val damaged = error is ch.fasrv.fanotes.famd.FamdCorruptException
@@ -868,8 +871,51 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             session.replace(session.document.copy(strokes = emptyList()))
             canvasToken.value += 1
         }
-        message.value = INK_NOT_LOADED_NOTICE
+        penRefused()
         return true
+    }
+
+    /** A stroke or edit was meant for a page without its handwriting: why it is not taken. */
+    fun penRefused() { unloaded.value?.let { message.value = it.missing.refusal } }
+    fun splitPenRefused() { splitUnloaded.value?.takeIf { it.path == splitPath.value }?.let { message.value = it.missing.refusal } }
+
+    /** "Give the PDF its own name" (FANOTE_FORMAT.md 11.6): a free one, and only after the tap. */
+    fun givePdfItsOwnName(path: String) {
+        viewModelScope.launch {
+            val title = try {
+                withContext(Dispatchers.IO) { graph.store.pdfOwnTitle(path) }
+            } catch (error: Exception) {
+                entryNotChanged(error, "Umbenennen ist fehlgeschlagen.")
+                return@launch
+            }
+            rename(path, title)
+        }
+    }
+
+    /** Whose the `.famd` of a shown PDF is can have changed with any file of its name: the page then shows or loses its handwriting. */
+    private suspend fun lookAtPdfNames() {
+        val beside = ch.fasrv.fanotes.vault.pdfsBesideNotes(flatNotes().map { it.path })
+        suspend fun changed(shown: OpenNote?, waiting: UnloadedNote?): Boolean {
+            val path = waiting?.takeIf { it.kind == NoteKind.PDF && (it.missing.needsOwnName || it.missing == InkMissing.PENDING) }?.path
+                ?: shown?.path?.takeIf { it in beside } ?: return false
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    // A page that shows its handwriting is asked by the files that are here, as its save does.
+                    val held = ch.fasrv.fanotes.vault.pdfInkHeld(graph.vault, path, if (waiting != null) graph.awaitedPaths() else emptyList())
+                    graph.vault.exists(path) && held?.let(InkMissing::of) != waiting?.missing
+                }.getOrDefault(false)
+            }
+        }
+        // Unsaved work stays on the page: its save finds the same answer and puts it into a copy.
+        val main = unloaded.value
+        val note = open.value
+        if (changed(note, main) && unloaded.value === main && open.value === note && !dirty && session.livePoints.isEmpty()) {
+            (main?.path ?: note?.path)?.let { openPath(it, force = true, replacesChangedFile = true) }
+        }
+        val split = splitPath.value
+        val left = splitUnloaded.value?.takeIf { it.path == split }
+        val kept = splitNote
+        if (split != null && changed(kept, left) && splitPath.value == split && splitNote === kept && !splitUnsaved.value && splitSession.livePoints.isEmpty()) reloadSplit(split)
     }
 
     /**
@@ -2716,8 +2762,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 moveReferences(path, next)
             }
             loadTree()
+            keptCopyNotice()?.let { message.value = it }
         }
     }
+
+    /** Names the conflict copy a change kept first (FANOTE_FORMAT.md 11.6), or null. */
+    private fun keptCopyNotice(): String? = graph.store.takeKeptCopies().lastOrNull()?.let {
+        ch.fasrv.fanotes.desk.chromeFormat(ch.fasrv.fanotes.vault.KEPT_COPY_NOTICE, shownEntryName(it)) { text -> ch.fasrv.fanotes.desk.ChromeText.ui(text) }
+    }
+
+    private fun withKeptCopy(said: String): String = keptCopyNotice()?.let { "${ch.fasrv.fanotes.desk.ChromeText.ui(said)} $it" } ?: said
 
     fun refuseNoteDownload() {
         message.value = NOTE_DOWNLOAD_REFUSED
@@ -2815,11 +2869,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val first = done.firstOrNull() ?: return
         val ui = { text: String -> ch.fasrv.fanotes.desk.ChromeText.ui(text) }
         val name = shownEntryName(first.to)
-        val notice = when {
+        val notice = withKeptCopy(when {
             done.size > 1 -> ch.fasrv.fanotes.desk.chromeFormat("{1} Einträge verschoben.", "${done.size}", translate = ui)
             destFolder.isEmpty() -> ch.fasrv.fanotes.desk.chromeFormat("„{1}“ in die oberste Ebene verschoben.", name, translate = ui)
             else -> ch.fasrv.fanotes.desk.chromeFormat("„{1}“ nach „{2}“ verschoben.", name, destFolder.substringAfterLast('/'), translate = ui)
-        }
+        })
         // One that got another name, because its own was taken there, would not come back under its old one.
         if (done.any { it.from.substringAfterLast('/') != it.to.substringAfterLast('/') }) {
             message.value = notice
@@ -2980,8 +3034,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             persistWorkspace()
             if (trashOpen.value) trashItems.value = withContext(Dispatchers.IO) { graph.store.listTrash() }
             if (announce) {
-                undoTrash.value = item
-                message.value = ch.fasrv.fanotes.vault.TRASH_NOTICE
+                val notice = withKeptCopy(ch.fasrv.fanotes.vault.TRASH_NOTICE)
+                if (notice == ch.fasrv.fanotes.vault.TRASH_NOTICE) { undoTrash.value = item; message.value = notice }
+                else offerUndo(notice) { undoTrash.value = item; undoLastTrash() }
             }
         }
         return true
@@ -2996,7 +3051,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             for (path in roots) if (trashNow(path, announce = false)) done += 1 else break
             if (done > 0) {
                 undoTrash.value = null
-                if (done == roots.size) message.value = ch.fasrv.fanotes.desk.bulkTrashNotice(done)
+                if (done == roots.size) message.value = withKeptCopy(ch.fasrv.fanotes.desk.bulkTrashNotice(done))
             }
         }
     }
@@ -7902,7 +7957,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (splitNote == null) {
             // No note takes this work: it does not stay on the page as if it were kept.
             if (splitSession.document.strokes.isNotEmpty()) replaceSplitInk(splitSession.document.copy(strokes = emptyList()))
-            if (splitPath.value != null) message.value = INK_NOT_LOADED_NOTICE
+            splitPenRefused()
             return
         }
         scheduleSplitSave()

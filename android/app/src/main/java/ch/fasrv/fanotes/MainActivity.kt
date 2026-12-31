@@ -3302,7 +3302,7 @@ internal fun SplitPane(
                 TextButton(onClick = { model.closeSplit() }) { Text(ui("Schließen")) }
             }
         }
-        if (unloaded != null) UnloadedBanner(unloaded, model::loadSplitAgain)
+        if (unloaded != null) UnloadedBanner(unloaded, model::loadSplitAgain, { model.givePdfItsOwnName(unloaded.path) })
         Box(Modifier.weight(1f).fillMaxWidth()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -3313,6 +3313,7 @@ internal fun SplitPane(
                     notesSheet = model::splitHasSheet
                     showMarkdown = true
                     onChanged = { model.splitChanged() }
+                    onRefusedPen = model::splitPenRefused
                 }
             },
             update = update@{ view ->
