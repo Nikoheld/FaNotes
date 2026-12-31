@@ -42,6 +42,7 @@ const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 's
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { openNames } = await vite.ssrLoadModule('/src/lib/sync/arriving.ts')
+const { createWebFamdOwners } = await vite.ssrLoadModule('/src/lib/famdOwnerWeb.ts')
 
 /** The names of a disk that takes `Plan`, `plan` and both Unicode forms for one file and keeps the spelling it was made with. */
 class FoldingMap extends Map {
@@ -928,7 +929,7 @@ try {
     const more = (famd, y) => { const { markdown, payload } = parseFamd(famd), { payload: next } = parseFamd(drawnAt(famd, y)); return serializeFamd(markdown, { ...payload, ink: { ...payload.ink, strokes: [...payload.ink.strokes, ...next.ink.strokes] } }) }
     const turned = (value) => Array.isArray(value) ? value.map(turned) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, turned(item)])) : value
     // Drawn on here while the delete waits.
-    const MEANWHILE = { Weitergemalt: more(inkOf('ink-weiter'), 0.4), Weitergemaltzusammen: more(inkOf('ink-zusammen'), 0.4), Weitergemaltdort: more(inkOf('ink-dort'), 0.4) }
+    const MEANWHILE = { Weitergemalt: more(inkOf('ink-weiter'), 0.4), Weitergemaltzusammen: more(inkOf('ink-zusammen'), 0.4), Weitergemaltdort: more(inkOf('ink-dort'), 0.4), Weitergemaltzurueck: more(inkOf('ink-zurueck'), 0.4) }
     // name -> the file here, whether a copy is wanted, and the other file (else new strokes alone).
     const KINDS = {
       Strich: [inkOf('ink-alt'), 1],
@@ -943,6 +944,8 @@ try {
       // The other file is of the same drawing, so the two could be put together: the strokes here before would go without a trace.
       Weitergemaltzusammen: [inkOf('ink-zusammen'), 1, drawnAt(inkOf('ink-zusammen'), 0.9)],
       Weitergemaltdort: [inkOf('ink-dort'), 0, more(MEANWHILE.Weitergemaltdort, 0.9)],
+      // The other device brings back just what it deleted: what was drawn here on top of it stays on the page, and goes to that device.
+      Weitergemaltzurueck: [inkOf('ink-zurueck'), 0, inkOf('ink-zurueck')],
       Statistik: [bare(''), 0],
       // The desktop's board and the tablet write the fields of a stroke in another order.
       Reihenfolge: [inkOf('ink-reihe'), 0, (() => { const { payload } = parseFamd(more(inkOf('ink-reihe'), 0.9)); return serializeFamd('', { ...payload, ink: { ...payload.ink, strokes: turned(payload.ink.strokes) } }) })()],
@@ -963,11 +966,42 @@ try {
       if (copies.length !== wanted) wrong.push(`${name}, ${device}: ${copies.length} copies instead of ${wanted}`)
       if (copies.some((text) => stripFamdPayload(text) !== stripFamdPayload(famd) || (name !== 'Neueres' && JSON.stringify(parseFamd(text).payload.noteLinks ?? []) !== JSON.stringify(parseFamd(famd).payload.noteLinks ?? [])))) wrong.push(`${name}, ${device}: the copy lacks something`)
       if (wanted && MEANWHILE[name] && copies.some((text) => parseFamd(text).payload.ink.strokes.length !== 2)) wrong.push(`${name}, ${device}: a stroke is missing in the copy`)
-      if (host.text(`S/${name}.famd`) !== (next ?? drawnAt(inkOf(`ink-neu-${name}`), 0.9))) wrong.push(`${name}, ${device}: the other file is not there`)
+      if (host.text(`S/${name}.famd`) !== (name === 'Weitergemaltzurueck' ? MEANWHILE[name] : next ?? drawnAt(inkOf(`ink-neu-${name}`), 0.9))) wrong.push(`${name}, ${device}: the other file is not there`)
     }
     assert.deepEqual(wrong, [], 'what waits for its delete is kept beside other handwriting')
     for (const engine of [A, B]) engine.dispose()
   }
+  // The handwriting of a note is here, the note is still on its way, and somebody opens the PDF of that name: it is not the PDF's to show or
+  // to write. `known`: the sync knows the PDF, or it only lies on this disk (just copied there, or attachments are not synced).
+  await Promise.all([true, false].map(async (known) => {
+    const hostA = createHost(`a9${known}`), hostB = createHost(`b9${known}`), name = 'Offen'
+    const A = createEngine(hostA, 'A'), B = createEngine(hostB, 'B')
+    for (const [engine, how] of [[A, 'register'], [B, 'login']]) { engine.archivesAllowed = async () => true; await engine.start(); await engine[how](`open${known}@example.com`, 'korrektes pferd batterie') }
+    if (known) hostA.put(`S/${name}.pdf`, '%PDF-1.4 open')
+    hostA.put('S/Anderes.md', words('Anderes'))
+    for (const engine of [A, B]) await engine.syncNow()
+    if (!known) hostB.put(`S/${name}.pdf`, '%PDF-1.4 open')
+    hostA.put(`S/${name}.md`, `${words(name)}<!-- fanotes-ink:ink-offen -->\n`); hostA.put(`S/${name}.famd`, inkOf('ink-offen', undefined, false))
+    await A.syncNow()
+    const note = gate(), { id } = A.state.files[`S/${name}.md`]
+    hostB.net.hold = (method, route) => (method === 'GET' && route.startsWith(`/files/${id}`) ? note.shut : null)
+    const cycle = B.syncNow()
+    await until(() => hostB.files.has(`S/${name}.famd`) && !hostB.waiting().includes(`${name}.famd`), 'the handwriting is here')
+    assert.equal(hostB.text(`S/${name}.md`), null, 'the note is not')
+    const web = createWebFamdOwners({ files: new Map([[`S/${name}.famd`, { content: hostB.text(`S/${name}.famd`) }]]), assets: new Map([[`S/${name}.pdf`, new Blob(['%PDF-1.4 open'])]]), archiveText: async () => null, pdfArchive: async () => false, createFile: async () => assert.fail('nothing is copied by looking') })
+    web.setArriving(hostB.told.at(-1))
+    const asked = await hostB.ask(`S/${name}.pdf`)
+    assert.deepEqual([hostB.waiting(), asked?.row.show, asked?.row.write, asked?.row.share, asked?.row.rename, asked?.row.convert], [[`${name}.md`], 'none', 'blocked', 'alone', 'copy-then-alone', 'waits'], `known ${known}: the PDF beside a note on its way`)
+    assert.equal(await web.shows(`S/${name}.pdf`), false, 'the web app, too')
+    await assert.rejects(web.beforeChange(`S/${name}.pdf`))
+    assert.equal((await web.info(`S/${name}.pdf`)).withFamd, false)
+    note.open(); await cycle
+    hostB.net.hold = null
+    await usual(hostB, `S/${name}.md`, 'the note has its ink')
+    assert.equal((await hostB.ask(`S/${name}.pdf`)).row.show, 'none')
+    assert.deepEqual(hostB.waiting(), [])
+    for (const engine of [A, B]) engine.dispose()
+  }))
   console.log('check-sync-famd-owner: ok')
 } finally {
   await vite.close()

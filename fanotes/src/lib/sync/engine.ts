@@ -3158,6 +3158,8 @@ export class SyncEngine {
 
   /** Entry id -> path of what the pull still has to bring or remove, for the names a PDF and a text note share (arriving.ts). */
   private readonly comingPaths = new Map<string, string>()
+  /** PDFs on this disk that the sync does not know (attachments are not synced, or it was just put there): somebody can open them all the same. */
+  private otherPdfs: readonly string[] = []
   private toldArriving = ''
   private arrivingTurn: Promise<void> = Promise.resolve()
 
@@ -3165,7 +3167,7 @@ export class SyncEngine {
   private tellArriving(all = true): Promise<void> {
     const turn = this.arrivingTurn.then(async () => {
       if (!this.host?.arriving || !this.vaultId) return
-      const list = all && this.state ? openNames(this.comingPaths.values(), Object.keys(this.state.files)) : []
+      const list = all && this.state ? openNames(this.comingPaths.values(), [...Object.keys(this.state.files), ...this.otherPdfs]) : []
       const told = JSON.stringify([this.vaultId, list])
       if (told === this.toldArriving) return
       // Without this list the app would decide whose handwriting it is on half of the files: a failure ends the pull.
@@ -3193,6 +3195,7 @@ export class SyncEngine {
   private async announceArriving(pending: readonly SyncRemoteEntry[], idIndex: ReadonlyMap<string, string>) {
     if (!this.host?.arriving || !this.keys || !this.state) return
     this.comingPaths.clear()
+    this.otherPdfs = []
     await this.addArriving(pending, idIndex)
   }
 
@@ -3208,6 +3211,14 @@ export class SyncEngine {
       const path = remote === null ? known : this.pathHere(known, remote)
       if (path && this.acceptsPath(path)) this.comingPaths.set(entry.id, path)
       if (known && known !== path) this.comingPaths.set(`${entry.id}\0old`, known)
+    }
+    // A note and handwriting of one name, and no PDF of it that the sync knows: the disk is asked once whether there is one.
+    const coming = [...this.comingPaths.values()], tracked = Object.keys(this.state.files)
+    const pdfOf = (path: string) => `${path.slice(0, path.length - extensionOfName(path).length)}.pdf`
+    const candidates = coming.filter((path) => extensionOfName(path) === '.famd').map(pdfOf)
+    if (candidates.length && openNames(coming, [...tracked, ...candidates]).length > openNames(coming, tracked).length) {
+      const names = this.scanCache?.keys() ?? (await this.host.scan().catch(() => [])).map((file) => file.path)
+      this.otherPdfs = [...names].filter((path) => extensionOfName(path) === '.pdf' && !this.state?.files[path])
     }
     await this.tellArriving()
   }
@@ -4220,6 +4231,13 @@ export class SyncEngine {
         // it (the desktop and Android order the payload's keys differently), also when this device keeps no common
         // version of it: not a conflict, the server's version is taken, no copy.
         localChanged = false
+      } else if (deleteWaits && base && (meta.sha256 === base.sha256 || Boolean(base.contentSha256) && plainIdentity === base.contentSha256)) {
+        // The other device brought back just what it had deleted: it is the version before the strokes that were drawn here meanwhile. They
+        // stay on the page, and the push sends them on top of it.
+        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
+        this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
+        idIndex.set(entry.id, path)
+        return { result: 'noop', path, merged: true }
       } else if (deleteWaits) {
         // It was deleted there and drawn anew. Put together with the version before, what was here before the delete would go without a
         // trace: unless the new one has all of it, this one becomes a conflict copy.

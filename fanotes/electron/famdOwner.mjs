@@ -124,9 +124,12 @@ export const famdHolds = (there, mine, parser) => {
 /** Read, but nobody here knows what is in it: it goes along byte for byte, and nobody writes into it. */
 export const famdClosed = (famd) => Boolean(famd?.damaged || famd?.newer)
 
-/** Whether the question is asked at all: every other note is read and written as ever. */
+/** Names of text notes. */
+export const isNoteName = (name) => NOTE_ORDER.includes(extensionOfName(name))
+
+/** Whether the question is asked at all: every other note is read and written as ever. A text note on its way counts like one that is here. */
 export const ownerAsked = ({ notes, pdf, famd, pending = [] }) => (
-  notes.length > 0 && (pdf !== null || saysPdf(famd) || famdClosed(famd) || pending.some((name) => extensionOfName(name) === '.pdf'))
+  (notes.length > 0 || pending.some(isNoteName)) && (pdf !== null || saysPdf(famd) || famdClosed(famd) || pending.some((name) => extensionOfName(name) === '.pdf'))
 )
 
 const outcomeOf = ({ owner, noteSide }, { pdf, notes, famd, unreadable = [] }, contradicts) => {

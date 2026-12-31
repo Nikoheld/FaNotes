@@ -8,6 +8,7 @@ export type OwnerAnswer = { owner: 'note' | 'pdf' | 'unclear'; note?: string; no
 export type FileRule = 'with-famd' | 'alone' | 'copy-then-with-famd' | 'copy-then-alone' | 'waits' | 'refused'
 export type OwnerRow = { show: 'famd' | 'record' | 'none'; writeText?: 'md+famd' | 'md'; write: 'famd' | 'copy-then-famd' | 'blocked' | 'refused' } & Record<'rename' | 'move' | 'delete' | 'trash' | 'duplicate' | 'convert' | 'import' | 'share', FileRule>
 export declare const extensionOfName: (path: string) => string
+export declare const isNoteName: (name: string) => boolean
 export declare const nameKey: (path: string) => string
 export declare const typedText: (text: string) => string
 export declare const famdFacts: (text: string, payload: unknown, damaged?: boolean) => FamdFacts

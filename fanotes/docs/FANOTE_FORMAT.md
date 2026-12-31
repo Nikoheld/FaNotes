@@ -1618,10 +1618,12 @@ or mark on it. Up to 2026.12.2-beta.8 the desktop wrote it on opening, also into
 file is unclear beside the PDF: the note shows its ink and goes on writing, one copy is kept, and once the PDF has its own
 name the file is the note's again.
 
-**While a sync runs**, the names it has listed and not yet written (`X.md`, `X.markdown`, `X.famd`, `X.pdf`, also large files that
-come last) count as pending, from before its first write. A name leaves the list once its file is written, and at the end
-of that sync in any case, so a file that was put off, skipped or refused blocks nothing. After a restart only a missing
-`X.pdf` still counts. Handwriting that is shown already stays visible.
+**While a sync runs**, the names it has listed and not yet written (`X.md`, `X.markdown`, `X.famd`, `X.pdf`, also large
+files that come last) count as pending, from before its first write. A note on its way counts like one that is here: a PDF
+of its name that is opened meanwhile neither shows nor takes handwriting (`unclear`), also a PDF that only lies on this disk
+and is not synced. A name leaves the list once its file is written, and at the end of that sync in any case, so a file that
+was put off, skipped or refused blocks nothing. After a restart only a missing `X.pdf` still counts. Handwriting that is
+shown already stays visible.
 
 **A delete of `X.famd` from another device** takes the file only where it is certainly the note's (11.3, asked with the files that
 are here before the first delete is applied), or where `X.pdf` goes too. Up to 2026.12.2-beta.8 trashing, renaming or moving `X.md`
@@ -1654,7 +1656,9 @@ took the handwriting of the PDF along, also after typing had written the note's 
     new one has all of it (`famdHolds` in `electron/famdOwner.mjs`): typed text, strokes, text boxes, highlights, links (whatever
     the order of their fields) and the app's own lines, which for a drawing of the web app, a picture or a worksheet are all that names it. The path a link starts from does not
     count. In doubt, and for a damaged or newer file, there is a copy. The two are
-    never merged: strokes drawn here while the delete waits go into that copy together with those from before it.
+    never merged: strokes drawn here while the delete waits go into that copy together with those from before it. Only where the new
+    one is certainly what this device had at the last sync (the same hash, without the page statistics) was the delete just taken
+    back: the file here stays with its new strokes, without a copy, and is sent on top of it.
 11. An app that ends at any moment decides the same after its next start. All that the decision needs is in the saved state before
     the cursor moves past the entry it came from: the hash of the PDF (`oldInk`) as soon as `X.pdf` is gone or has other content
     while `X.famd` is still here, not only when another PDF arrives; and that a file is certainly the note's (`noteInk`, by its
