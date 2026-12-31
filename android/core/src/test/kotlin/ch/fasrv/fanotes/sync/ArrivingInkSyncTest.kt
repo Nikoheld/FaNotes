@@ -1,10 +1,12 @@
 package ch.fasrv.fanotes.sync
 
+import ch.fasrv.fanotes.famd.canonicalSyncBytes
 import ch.fasrv.fanotes.famd.emptyFamdPayload
 import ch.fasrv.fanotes.famd.parseFamd
 import ch.fasrv.fanotes.famd.serializeFamd
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.vault.NoteStore
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -345,6 +347,205 @@ class ArrivingInkSyncTest {
             assertEquals(if (more) listOf("s1", "s2") else listOf("t1"), w.a.strokes("X.famd"))
             assertEquals(if (more) emptyList() else listOf(listOf("s1")), w.a.files().filter { "(Konflikt " in it }.map { w.a.strokes(it) })
         }
+    }
+
+    /** Point 10, whatever the waiting file is made of: the cases of check-sync-famd-owner.mjs. No copy where the other file has all of it. */
+    @Test
+    fun waitingHandwritingOfAnyKindIsKept() {
+        fun payload(vararg fields: Pair<String, String>) = emptyFamdPayload("2026-12-28T08:00:00.000Z").also { for ((field, json) in fields) it.fields[field] = parseJson(json) }
+        fun famd(text: String, vararg fields: Pair<String, String>) = serializeFamd(text, payload(*fields)).encodeToByteArray()
+        fun link(from: String) = "noteLinks" to """[{"id":"l1","sourcePath":"$from","targetPath":"Other.md","page":1,"x":0.2,"y":0.3,"style":"arrow"}]"""
+        val box = "textFields" to """[{"id":"b1","page":1,"x":0.1,"y":0.1,"width":0.3,"fontSize":16,"text":"box","updatedAt":5}]"""
+        val line = "<!-- fanotes-ink:ink-w -->\n"
+        val sheet = "<!-- fanotes-worksheet:sheet-1 -->\n"
+        val mark = "<!-- fanotes-pdf-marks-v1\n[{\"id\":\"m1\",\"page\":1,\"quote\":\"core\",\"kind\":\"highlight\"}]\n-->\n"
+        val drawn = "ink" to parseFamd(ink("t1").decodeToString()).payload!!.obj("ink")!!.stringify()
+        val newer = famd("", box).decodeToString().replace(Regex("fanotes-famd(:|-)v[12]"), "fanotes-famd$1v3").encodeToByteArray()
+        // The file that waits, whether a copy is wanted, and the other file (else new strokes alone).
+        val cases = mapOf(
+            "a stroke" to Triple(ink("s1"), true, null),
+            "the web app's line alone" to Triple(line.toByteArray(), true, null),
+            "its line and an empty page" to Triple(famd(line), true, null),
+            "a worksheet" to Triple(famd(sheet), true, null),
+            "a link" to Triple(famd("", link("X.pdf")), true, null),
+            "a highlight" to Triple(famd(mark), true, null),
+            "a text box" to Triple(famd("", box), true, null),
+            "a newer file" to Triple(newer, true, null),
+            "nothing" to Triple(famd(""), false, null),
+            "all of it, written otherwise" to Triple(famd(line + sheet + mark, link("X.pdf"), box), false, famd("<!--fanotes-ink:ink-w-->\n$mark\n$sheet", drawn, link("Y.pdf"), box)),
+            "a drawing without its line" to Triple(ink("s1"), false, serializeFamd("More words", parseFamd(ink("s1", "s2").decodeToString()).payload!!).encodeToByteArray()),
+        )
+        for ((what, case) in cases) {
+            val (waiting, wanted, next) = case
+            val w = World("X.pdf" to pdf(), "X.famd" to waiting, "X.md" to note)
+            w.gone("X.md", "X.famd")
+            w.b.sync()
+            w.a.sync()
+            assertTrue(w.a.bytes("X.famd").contentEquals(waiting), what)
+            val other = next ?: ink("t1")
+            w.b.put("X.famd", other)
+            w.b.sync()
+            w.a.sync()
+            assertTrue(w.a.bytes("X.famd").contentEquals(other), what)
+            val copies = w.a.files().filter { "(Konflikt " in it }
+            assertEquals(if (wanted) 1 else 0, copies.size, what)
+            if (wanted) assertTrue(w.a.bytes(copies.single()).contentEquals(canonicalSyncBytes("X.famd", waiting)), what)
+        }
+    }
+
+    /** Points 7 and 11: sent again, and the app ends before the server has it. Then another PDF comes. */
+    @Test
+    fun anEndBeforeTheSendingIsConfirmedLeavesNothingOnAnotherPdf() {
+        var end = 1
+        while (true) {
+            val w = pdfAndNote()
+            w.a.inkWaitMs = 0
+            w.gone("X.md", "X.famd")
+            w.b.sync()
+            w.a.endAfter = end
+            w.a.trySync()
+            val ended = w.a.endAfter <= 0
+            w.b.put("X.pdf", pdf("another"))
+            w.b.sync()
+            w.a.restart()
+            w.settle()
+            assertEquals(null, w.a.strokes("X.famd"), "ended after $end")
+            assertEquals(listOf("s1"), w.a.strokes(w.a.copy()), "ended after $end")
+            if (!ended) break
+            end += 1
+        }
+        assertTrue(end > 3, "$end")
+    }
+
+    /** The same while nothing this device sends arrives, with or without a new start between: the record with no hash stays. */
+    @Test
+    fun handwritingThatCouldNotBeSentLeavesNothingOnAnotherPdf() {
+        for (restart in listOf(false, true)) for (changed in listOf(false, true)) {
+            val what = "restart $restart, changed $changed"
+            val w = pdfAndNote()
+            w.a.inkWaitMs = 0
+            w.a.onlyReads = true
+            // Changed here before the delete was heard of: no content is remembered for it, and an empty hash says none.
+            if (changed) w.a.put("X.famd", ink("s1", "s2"))
+            val had = if (changed) listOf("s1", "s2") else listOf("s1")
+            w.gone("X.md", "X.famd")
+            w.b.sync()
+            fun pull() { w.a.trySync(); if (restart) w.a.restart() }
+            repeat(3) { pull() }
+            assertEquals(had, w.a.strokes("X.famd"), what)
+            w.b.put("X.pdf", pdf("another"))
+            w.b.sync()
+            repeat(2) { pull() }
+            if (changed) {
+                // An edit stays, as after any delete, until it is deleted once more.
+                assertEquals(had, w.a.strokes("X.famd"), what)
+                val old = (parseJson(w.a.written().state) as JsonValue.Obj).obj("oldInk")?.obj("X.famd")
+                assertEquals(sha256Hex(pdf()), old?.string("pdf"), what)
+                assertTrue(old?.string("content").orEmpty().isNotEmpty(), what)
+            } else {
+                assertEquals(null, w.a.strokes("X.famd"), what)
+                assertEquals(had, w.a.strokes(w.a.copy()), what)
+            }
+            w.a.onlyReads = false
+            w.settle()
+            assertEquals(w.a.visible(), w.b.visible(), what)
+        }
+    }
+
+    /** The state that is saved right when the other PDF is known says what the handwriting was, before anything is read from the disk. */
+    @Test
+    fun theHeldContentIsKnownWithoutALook() {
+        val files = hashMapOf("X.pdf" to LocalBase("p", 1, "one", 1, 0), "X.famd" to LocalBase("i", 2, "", 1, 0))
+        fun saved(held: Boolean) = InkMemory().also { if (held) it.held["X.famd"] = SentAgain("drawn") }
+        for ((held, content) in listOf(true to "drawn", false to "")) {
+            files["X.pdf"] = LocalBase("p", 1, "one", 1, 0)
+            val known = saved(held)
+            val ink = ArrivingInk(object : InkAccess {
+                override val table get() = files
+                override val memory get() = known
+                override fun now() = 1L
+                override fun takenHere(path: String) = false
+                override fun busy(path: String) = false
+                override suspend fun scan() = error("no look at the disk")
+                override suspend fun read(path: String) = error("no look at the disk")
+                override suspend fun look(path: String) = error("no look at the disk")
+                override fun metaOf(entry: SyncRemoteEntry) = null
+                override suspend fun writeNew(path: String, bytes: ByteArray) = false
+                override suspend fun takeAway(path: String, sha256: String, keep: Boolean) = false
+                override suspend fun save() = Unit
+                override fun log(text: String, word: String, path: String) = Unit
+            })
+            ink.remember()
+            files["X.pdf"] = LocalBase("p", 3, "another", 1, 0)
+            ink.remember()
+            assertEquals(OldInk("one", content, 1L), known.old["X.famd"])
+        }
+    }
+
+    /** Point 14: an archive that goes with the same pull keeps nothing, also while it is open and goes later. */
+    @Test
+    fun anArchiveThatGoesTooIsNoPlaceForTheHandwriting() {
+        val folder = Files.createDirectories(temp.resolve(unique("archive")))
+        val made = ch.fasrv.fanotes.vault.DirectoryVault(folder).also { it.write("X.pdf", pdf()); it.write("X.famd", ink("s1")) }
+        ch.fasrv.fanotes.vault.FanoteMigration(made, Files.createDirectories(temp.resolve(unique("work"))).toFile(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.2", "android"), busyWaitMs = 0).run()
+        for (open in listOf(false, true)) {
+            val w = pdfAndNote()
+            w.b.convertAccount()
+            kotlinx.coroutines.runBlocking { w.a.engine.recheckFanoteState() }
+            w.b.put("X.fanote", made.read("X.fanote")!!)
+            w.settle()
+            assertTrue(w.a.bytes("X.fanote") != null && w.a.strokes("X.famd") == listOf("s1"))
+            if (open) w.a.busy = setOf("X.fanote")
+            w.gone("X.pdf", "X.famd", "X.fanote")
+            w.b.sync()
+            w.a.sync()
+            w.a.busy = emptySet()
+            w.settle()
+            assertEquals(listOf("X.md"), w.a.visible(), "open $open")
+            assertEquals(listOf(listOf("s1")), w.a.trashed(), "open $open")
+        }
+    }
+
+    /** The side pages of a PDF renamed elsewhere are here under its new name; of a deleted one they go into the trash. */
+    @Test
+    fun sidePagesOfARenamedPdfLeaveNothingInTheTrash() {
+        fun side(name: String) = ".fanotes/pdf-side/$name.pdf.famd"
+        for (renamed in listOf(true, false)) {
+            val w = World("X.pdf" to pdf(), side("X") to ink("q1", layout = false))
+            if (renamed) for ((from, to) in listOf("X.pdf" to "Y.pdf", side("X") to side("Y"))) w.b.vault.move(from, to)
+            if (renamed) w.b.engine.goneHere(listOf("X.pdf", side("X"))) else w.gone("X.pdf", side("X"))
+            w.b.engine.notifyLocalChange()
+            w.settle()
+            assertEquals(null, w.a.bytes(side("X")))
+            assertEquals(if (renamed) listOf("q1") else null, w.a.strokes(side("Y")))
+            assertEquals(if (renamed) emptyList() else listOf(listOf("q1")), w.a.trashed(), "renamed $renamed")
+        }
+    }
+
+    /** Point 13 at the place of point 10: without room for the copy only this file waits, untouched. */
+    @Test
+    fun noRoomForTheCopyHoldsBackOnlyThatFile() {
+        val w = pdfAndNote()
+        w.gone("X.md", "X.famd")
+        w.b.sync()
+        w.a.sync()
+        w.b.put("X.famd", ink("t1"))
+        w.b.put("Other.md", note)
+        w.b.sync()
+        w.a.full = { "(Konflikt " in it }
+        w.a.put("Mine.md", note)
+        for (restart in listOf(false, true)) {
+            if (restart) w.a.restart()
+            w.a.sync()
+            w.b.sync()
+            assertEquals(listOf("Mine.md", "Other.md", "X.famd", "X.pdf"), w.a.visible())
+            assertEquals(listOf("s1"), w.a.strokes("X.famd"))
+            assertTrue("Mine.md" in w.b.visible())
+        }
+        w.a.full = { false }
+        w.settle()
+        assertEquals(listOf("t1"), w.a.strokes("X.famd"))
+        assertEquals(listOf("s1"), w.a.strokes(w.a.copy()))
     }
 
     /** Point 12, on a disk that tells the two spellings apart. */

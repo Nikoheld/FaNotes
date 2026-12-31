@@ -2480,8 +2480,15 @@ class SyncEngine(
                 }
                 // Drawn elsewhere on the emptied PDF while the handwriting deleted there still waits here: that one is kept beside it.
                 if (local != null && changedLocal == null && path.endsWith(".famd", ignoreCase = true) &&
-                    table.skipped.any { it.id == entry.id && it.deleted } && !holdsInk(plain, local.bytes)
-                ) arriving.setAside(path, inkHere(path, local, table))
+                    table.skipped.any { it.id == entry.id && it.deleted } && !ch.fasrv.fanotes.vault.famdHolds(plain, local.bytes)
+                ) try {
+                    arriving.setAside(path, inkHere(path, local, table))
+                } catch (error: Exception) {
+                    // No room for the copy: the one that waits stays as it is, only this file is tried again.
+                    if (error !is LocalVaultIoFailure && error !is java.io.IOException) throw error
+                    arriving.putOff(path)
+                    return ApplyResult("deferred", path)
+                }
                 // A blank version over this device's unchanged note is the other device's deliberate clear (the server
                 // takes a blank upload only with the clear flag). It applies without a conflict copy; the old version
                 // goes to this device's trash first, so it stays recoverable. A note edited here as well keeps its copy.

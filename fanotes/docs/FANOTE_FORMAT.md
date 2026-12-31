@@ -1673,7 +1673,8 @@ took the handwriting of the PDF along, also after typing had written the note's 
 2. Else, `X.pdf` is here or on its way, and the file is the PDF's or unclear: it stays, and the delete waits for a minute. With an
    archive of the PDF beside it, it waits as long as `X.pdf` stays and is not sent back.
 3. After that minute the file is sent again, on top of the delete. A hash of its content, without the page statistics, is
-   remembered in the sync state (`heldInk`).
+   remembered in the sync state (`heldInk`). Until the server has it, its record there has no hash (`sha256: ''`) and the revision of
+   the delete. Such a record is not forgotten when the state is compared with the server.
 4. The delete of `X.pdf` comes later still: a remembered file that has the same content and is the PDF's goes too, here and on the
    server. Changed since, it stays.
 5. A file changed here since the last sync stays in any case, as after any delete.
@@ -1688,12 +1689,16 @@ took the handwriting of the PDF along, also after typing had written the note's 
 8. This is decided when all files of the pull are here, and asked again right before the file is sent again. As long as a new version
    of `X.pdf` is listed and not here, the delete waits, however long that takes.
 9. A PDF that was only saved again, with no delete of `X.famd`, changes nothing.
-10. Another `X.famd` that arrives while a delete still waits replaces the one that stayed, which is kept as a copy first if
-    its strokes are not in the new one.
+10. Another `X.famd` that arrives while a delete still waits replaces the one that stayed, which is kept as a copy first unless the
+    new one has all of it (`famdHolds` in `electron/famdOwner.mjs`): typed text, strokes, text boxes, highlights, links and the app's own
+    lines, which for a drawing of the web app, a picture or a worksheet are all that names it. The path a link starts from does not
+    count. In doubt, and for a damaged or newer file, there is a copy.
 11. An app that ends at any moment decides the same after its next start. All that the decision needs is in the saved state before
     the cursor moves past the entry it came from: the hash of the PDF (`oldInk`) as soon as `X.pdf` is gone or has other content
     while `X.famd` is still here, not only when another PDF arrives; and that a file is certainly the note's (`noteInk`, by its
-    SHA-256) before the first delete of the pull is applied. While `X.pdf` is gone and `X.famd` is here, the entry does not expire.
+    SHA-256) before the first delete of the pull is applied. An empty hash is never an answer: for a file that waits to be sent
+    again, `heldInk` says its content. Where that is missing too (changed here, deleted elsewhere, app started again), the entry in
+    `oldInk` is written with an empty `content`, which is read from the disk at the next look. While `X.pdf` is gone and `X.famd` is here, the entry does not expire.
 12. Another spelling of the same name (`plan.pdf` and `Plan.pdf`, or the two Unicode forms) is decided by the PDF. The same content:
     the PDF was only renamed. The old `plan.famd` goes once the new `Plan.famd` holds the same strokes or more; else it becomes a
     conflict copy first. Other content: point 7. Were both PDFs there before, they are two documents, and each delete applies to

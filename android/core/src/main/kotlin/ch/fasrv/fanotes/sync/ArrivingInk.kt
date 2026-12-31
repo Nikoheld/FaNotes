@@ -2,7 +2,6 @@ package ch.fasrv.fanotes.sync
 
 import ch.fasrv.fanotes.famd.canonicalSyncBytes
 import ch.fasrv.fanotes.famd.identitySyncBytes
-import ch.fasrv.fanotes.famd.parseFamd
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
 import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
 import ch.fasrv.fanotes.fanote.FanoteKind
@@ -12,14 +11,17 @@ import ch.fasrv.fanotes.json.jsonBool
 import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.vault.FamdSide
+import ch.fasrv.fanotes.vault.PDF_SIDE_ROOT
 import ch.fasrv.fanotes.vault.VaultEntry
 import ch.fasrv.fanotes.vault.VaultIo
+import ch.fasrv.fanotes.vault.famdHolds
 import ch.fasrv.fanotes.vault.famdName
 import ch.fasrv.fanotes.vault.famdHoldsSomething
 import ch.fasrv.fanotes.vault.nameKey
 
 private const val FAMD = ".famd"
 private const val PDF = ".pdf"
+private const val SIDE = "$PDF_SIDE_ROOT/"
 
 /** How long another PDF of the same name is told from the one that handwriting lay beside. Later it is one that was saved again. */
 private const val OLD_INK_MS = 7L * 24 * 60 * 60 * 1000
@@ -169,36 +171,45 @@ internal class ArrivingInk(private val engine: InkAccess) {
     fun remember() {
         val memory = engine.memory
         val files = engine.table
-        if (pairsOf !== memory) { pairs.clear(); parted.clear(); pairsOf = memory }
+        val learning = pairsOf !== memory
+        if (learning) { pairs.clear(); parted.clear(); pairsOf = memory }
         val pdfs = HashMap<String, String>()
         for ((path, base) in files) if (base.sha256.isNotEmpty() && path.endsWith(PDF, ignoreCase = true)) pdfs[path.dropLast(PDF.length) + FAMD] = base.sha256
         // One whose PDF is gone waits for its own delete, however long that takes.
         memory.old.entries.removeAll { (ink, old) -> engine.now() - old.at > OLD_INK_MS && (ink !in files || ink in pdfs) }
-        fun content(ink: String) = files[ink]?.let { it.contentSha256.ifEmpty { it.sha256 } }?.takeIf { it.isNotEmpty() }
+        // Sent again and not confirmed yet: the table has no hash of it, the note of the sending has.
+        fun content(ink: String) = files[ink]?.let { base -> base.contentSha256.ifEmpty { base.sha256 } }.orEmpty().ifEmpty { memory.held[ink]?.content.orEmpty() }.ifEmpty { pairs[ink]?.content }
         for ((ink, before) in pairs) {
             if (if (ink in pdfs) pdfs[ink] == before.pdf else ink !in files) continue
-            val was = content(ink) ?: before.content ?: continue
+            // Changed here and deleted elsewhere, and the app started again since: its content is read from the disk ([lookAtPdfs]).
+            // Until then the entry has none, which is the content of no file, and the state still says which PDF it was.
+            val was = content(ink) ?: if (ink in files) "" else continue
             // Of several PDFs one after the other, the first is the one it was made on.
-            if (memory.old[ink]?.content == was) continue
+            if (memory.old[ink]?.let { was.isEmpty() || it.content == was } == true) continue
             val own = ink !in pdfs && key(ink).let { name -> pairs.keys.any { it != ink && it in pdfs && key(it) == name } }
             memory.old[ink] = OldInk(before.pdf, was, engine.now(), own)
             parted += ink
         }
         pairs.keys.removeAll { it !in pdfs && it !in files }
-        for ((ink, pdf) in pdfs) if (pairs[ink]?.let { it.pdf == pdf && (content(ink) ?: it.content) == it.content } != true) pairs[ink] = PdfPair(pdf, content(ink) ?: pairs[ink]?.content)
+        for ((ink, pdf) in pdfs) content(ink).let { now -> if (pairs[ink]?.let { it.pdf == pdf && it.content == now } != true) pairs[ink] = PdfPair(pdf, now) }
+        if (learning) for ((ink, old) in memory.old) if (old.content.isEmpty()) parted += ink
         memory.note.keys.removeAll { it !in files }
     }
 
     /** The same, and strokes that are not sent yet were drawn on the PDF before this one as well. */
     private suspend fun lookAtPdfs() {
         remember()
+        val unread = ArrayList<String>()
         for (ink in parted.toList()) {
             parted -= ink
             val old = engine.memory.old[ink] ?: continue
             if (ink !in engine.table) continue
-            val local = tried { engine.look(ink) } ?: continue
+            val local = tried { engine.look(ink) }
+            // Its content is not known at all: it is read as soon as that is possible.
+            if (local == null) { if (old.content.isEmpty()) unread += ink; continue }
             engine.memory.old[ink] = old.copy(content = local.content)
         }
+        parted += unread
     }
 
     /** Before the first file goes: what the whole list says about handwriting whose delete comes in another pull than that of its note or PDF. */
@@ -331,7 +342,7 @@ internal class ArrivingInk(private val engine: InkAccess) {
     private suspend fun respelledHolds(ink: String, local: InkHere): Boolean? {
         val other = spellings(ink).firstOrNull() ?: return null
         val there = tried { engine.look(other) } ?: return null
-        return there.content == local.content || holdsInk(there.bytes, local.bytes)
+        return there.content == local.content || famdHolds(there.bytes, local.bytes)
     }
 
     /** On a disk that takes both spellings for one name, both are one file: it is listed once. */
@@ -344,13 +355,15 @@ internal class ArrivingInk(private val engine: InkAccess) {
 
     /** The same handwriting is certainly kept in another file here: under the new name of its PDF, in an archive, or as a copy. */
     private suspend fun elsewhere(ink: String, content: String, anyArchive: Boolean = false): Boolean {
+        // The side pages of a PDF lie in a folder of their own, also under its new name.
+        val side = ink.startsWith(SIDE)
         for ((path, base) in engine.table) {
-            if (path == ink || base.contentSha256.ifEmpty { base.sha256 } != content || end(path) != FAMD || path.startsWith(".fanotes/")) continue
+            if (path == ink || base.contentSha256.ifEmpty { base.sha256 } != content || end(path) != FAMD || path.startsWith(if (side) SIDE else ".fanotes/") != side) continue
             if (engine.takenHere(path) || path in goes) continue
             if (tried { engine.look(path) }?.content == content) return true
         }
         for (path in archivesOf(ink)) {
-            if (path !in engine.table) continue
+            if (path !in engine.table || path in goes || engine.takenHere(path)) continue
             val same = tried {
                 openFanote(engine.read(path)).use { archive ->
                     (anyArchive || archive.kind == FanoteKind.PDF) && ENTRY_NOTE_FAMD in archive.names &&
@@ -484,23 +497,6 @@ internal class ArrivingInk(private val engine: InkAccess) {
         orElse()
     }
 }
-
-/** Whether [other] has every stroke of [ink], its boxes and its words. In doubt it does not. */
-internal fun holdsInk(other: ByteArray, ink: ByteArray): Boolean = try {
-    val there = parseFamd(other.decodeToString())
-    val mine = parseFamd(ink.decodeToString())
-    fun marks(list: JsonValue.Arr?) = list?.items.orEmpty().map { stable(it) }
-    val drawing = mine.payload?.obj("ink")
-    // Strokes under a folded section are not looked for one by one.
-    val folded = drawing?.fields.orEmpty().any { (name, value) -> name in FOLDED && value !is JsonValue.Null && (value as? JsonValue.Arr)?.items?.isEmpty() != true }
-    val known = HashSet(marks(there.payload?.obj("ink")?.array("strokes")) + marks(there.payload?.array("textFields")) + marks(there.payload?.array("annotations")))
-    !folded && (marks(drawing?.array("strokes")) + marks(mine.payload?.array("textFields")) + marks(mine.payload?.array("annotations"))).all { it in known } &&
-        ch.fasrv.fanotes.vault.typedText(mine.markdown) in ch.fasrv.fanotes.vault.typedText(there.markdown)
-} catch (_: Exception) {
-    false
-}
-
-private val FOLDED = setOf("sections", "hidden", "ink", "figurePaths", "points")
 
 /** The files of one name as a folder of their own, for a question that only reads. */
 private class FewFiles(private val files: Map<String, ByteArray>) : VaultIo {

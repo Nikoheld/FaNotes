@@ -189,8 +189,10 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     /** Runs once, while the next file is being fetched. */
     @Volatile var duringDownload: (() -> Unit)? = null
     private val http = OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") })
+    /** Whatever this device sends of its files does not arrive. */
+    @Volatile var onlyReads = false
     private val counting = object : SyncTransport {
-        private fun count(request: SyncHttpRequest) { if (request.method == "PUT" && "/files/" in request.url) uploads.incrementAndGet(); if (request.method == "GET" && "/files/" in request.url) { downloads.incrementAndGet(); duringDownload?.let { duringDownload = null; it() } } }
+        private fun count(request: SyncHttpRequest) { if (onlyReads && request.method != "GET" && "/files" in request.url) throw java.io.IOException("only reading"); if (request.method == "PUT" && "/files/" in request.url) uploads.incrementAndGet(); if (request.method == "GET" && "/files/" in request.url) { downloads.incrementAndGet(); duringDownload?.let { duringDownload = null; it() } } }
         override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse { alive(); count(request); return http.execute(request) }
         override suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse { alive(); count(request); return http.executeTo(request, open) }
     }
@@ -208,6 +210,8 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     private inline fun <T> change(block: () -> T): T { alive(); return block().also { changes += 1; endAfter -= 1 } }
     /** Files that cannot be taken away now. */
     @Volatile var stuck: Set<String> = emptySet()
+    /** Files there is no room for now. */
+    @Volatile var full: (String) -> Boolean = { false }
     /** How long a delete of a PDF's handwriting waits; null: as in the apps. */
     var inkWaitMs: Long? = null
         set(value) { field = value; value?.let { engine.inkDeleteWaitMs = it } }
@@ -235,6 +239,7 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
         override suspend fun scan(): List<SyncScanEntry> = alive().let { vault }.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }.also { afterScan?.invoke() }
         override suspend fun read(path: String): ByteArray { alive(); reads += path; return vault.read(path) ?: throw NoSuchElementException(path) }
         override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
+            if (full(path)) throw java.io.IOException("No space left on device")
             change { vault.write(path, bytes) }
             return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }

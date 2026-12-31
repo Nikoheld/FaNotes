@@ -198,6 +198,47 @@ private fun factsOf(bytes: ByteArray): FamdFacts {
     )
 }
 
+/** The app's own lines, without the way they are spaced. */
+private fun appLines(text: String) = HIDDEN_COMMENT.findAll(text).map { it.value.filterNot(Char::isWhitespace) }.toList()
+
+/** What somebody set on the pages, beside the strokes. */
+private val MARK_LISTS = listOf("textFields", "annotations", "noteLinks")
+
+/** The items of a list as they are compared. Where a link starts is the file it is in: the app writes that anew after a rename. */
+private fun markKeys(list: String, items: JsonValue?): List<String> = (items as? JsonValue.Arr)?.items.orEmpty().map { item ->
+    "$list:" + ch.fasrv.fanotes.sync.stable(if (list == "noteLinks" && item is JsonValue.Obj) JsonValue.Obj(LinkedHashMap(item.fields - "sourcePath")) else item)
+}
+
+/**
+ * Whether [there] has all that makes up the marks of [mine], and its typed text: only then may it take the place of [mine] without a
+ * copy. The same as `famdHolds` in the desktop's famdOwner.mjs. In doubt it does not: strokes under a folded section are not looked
+ * for one by one, and in a damaged or newer file nobody can look.
+ */
+internal fun famdHolds(there: ByteArray, mine: ByteArray): Boolean = try {
+    if (there.contentEquals(mine)) true
+    else {
+        val other = factsOf(there)
+        val own = factsOf(mine)
+        val payload = ch.fasrv.fanotes.famd.parseFamd(mine.decodeToString()).payload
+        val ink = payload?.obj("ink")
+        val folded = ink != null && ch.fasrv.fanotes.famd.inkHasMarks(JsonValue.Obj(LinkedHashMap(ink.fields - "strokes")))
+        if (other.damaged || other.newer || own.damaged || own.newer || folded) false
+        else {
+            val theirs = ch.fasrv.fanotes.famd.parseFamd(there.decodeToString()).payload
+            fun marks(of: JsonValue.Obj?) = markKeys("strokes", of?.obj("ink")?.get("strokes")) + MARK_LISTS.flatMap { markKeys(it, of?.get(it)) }
+            val known = (marks(theirs) + appLines(other.text)).toSet()
+            // A drawing that is in this very file was compared stroke by stroke. Of any other, the line is all there is of it here.
+            val drawings = other.ids + listOfNotNull(ink?.string("id")?.takeIf { ink.array("strokes")?.items?.isNotEmpty() == true })
+            marks(payload).all { it in known } &&
+                inkLines(own.text).all { it in drawings } &&
+                appLines(own.text).all { it.startsWith("<!--fanotes-ink:") || it in known } &&
+                typedText(own.text) in typedText(other.text)
+        }
+    }
+} catch (_: Exception) {
+    false
+}
+
 /** Marks or typed words, or nobody can tell: what a person may miss when the `.famd` [bytes] is gone. */
 internal fun famdHoldsSomething(bytes: ByteArray): Boolean = try {
     // A line that names a drawing counts too, as on the computer: the strokes can be beside the file.
