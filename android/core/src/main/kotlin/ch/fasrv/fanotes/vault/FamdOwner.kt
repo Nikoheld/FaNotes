@@ -2,13 +2,16 @@ package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.FAMD_EXTENSION
 import ch.fasrv.fanotes.famd.documentHasMarks
+import ch.fasrv.fanotes.famd.newerPayloadIndex
 import ch.fasrv.fanotes.famd.noteInkId
 import ch.fasrv.fanotes.famd.readFamdForEdit
 import ch.fasrv.fanotes.famd.stripFamdPayload
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
 import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
 import ch.fasrv.fanotes.fanote.FanoteKind
+import ch.fasrv.fanotes.json.JsonLimitException
 import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.parseJson
 
 /*
  * Whose `X.famd` is when a PDF and a text note have one name (FANOTE_FORMAT.md 11.3). The PDF gets the file only on
@@ -42,30 +45,59 @@ internal class FamdName(
     val awaited: Boolean,
     val pdfAwaited: Boolean,
     val answer: FamdOwner,
-    /** The `.famd` holds handwriting, boxes, highlights, annotations, links or pasted pictures. */
+    /** The `.famd` holds handwriting, boxes, highlights, annotations, links or pasted pictures. A damaged one counts as holding them. */
     val holdsMarks: Boolean,
+    /** The `.famd` was read and names a payload that cannot be understood: nobody writes into it, and it is not sent. */
+    val damaged: Boolean = false,
+    /** The text note that claims the `.famd`, whatever the answer is. */
+    val claim: String? = null,
+    /** A note claims the `.famd`, and it says as well that it was made on the PDF, which is here or on its way (step 3). */
+    val contradicts: Boolean = false,
+    /** The `.famd` is of a format this version does not know: nobody writes it anew, converts or sends it. */
+    val newer: Boolean = false,
+    /** The `.famd` says it was made on a PDF: one can still come, also while none is here or announced. */
+    val madeOnPdf: Boolean = false,
+    /** Typed words in its own text part. */
+    val holdsWords: Boolean = false,
 ) {
-    /** Converting and importing leave all files of the name as they are. */
-    val waits: Boolean get() = answer.unreadable || answer.owner == FamdSide.UNCLEAR
+    /** Something of a person, of which a copy is kept first: words count too, they can be somebody's only ones. */
+    val worthACopy: Boolean get() = holdsMarks || holdsWords
 
-    /** The `.famd` goes along when the text note at [path] is renamed, moved, trashed, deleted, duplicated or shared. */
+    /** Converting and importing leave all files of the name as they are. */
+    val waits: Boolean get() = newer || answer.unreadable || answer.owner == FamdSide.UNCLEAR
+
+    /**
+     * The `.famd` goes along when the text note at [path] is renamed, moved, trashed, deleted, duplicated or shared. A
+     * typed archive takes only what the answer gives it: an unclear or damaged file is not the typed note's (11.6).
+     */
     fun goesWithNote(path: String): Boolean = famd != null && when (answer.noteSide) {
         FamdSide.NOTE -> sameFile(answer.note, path)
-        // Unclear: the note shows it, so it takes it. Of two text notes the first one does.
-        FamdSide.UNCLEAR -> !answer.unreadable && sameFile(texts.firstOrNull(), path)
+        // Unclear: the note shows it, so it takes it. Of two text notes the one that claims it does, else the first one.
+        FamdSide.UNCLEAR -> !answer.unreadable && extensionOf(path) != FANOTE_EXTENSION && sameFile(claim ?: texts.firstOrNull(), path)
         FamdSide.PDF -> false
     }
 
     /** The `.famd` goes along with the PDF. */
     fun goesWithPdf(): Boolean = famd != null && !answer.unreadable && answer.owner == FamdSide.PDF
 
+    /** Why neither the note nor the PDF is shared; null: nothing speaks against it. */
+    val notSent: String?
+        get() = when {
+            famd == null || answer.unreadable -> null
+            newer -> FAMD_NEWER_SHARE_MESSAGE
+            answer.owner != FamdSide.UNCLEAR -> null
+            damaged -> FAMD_DAMAGED_SHARE_MESSAGE
+            contradicts -> FAMD_CONTRADICTS_SHARE_MESSAGE
+            else -> null
+        }
+
     /** The file is to be kept as a conflict copy before it is changed for the note or moved away from the PDF. */
     val copyBeforeChange: Boolean
-        get() = famd != null && holdsMarks && !answer.unreadable && answer.noteSide == FamdSide.UNCLEAR && (pdf != null || pdfAwaited)
+        get() = famd != null && worthACopy && !answer.unreadable && answer.noteSide == FamdSide.UNCLEAR && (pdf != null || pdfAwaited || contradicts || madeOnPdf)
 
     /** As [copyBeforeChange], for a rename or move of the PDF, which leaves the file where it is. */
     val copyBeforePdfLeaves: Boolean
-        get() = famd != null && holdsMarks && !answer.unreadable && answer.owner == FamdSide.UNCLEAR && (pdf != null || pdfAwaited)
+        get() = famd != null && worthACopy && !answer.unreadable && answer.owner == FamdSide.UNCLEAR && (pdf != null || pdfAwaited)
 }
 
 /** Two files of one ending among [files] of one name: the storage keeps two notes apart that only capitals tell apart. */
@@ -81,6 +113,7 @@ private val NAME_ENDINGS = TEXT_ENDINGS + ".pdf" + FAMD_EXTENSION
 
 private fun parentOf(path: String) = path.trim('/').substringBeforeLast('/', "")
 
+private val NEWER_SCHEMA = Regex("""fanotes-famd-v(\d+)""")
 private val HIDDEN_COMMENT = Regex("""<!--\s*fanotes-[\s\S]*?-->""")
 private val INK_LINES = Regex("""<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->""")
 private const val PDF_MARKS_COMMENT = "<!-- fanotes-pdf-marks-"
@@ -90,7 +123,10 @@ private fun typedText(text: String) = plain(text.replace(HIDDEN_COMMENT, ""))
 internal fun inkLines(text: String) = INK_LINES.findAll(text).map { it.groupValues[1] }.toList()
 
 /** What the rule needs of a `.famd`. */
-private class FamdFacts(val text: String, val ids: List<String>, val pdfFrame: Boolean, val pdfLayout: Boolean, val marks: Boolean)
+private class FamdFacts(
+    val text: String, val ids: List<String>, val pdfFrame: Boolean, val pdfLayout: Boolean, val marks: Boolean,
+    val damaged: Boolean = false, val newer: Boolean = false,
+)
 
 private class Unreadable(path: String, cause: Throwable? = null) : java.io.IOException("$path cannot be read", cause)
 
@@ -104,25 +140,60 @@ private fun <T> readable(path: String, read: () -> T?): T = try {
     throw Unreadable(path, error)
 }
 
-private fun famdFacts(io: VaultIo, path: String): FamdFacts = readable(path) {
-    val bytes = io.read(path) ?: return@readable null
-    val famd = readFamdForEdit(bytes, "", null)
-    val payload = famd.payload
-    // A file that names a payload nobody can read holds what cannot be known.
-    if (payload == null && famdHeaderStored(bytes)) return@readable null
-    val text = stripFamdPayload(bytes.decodeToString())
+/** A payload that a newer app version wrote whole: not understood here, and not damaged. */
+private fun isNewerPayload(source: String): Boolean {
+    val header = maxOf(source.lastIndexOf("fanotes-famd:v1"), source.lastIndexOf("fanotes-famd:v2"))
+    val start = if (header < 0) -1 else source.indexOf("\n{", header)
+    if (start < 0) return false
+    val schema = runCatching { (parseJson(source.substring(start)) as? JsonValue.Obj)?.string("schema") }.getOrNull() ?: return false
+    return (NEWER_SCHEMA.matchEntire(schema)?.groupValues?.get(1)?.toIntOrNull() ?: 0) > 2
+}
+
+/**
+ * The facts of the `.famd` at [path]. A file that is not handed over cannot be read (the operations on it are refused);
+ * one that is read and then makes no sense is damaged, which must not leave a note that can never be renamed or deleted.
+ */
+private fun famdFacts(io: VaultIo, path: String): FamdFacts {
+    val bytes = readable(path) { io.read(path) }
+    return readable(path) { factsOf(bytes) }
+}
+
+private fun factsOf(bytes: ByteArray): FamdFacts {
+    val source = bytes.decodeToString()
+    val later = newerPayloadIndex(source)
+    val text = if (later >= 0) source.substring(0, later).trimEnd() else stripFamdPayload(source)
+    fun damaged() = FamdFacts(text, inkLines(text), pdfFrame = false, pdfLayout = false, marks = true, damaged = true)
+    fun newer() = FamdFacts(text, inkLines(text), pdfFrame = false, pdfLayout = false, marks = true, newer = true)
+    if (later >= 0) return newer()
+    // Zeros are what a power cut leaves of a file.
+    if (source.indexOf('\u0000') >= 0) return damaged()
+    val parsed = try {
+        readFamdForEdit(bytes, "", null)
+    } catch (error: JsonLimitException) {
+        // Too large to be looked at here: not known to be damaged.
+        throw error
+    } catch (_: Exception) {
+        null
+    }
+    val payload = parsed?.payload
+    if (payload == null && famdHeaderStored(bytes)) {
+        // A newer format is judged by its text alone, as the desktop does.
+        return if (isNewerPayload(source)) newer() else damaged()
+    }
     val ink = payload?.obj("ink")
     fun filled(key: String) = payload?.array(key)?.items?.isNotEmpty() == true
     val annotations = payload?.array("annotations")?.items.orEmpty().any { item ->
         val entry = item as? JsonValue.Obj ?: return@any false
         entry.string("kind") != "terms" || (entry.array("list")?.items?.size ?: 0) > 0
     }
-    FamdFacts(
+    return FamdFacts(
         text = text,
         ids = inkLines(text) + listOfNotNull(ink?.string("id")),
         pdfFrame = ch.fasrv.fanotes.ink.pdfFrameMarker(payload) != null,
         pdfLayout = ink?.get("pdfLayout") is JsonValue.Obj,
-        marks = documentHasMarks(famd.document) || filled("textFields") || filled("noteLinks") || annotations || PDF_MARKS_COMMENT in text ||
+        marks = parsed != null && documentHasMarks(parsed.document) || filled("textFields") || filled("noteLinks") || annotations || PDF_MARKS_COMMENT in text ||
+            // The web app writes no more than this line into the file of a PDF: the strokes are in the record it names.
+            inkLines(text).isNotEmpty() ||
             ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(text).isNotEmpty(),
     )
 }
@@ -132,6 +203,12 @@ private fun textOfNote(io: VaultIo, path: String): String = readable(path) {
     else io.readHead(path, 32 * 1024 * 1024)?.bytes?.decodeToString()?.let { if ("fanotes-famd" in it) stripFamdPayload(it) else it }
 }
 
+/** The drawings the text note at [note] names by its ink lines; throws when it cannot be read. */
+internal fun inkIdsNamed(io: VaultIo, note: String): List<String> = inkLines(textOfNote(io, note))
+
+/** The ids of the drawing in the `.famd` at [famd]; throws when it cannot be read. */
+internal fun famdInkIds(io: VaultIo, famd: String): List<String> = famdFacts(io, famd).ids
+
 /** A `.fanote` that holds a text note; a PDF or page archive is none. One nobody can open counts: it may be. */
 private fun isTypedArchive(io: VaultIo, path: String): Boolean =
     runCatching { openVaultFanote(io, path)?.use { it.kind == null || it.kind == FanoteKind.MARKDOWN } }.getOrNull() ?: true
@@ -140,10 +217,9 @@ private fun isTypedArchive(io: VaultIo, path: String): Boolean =
  * The files of the name of [path] (any file of the name, existing or not) and whose its `.famd` is. [awaited] are vault
  * paths that are on their way (a download that waits); a write that was cut off counts too. With [onlyAsked], null where
  * 11.3 does not ask: no text note has the name of a PDF or of a `.famd` made on a PDF. Then nothing is read but, for a
- * text note with a `.famd` and no PDF, that file (only it says whether it was made on one). A page layout says so too where
- * [layoutAsks]; a share asks as the computer and the web app do, by the `pdfFrame` alone.
+ * text note with a `.famd` and no PDF, that file (only it says whether it was made on one, by its frame or its page layout).
  */
-internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = emptyList(), onlyAsked: Boolean = false, layoutAsks: Boolean = false): FamdName? {
+internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = emptyList(), onlyAsked: Boolean = false): FamdName? {
     val normalized = path.trim('/')
     val folder = parentOf(normalized)
     val key = stemKey(normalized)
@@ -176,28 +252,41 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
         if (named.isEmpty() && coming.none { extensionOf(it) in TEXT_ENDINGS }) return null
         if (pdf == null && !pdfAwaited) {
             if (famd == null || named.none { extensionOf(it) != FANOTE_EXTENSION }) return null
-            val made = runCatching { famdFacts(io, famd).let { it.pdfFrame || layoutAsks && it.pdfLayout } }.getOrDefault(false)
-            if (!made) return null
+            val asks = runCatching { famdFacts(io, famd).let { it.pdfFrame || it.pdfLayout || it.damaged || it.newer } }.getOrDefault(false)
+            if (!asks) return null
         }
     }
     val texts = named.filter { extensionOf(it) != FANOTE_EXTENSION || isTypedArchive(io, it) }
     if (onlyAsked && texts.isEmpty() && coming.none { extensionOf(it) in TEXT_ENDINGS }) return null
 
     var marks = false
-    fun result(answer: FamdOwner) = FamdName(famd, texts, pdf, coming.isNotEmpty(), pdfAwaited, answer, marks)
+    var words = false
+    var damaged = false
+    var contradicts = false
+    var newer = false
+    var made = false
+    var claim: String? = null
+    fun result(answer: FamdOwner) = FamdName(famd, texts, pdf, coming.isNotEmpty(), pdfAwaited, answer, marks, damaged, claim, contradicts, newer, made, words)
     val facts: FamdFacts?
     val typed: List<String>
-    var claim: String? = null
     try {
         facts = famd?.let { famdFacts(io, it) }
         marks = facts?.marks == true
+        words = facts != null && typedText(facts.text).isNotEmpty()
+        damaged = facts?.damaged == true
+        newer = facts?.newer == true
+        made = facts != null && (facts.pdfFrame || facts.pdfLayout)
         // Without a .famd nothing is claimed and no text decides.
         val bodies = if (facts == null) emptyList() else texts.map { it to textOfNote(io, it) }
         typed = bodies.map { typedText(it.second) }
-        if (facts != null) {
+        // A damaged file is nobody's by its text: that would let somebody write into it.
+        if (facts != null && !facts.damaged) {
             claim = bodies.firstOrNull { plain(it.second).isNotEmpty() && plain(it.second) == plain(facts.text) }?.first
                 ?: bodies.firstOrNull { (_, text) -> inkLines(text).any { it in facts.ids } }?.first
         }
+        // Without a PDF, here or to come, the claim is enough: a note that was brought back alone must not wait for ever.
+        // A newer format may say it was made on the PDF in a way that is not read here.
+        contradicts = claim != null && (pdf != null || coming.isNotEmpty()) && (made || newer)
     } catch (_: Unreadable) {
         // What cannot be read may hold marks.
         marks = famd != null
@@ -207,14 +296,16 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     fun pdfGets(step: Int) = result(FamdOwner(FamdSide.PDF, step))
     fun unclear(step: Int) = result(FamdOwner(FamdSide.UNCLEAR, step))
     if (coming.isNotEmpty()) {
-        return if (claim == null) unclear(1) else result(FamdOwner(FamdSide.UNCLEAR, 1, claim, noteSide = FamdSide.NOTE))
+        return if (claim == null || contradicts) unclear(1) else result(FamdOwner(FamdSide.UNCLEAR, 1, claim, noteSide = FamdSide.NOTE))
     }
     if (facts == null) return if (texts.isEmpty()) pdfGets(2) else note(2, texts.first())
+    if (facts.damaged && texts.isNotEmpty()) return unclear(2)
+    if (contradicts) return unclear(3)
     claim?.let { return note(3, it) }
     // Without a text note and without a PDF the .famd is a note of its own.
     if (texts.isEmpty()) return if (pdf == null) note(4, famd!!) else pdfGets(4)
     if (facts.pdfFrame && (typedText(facts.text).isEmpty() || pdf == null)) return pdfGets(5)
-    // Made on a PDF that is not here yet, and nobody announced it: the same answers as with the PDF, never the note's.
+    // A layout says the same as a pdfFrame: the PDF has not arrived, and nothing told of it yet.
     if (pdf == null && !facts.pdfLayout) return note(6, texts.first())
     if (typedText(facts.text).isNotEmpty()) return unclear(7)
     if (typed.any { it.isEmpty() }) return unclear(8)
@@ -222,18 +313,40 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     return unclear(10)
 }
 
-/** [text] without the lines that name a drawing, but for those in [keep]. As it is when there is none to take out. */
-internal fun withoutInkLines(text: String, keep: Collection<String>): String =
-    if (inkLines(text).all { it in keep }) text else INK_LINES.replace(text) { if (it.groupValues[1] in keep) it.value else "" }.trimEnd()
+private val PDF_RECORDS = listOf("\"pdfFrame\"", "\"pdfLayout\"").map { it.encodeToByteArray() }
 
-/** The bytes [famd] name the drawing the text [note] names: the claim of 11.3 step 3, without a look at any other file. */
+/** Where [token] starts in [bytes], or -1. */
+private fun indexOf(bytes: ByteArray, token: ByteArray): Int {
+    for (at in 0..bytes.size - token.size) {
+        if (bytes[at] == token[0] && (1 until token.size).all { bytes[at + it] == token[it] }) return at
+    }
+    return -1
+}
+
+/**
+ * The bytes [famd] name the drawing the text [note] names, and hold nothing that says they were made on a PDF: the claim of
+ * 11.3 step 3, without a look at any other file. False: ask [famdName].
+ */
 internal fun plainlyClaimedBy(note: ByteArray?, famd: ByteArray): Boolean {
     val id = inkLines(note?.decodeToString() ?: return false).firstOrNull() ?: return false
     val line = "fanotes-ink:$id".encodeToByteArray()
-    val at = (0..famd.size - line.size).firstOrNull { from -> line.indices.all { famd[from + it] == line[it] } } ?: return false
+    val at = indexOf(famd, line)
+    if (at < 0) return false
     val next = famd.getOrNull(at + line.size)?.toInt()?.toChar() ?: return false
-    return !next.isLetterOrDigit() && next != '_' && next != '-'
+    return !next.isLetterOrDigit() && next != '_' && next != '-' && PDF_RECORDS.all { indexOf(famd, it) < 0 }
 }
+
+/** A conflict copy [keepFamdCopy] made of the `.famd` at [famd] lies beside it, also when it was converted since. Throws when the folder cannot be listed. */
+internal fun hasKeptFamdCopy(io: VaultIo, famd: String): Boolean {
+    val stem = stemKey(famd)
+    return io.list(parentOf(famd)).any { !it.directory && KEPT_COPY.matches(nameKey(it.path.trim('/')).removePrefix(stem)) && nameKey(it.path.trim('/')).startsWith(stem) }
+}
+
+private val KEPT_COPY = Regex(""" \(konflikt [0-9a-f]{8,64}\)\.(?:famd|fanote)""")
+
+/** [text] without the lines that name a drawing, but for those in [keep]. As it is when there is none to take out. */
+internal fun withoutInkLines(text: String, keep: Collection<String>): String =
+    if (inkLines(text).all { it in keep }) text else INK_LINES.replace(text) { if (it.groupValues[1] in keep) it.value else "" }.trimEnd()
 
 /** Whose `.famd` of the name of [path] is (11.3). */
 fun famdOwner(io: VaultIo, path: String, awaited: Collection<String> = emptyList()): FamdOwner =
@@ -283,10 +396,10 @@ internal fun inkLeftToConvertedPdf(io: VaultIo, note: String, famd: String): Boo
     val files = filesBeside(io, path)
     val archives = convertedNames(files, path)
     if (archives.isEmpty()) return null
-    // A `.famd` that cannot be read or is damaged is as ever: the reader of the note says so.
+    // A `.famd` that cannot be read, is damaged or of a newer version is as ever: the reader of the note says so.
     val facts = try { famdFacts(io, famd) } catch (_: Unreadable) { return null }
-    // A line that names a drawing is a mark too: the web app keeps the strokes beside the file.
-    if (!facts.marks && inkLines(facts.text).isEmpty() || typedText(facts.text).isNotEmpty()) return null
+    if (facts.damaged || facts.newer) return null
+    if (!facts.marks || typedText(facts.text).isNotEmpty()) return null
     fun claims(text: String) = plain(text).isNotEmpty() && plain(text) == plain(facts.text) || inkLines(text).any { it in facts.ids }
     val key = stemKey(path)
     val loose = files.filter { extensionOf(it) != FANOTE_EXTENSION && extensionOf(it) in TEXT_ENDINGS && stemKey(it) == key }
@@ -304,7 +417,7 @@ internal fun inkLeftToConvertedPdf(io: VaultIo, note: String, famd: String): Boo
  * bytes is never written over.
  */
 internal fun keepFamdCopy(io: VaultIo, famd: String): String {
-    val failed = "Von der Handschrift konnte keine Kopie angelegt werden. Nichts wurde geändert."
+    val failed = FAMD_COPY_MESSAGE
     val bytes = io.read(famd) ?: throw java.io.IOException(failed)
     val sha = streamSha256(bytes.inputStream()).first
     val stem = famd.substringBeforeLast('.')

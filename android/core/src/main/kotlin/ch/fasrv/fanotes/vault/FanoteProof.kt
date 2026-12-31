@@ -32,8 +32,16 @@ internal fun famdMirrors(prose: String, famd: String): Boolean {
     return body(prose).let { it.isNotEmpty() && body(stripFamdPayload(famd)) == it }
 }
 
-/** The files of the unconverted note at [main] that hold what a link sends: archive entry -> vault path. */
-fun looseContentFiles(io: VaultIo, main: String): Map<String, String> {
+/**
+ * The files of the unconverted note at [main] that hold what a link sends: archive entry -> vault path. Where a PDF and a
+ * note share the name, the `.famd` goes with the one it belongs to (11.3); a note keeps it in doubt. [awaited] as for
+ * [famdOwner]. Throws for a note whose files cannot be read: nothing of it is sent then.
+ */
+fun looseContentFiles(io: VaultIo, main: String, awaited: Collection<String> = emptyList()): Map<String, String> =
+    looseContentFiles(io, main, if (main.endsWith(FAMD_EXTENSION, true)) null else famdName(io, main, awaited, onlyAsked = true))
+
+/** [looseContentFiles] with the answer [name] the caller has already; null where 11.3 does not ask. */
+internal fun looseContentFiles(io: VaultIo, main: String, name: FamdName?): Map<String, String> {
     val lower = main.lowercase()
     val stem = main.substringBeforeLast('.')
     val famd = "$stem$FAMD_EXTENSION"
@@ -41,14 +49,24 @@ fun looseContentFiles(io: VaultIo, main: String): Map<String, String> {
     when {
         lower.endsWith(FAMD_EXTENSION) -> files[ENTRY_NOTE_FAMD] = main
         lower.endsWith(".pdf") -> {
+            // What cannot be read or is damaged is not sent, and neither is the PDF without it.
+            if (name?.answer?.unreadable == true) throw java.io.IOException(FAMD_UNREADABLE_MESSAGE)
+            name?.notSent?.let { throw java.io.IOException(it) }
             files[ENTRY_DOCUMENT_PDF] = main
-            val texts = listOf("$stem.md", "$stem.markdown").filter(io::exists)
-            if (io.exists(famd) && texts.none { famdMirrors(io, it, famd) }) files[ENTRY_NOTE_FAMD] = famd
+            if (name == null) { if (io.exists(famd)) files[ENTRY_NOTE_FAMD] = famd }
+            else if (name.goesWithPdf()) files[ENTRY_NOTE_FAMD] = name.famd!!
             pdfSidePagesPath(main).takeIf(io::exists)?.let { files[ENTRY_SIDE_PAGES] = it }
         }
         else -> {
             files[ENTRY_NOTE_MD] = main
-            if (io.exists(famd) && !(io.exists("$stem.pdf") && !famdMirrors(io, main, famd))) files[ENTRY_NOTE_FAMD] = famd
+            if (name == null) { if (io.exists(famd)) files[ENTRY_NOTE_FAMD] = famd }
+            else {
+                if (name.answer.unreadable) throw java.io.IOException(FAMD_UNREADABLE_MESSAGE)
+                if (name.goesWithNote(main)) {
+                    name.notSent?.let { throw java.io.IOException(it) }
+                    files[ENTRY_NOTE_FAMD] = name.famd!!
+                }
+            }
         }
     }
     return files

@@ -1,7 +1,7 @@
 export type OwnerNote = { file: string; text: string }
 export type FamdFacts = { file?: string; text: string; inkId: string | null; pdfLayout: boolean; pdfFrame: boolean; marks: boolean; damaged?: boolean; newer?: boolean }
 export type OwnerEntry = { notes: OwnerNote[]; famd: FamdFacts | null; pdf: string | null; pending?: string[]; unreadable?: string[] }
-export type FamdOutcome = 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'contradiction' | 'pending-claimed' | 'damaged' | 'unreadable' | 'no-pdf' | 'no-note'
+export type FamdOutcome = 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'contradiction' | 'pending-claimed' | 'newer' | 'damaged' | 'unreadable' | 'no-pdf' | 'no-note'
 export type PdfSays = 'maybe-hidden' | 'name-taken'
 export type NoteSays = 'pdf-has-name' | 'pdf-not-here'
 export type OwnerAnswer = { owner: 'note' | 'pdf' | 'unclear'; note?: string; noteSide?: 'note'; step: number; outcome: FamdOutcome; pdfSays: PdfSays | null; noteSays: NoteSays | null }

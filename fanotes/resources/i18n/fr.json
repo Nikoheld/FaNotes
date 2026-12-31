@@ -2707,6 +2707,8 @@
   "Die Gruppe heißt": "Le groupe s’appelle",
   "Die Handschrift ändert sich noch – bitte kurz warten und erneut speichern.": "L’écriture manuscrite change encore – attends un instant et enregistre à nouveau.",
   "Die Handschrift dieser Notiz ist nicht geladen. Sie lässt sich so nur lesen.": "L’écriture manuscrite de cette note n’est pas chargée. La note est en lecture seule pour l’instant.",
+  "Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird die Notiz nicht dupliziert.": "L’écriture de cette note vient d’une version plus récente de l’application, donc la note n’est pas dupliquée.",
+  "Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird nichts geteilt.": "L’écriture de cette note vient d’une version plus récente de l’application, donc rien n’est partagé.",
   "Die Handschrift dieser Version lässt sich hier nicht einsetzen. Es wurde nichts überschrieben.": "L’écriture de cette version ne peut pas être insérée ici. Rien n’a été écrasé.",
   "Die Handschrift in „{p1}“ ist jetzt gespeichert.": "L’écriture manuscrite dans « {p1} » est maintenant enregistrée.",
   "Die Handschrift in „{p1}“ ist noch nicht gespeichert – neuer Versuch folgt.": "L’écriture manuscrite dans « {p1} » n’est pas encore enregistrée – nouvel essai en cours.",

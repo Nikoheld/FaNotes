@@ -211,7 +211,9 @@ read its contents through the format core.
     version sent with the wrong one stays with the friend as it is; what the friend changes in it never reaches the owner's file.
   - **A damaged `.famd`** (`electron/famdDamage.mjs`: empty, full of zeros, cut off, or without a payload beside a note or PDF) is not
     sent. The last whole version stays on the page and with the friend, and the share says "Wird nicht aktualisiert". A payload of a
-    later app version is not damaged: it goes to a person as it is; a page for a link cannot be made of it, so the last one stays.
+    later app version is not damaged. Beside a text note, a share of that note, or of the PDF of its name, is not sent either, also not
+    without the handwriting (outcome `newer`, 11.6). Where no text note has the name, it goes to a person with its PDF as it is; a page for
+    a link cannot be made of it, so the last one stays. A folder shared with a person gets every file as it is, this one too.
 - **Which note an upload sends** (`src/lib/sync/shareSource.ts`, `electron/share-source.cjs`): every upload that happens
   by itself goes through one gate. It sends the exact file, the archive the share remembers (path and manifest `created`), or
   one proven to be the shared file: this device's journal says that it converted that very file into it, or its content is
@@ -1112,27 +1114,36 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      get `X (2).fanote`, `X (3).fanote`. When the answer is unclear, nothing of this name is converted: the texts, the
      `.famd` and the PDF stay as they are and are listed as unclear (11.6). Other notes do not wait for them, and the name
      is not tried again on a timer: only when one of these files has changed, or at the next start.
-   - `X.famd` with a `pdfFrame` beside a text that does not claim it, and no `X.pdf`: copied before its PDF. The text is
+   - `X.famd` with a `pdfFrame` or an `ink.pdfLayout` beside a text that does not claim it, and no `X.pdf`: copied before its PDF. The text is
      converted without it. It stays loose and holds up nothing: when the PDF comes, both become one archive, and until then
      the importer lists it as unclear (11.6). Pictures it shows stay too.
    - An existing `X.fanote`: numbered name.
 
    **Whose `X.famd` is.** The question is asked only where a text note has the name of `X.pdf` (here or on its way), or of
-   a `.famd` with a `pdfFrame`. Every other note: no extra read and no change, so it does not belong into every save.
+   a `.famd` with a `pdfFrame` or an `ink.pdfLayout`, a damaged one or one of a newer format. It does not belong into every save: a note that names the drawing of its
+   `X.famd`, and whose file says nothing of a PDF, is known by the bytes the save has read anyway. A
+   rename, move, delete, trash, duplicate or share of a note with an `X.famd` reads that file once, inside the lock, right
+   before the change.
 
    Where it arises, it is one question, asked by everything that shows or writes a `.famd`, converts, imports, renames,
    moves, deletes, trashes, duplicates or shares it (`companionOwnerOf` and `foreignCompanion` in
    `electron/fanote-import.cjs`, `famdOwner` on Android, and the same in the web app). The answer is a text note, the PDF,
    or unclear. The PDF gets the file only on positive evidence; in doubt the text note keeps it. Cases as data:
-   `scripts/fixtures/famd-owner-cases.json`, the same for all apps. Where the desktop and the web app are ahead of the tablet
-   (the contradiction in steps 1 and 3), their answers are in `famd-owner-cases-desktop.json`. **Android follows with its next
-   version:** until then it takes such a file for the note's.
+   `scripts/fixtures/famd-owner-cases.json`, one list for all apps. **Built in part on Android:** shares ask it (2.5),
+   the conversion, the operations of 11.6 on the files (rename, move, delete, trash, duplicate) and the saves of a text
+   note: its text goes into `X.md` alone while `X.famd` is not its own, and a stroke makes the copy first. Showing and
+   writing on the PDF do not ask there yet, nor does the first stroke in a note whose `X.famd` is the PDF's stop (it makes
+   the copy as well).
 
    - The name: same folder, same stem after NFC and lowercase. Its text notes: `X.md`, `X.markdown` and the typed archive
      `X.fanote` (its `note.md`).
    - Typed text: a text without its hidden `<!-- fanotes-… -->` comments, trimmed.
    - A note claims the `.famd` when it mirrors it (equal after CRLF → LF and trim, and not empty), or has an ink line
      whose id the `.famd` carries, in its text or as `ink.id`.
+   - **Cannot be read** (an I/O error, not downloaded yet, too large to look at) and **damaged** are two things. A damaged
+     file was read and holds zero bytes, or names a payload that cannot be understood. A payload of a newer format (a
+     schema or a header after v2) is not damaged: its text alone is judged. No app that does not know the format writes it
+     anew, converts it, copies it into a duplicate or sends it.
 
    The first step that fits decides:
 
@@ -1140,15 +1151,21 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
       these files cannot be read: **unclear**. Where it is only a transfer and a note claims the `.famd` as it is on disk
       now, that holds for the PDF's side alone; the note's side is that of step 3. Not where the claim contradicts the file
       itself (step 3): then it is unclear for both, whichever file of the name is on its way.
-   2. There is no `X.famd`: the **note**; without a note, the **PDF**.
+   2. There is no `X.famd`: the **note**; without a note, the **PDF**. A damaged one beside a text note: **unclear**,
+      before any claim, even where its text mirrors the note, because nobody may write into it.
    3. A note claims it: **that note**. A mirror counts before an ink line, then `.md`, `.markdown`, `.fanote`. But where
       the file has a `pdfFrame` or an `ink.pdfLayout` as well, and `X.pdf` is here or on its way, the two contradict each
       other: **unclear**. Typing into `X.md` used to write its text and ink line into the PDF's file, so the claim proves
       nothing there. The note that claims it takes it along with a copy first (11.6). Without `X.pdf` the claim holds: a
-      note that was brought back alone does not wait for ever.
+      note that was brought back alone does not wait for ever. A claim on a file of a newer format counts as such a
+      contradiction beside the PDF, since what the file says of the PDF cannot be read. Without `X.pdf` the desktop and
+      the web app say **unclear** also where a step gives a file of a newer format to a note; what may be done with it
+      is the same row of 11.6 either way.
    4. There is no text note: the **PDF**; without `X.pdf` the `.famd` is a note of its own.
    5. It has a `pdfFrame`, and no typed text of its own or no `X.pdf` here: the **PDF**.
-   6. There is no `X.pdf`: the first **note**.
+   6. There is no `X.pdf`, and it has no `ink.pdfLayout`: the first **note**. With one it is as with the PDF here (steps 7
+      to 9), whether or not a transfer names the PDF: a note and the handwriting can arrive before `X.pdf` without the
+      server's list naming it. So such a file is never a note's that does not claim it.
    7. It has typed text of its own: **unclear**.
    8. A text note of the name has no typed text (blank, or only an ink line): **unclear**.
    9. It has `ink.pdfLayout`: the **PDF**.
@@ -1307,10 +1324,13 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      text or is named by its ink line. Side pages with other content still give another name, and then an `X.famd` a
      cut-off removal left there, byte for byte the one written under the new name, goes, but only when no other PDF has
      the old name and no text claims it.
-     What still differs from rule 4 and from the desktop: the copy at the old place moves only when a document of the
-     same kind has the name again; a new text where the PDF was, or the other way round, takes it. A run
-     cut off after a note's archive was written, with another document of the name there before the next run, still
-     takes the handwriting that lay beside the old one. And storage that shows the folder of the earlier lists as empty
+     "Another document has the name" also means one of the other kind: a new text where the PDF was that does not claim
+     the handwriting, or a PDF alone where the text was. The copy at the old place moves to a name of its own then too. A
+     run cut off after a note's archive was written, with another document of the name there before the next run, does the
+     same with the `X.famd` that still lies beside it: it was the earlier note's.
+     What still differs from rule 4 and from the desktop: after "convert back" with changed side pages the note has another
+     name, and an `X.famd` the sync then brings under the old one goes to the text there. And storage that shows the folder of
+     the earlier lists as empty
      is believed. Android has no importer: a run that was cut off goes on from its list, and what comes after a finished
      run is planned anew by the next one from the files as they are.
 
@@ -1571,7 +1591,7 @@ erased, and what cannot be put together safely is kept once as a conflict copy (
 an unclear file beside a typed archive, the app neither shows nor writes with the typed note, and leaves it where it is
 on rename, move and delete (`electron/fanote-foreign-ink.cjs`): any save, the page statistics alone, would put the note's
 text into it, and the next import would take it for this note's. The note has the `note.famd` of its archive then; a loose
-note (handwriting with `pdfFrame` whose PDF is not here) shows none, keeps its statistics on the device, and refuses
+note (handwriting with `pdfFrame` or `ink.pdfLayout` whose PDF is not here) shows none, keeps its statistics on the device, and refuses
 ink until the file has another name. Settings lists the file. Beside the archive of a PDF nothing changes: the app
 shows such a file with the PDF.
 
@@ -1585,18 +1605,36 @@ decides what each may do. "Alone" means without `X.famd`, which stays where it i
 | unclear | shows it as before and stays writable (below); rename, move, delete, trash, duplicate and share take it (shared, the note goes as it shows itself); not converted | shows no handwriting, takes no ink; operations alone, a rename or move after the copy below; not converted |
 | unclear because a claim contradicts the file (11.3 step 3) | as unclear, but nothing is shared | as unclear; nothing is shared |
 | unclear for a transfer only, and a note claims the file on disk | as "that note": writes as ever, no conflict copy; converting and importing wait | as unclear |
+| unclear, and `X.famd` is of a newer format | as damaged (next row), but it is not duplicated either | as unclear; nothing is shared |
+| unclear because `X.famd` is damaged | typing goes into `X.md` only and nobody writes into `X.famd`; rename, move, delete and trash take it (copy first where the PDF is here or pending), duplicate copies both files as they are; nothing is shared; not converted | as unclear; nothing is shared |
 
-With two text notes, the one that does not get the file does everything alone and shows no handwriting of it. While a file
+With two text notes, the one that does not get the file does everything alone and shows no handwriting of it. A typed
+archive takes only what the answer gives it: an unclear or damaged file beside it stays, and no copy is made. While a file
 cannot be read, nothing writes, renames, moves, shares or removes it, and the PDF of its name keeps its name and place: its
-handwriting would stay behind under the old one. Beside a damaged file, or one of a later version, neither the note nor the PDF is
-shared: nobody can say that the handwriting is not the other one's.
+handwriting would stay behind under the old one. Deleting the PDF alone stays possible.
+
+A damaged `X.famd`, or one of a later version, is not shared, neither with the note nor is the PDF sent without it: a link or a friend keeps the last
+good state. The same holds while a note claims a file that says it was made on the PDF: the handwriting may be the PDF's,
+the note's or both, and a link must not show it with the wrong one.
+
+**A link that shows the note's own.** The answer is the PDF, and the note has an ink line: its own handwriting is not on this
+device. Each upload with handwriting remembers in the link's record the ink id it sent.
+
+- The remembered id is in an ink line of the note: the link shows the note's own handwriting. Nothing is sent, the last good
+  state stays, and the user is told.
+- Else (an older record without an id, another id, a new link): the link may show the PDF's handwriting, or none. The note goes
+  out without handwriting, with a sentence of its own (table below).
+
+A note without an ink line goes out without handwriting, as in the table above. Cases: `links` in `famd-owner-cases.json`. The
+core of the Android apps has the rule (`shareFilesOf`, `inkIdSent`); the records of the apps do not remember the id yet.
 
 **Writing while unclear.** The pupil goes on writing in the own note. Text and page statistics go into the `.md` alone
 (statistics stay on the device): `X.famd` keeps its bytes, so a save does not change the answer. Before the first change
 of `X.famd` by the user (a stroke, the eraser, a box, a mark), before the note is renamed, moved, deleted or trashed, and
 before the PDF is renamed or moved away (also by the button below), the file is kept byte for byte as a conflict copy
-(only when `X.pdf` is here or pending and the file holds something of a person: handwriting, boxes, highlights, also those in its
-text part, annotations, links, the line of a picture or sheet put on the page (`fanotes-worksheet:`), or typed words). The copy is `X (Konflikt <hash>).famd`, `<hash>` the first 8 hex digits of the SHA-256 of
+(only when `X.pdf` is here or pending, or the file says it was made on a PDF, and the file holds something of a person:
+handwriting, boxes, highlights, also those in its text part, annotations, links, the line of a picture or sheet put on
+the page (`fanotes-worksheet:`), or typed words). The copy is `X (Konflikt <hash>).famd`, `<hash>` the first 8 hex digits of the SHA-256 of
 its bytes, so two devices make the same file and not two. A file of that name with other bytes is not written over: the
 copy then has the whole hash in its name. The copy is on disk and read back before the change; without it there is no
 change. Whatever the PDF had drawn is in the copy. After the first stroke the file holds the note's text, so the note
@@ -1605,7 +1643,8 @@ claims the file and has such a copy beside it goes on writing without another on
 
 **A file of a later version** (a schema above `fanotes-famd-v2`, or a header line this version does not know) says nothing
 here. Nobody writes over it, on no path. Beside a text note it is handled as a damaged one: the text goes into the `.md`
-alone, the file goes along byte for byte, and its name is not converted.
+alone, the file goes along byte for byte, and its name is not converted. The note is not duplicated, for the file would have to be
+copied into the duplicate.
 
 **What a note may not keep is said, never dropped.** Where a note takes no ink, everything that would go into its `X.famd` is refused
 with a sentence before it begins (a stroke, a text box, a link, a section, pasted ink, inserted handwriting), and what was begun
@@ -1709,6 +1748,12 @@ and the conversion list an unclear name with the last sentence below.
 | On the PDF, else | Es gibt auch eine Notiz mit dem Namen „X“. Darum lässt sich auf diesem PDF nicht schreiben. | A note is also called “X”, so you cannot write on this PDF. |
 | In the note, the answer is the PDF | Es gibt auch ein PDF mit dem Namen „X“, und die Handschrift unter diesem Namen gehört zu ihm. Darum lässt sich in dieser Notiz nicht von Hand schreiben. | A PDF is also called “X”, and the handwriting saved under this name belongs to it. So you cannot write by hand in this note. |
 | Button | Dem PDF einen eigenen Namen geben | Give the PDF its own name |
+| Sharing, `X.famd` is damaged | Die Handschrift dieser Notiz ist beschädigt. Darum wird nichts geteilt. | The handwriting of this note is damaged, so nothing is shared. |
+| Sharing, `X.famd` is of a newer format | Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird nichts geteilt. | The handwriting of this note is from a newer version of the app, so nothing is shared. |
+| Duplicating, `X.famd` is of a newer format | Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird die Notiz nicht dupliziert. | The handwriting of this note is from a newer version of the app, so the note is not duplicated. |
+| Sharing, the note claims a file made on the PDF | Es ist nicht sicher, ob die Handschrift zu dieser Notiz oder zum PDF mit demselben Namen gehört. Darum wird nichts geteilt. | It is not certain whether the handwriting belongs to this note or to the PDF with the same name, so nothing is shared. |
+| Sharing, the link shows the note's own handwriting | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da. Der Link zeigt sie weiter und bleibt, wie er ist. | The handwriting of this note is not on this device. The link still shows it and stays as it is. |
+| Sharing, else, the note has an ink line and the answer is the PDF | Die Handschrift dieser Notiz ist auf diesem Gerät nicht da und fehlt im Link. Unter ihrem Namen liegt die Handschrift des PDFs. | The handwriting of this note is not on this device and is missing in the link. The handwriting under its name is the PDF's. |
 | List of the importer | „X“: Notiz und PDF heissen gleich, und es ist nicht sicher, wem die Handschrift gehört. Nichts wurde geändert. Das PDF hat vielleicht Handschrift, die nicht angezeigt wird. | “X”: a note and a PDF have this name, and it is not certain which of the two the handwriting belongs to. Nothing was changed. The PDF may have handwriting that is not shown. |
 
 **Older versions** still take `X.famd` along when they delete or rename the PDF, also when it is the note's. What the user
@@ -1717,7 +1762,7 @@ can get back:
 | App | After deleting the PDF | After renaming or moving the PDF |
 |---|---|---|
 | Desktop | "Rückgängig", offered right after deleting, puts the PDF and `X.famd` back. Later both are in the trash of the system, as two files; `X.famd` can be restored alone. A device that gets the deletion by sync puts them into its system trash too. | The old name is not given back while the note has it (the PDF gets a number): the file stays with the PDF. |
-| Tablet, Kanti+ | The app's trash holds them; it is not synced. Restored on the deleting device, PDF and `.famd` come back together, as `X 2` while the note has the name. A device that got the deletion by sync holds two entries; the restored `.famd` is a handwriting page `X 2` of its own. | The old name is refused while the note has it: the file stays with the PDF. |
+| Tablet, Kanti+ | The app's trash holds them; it is not synced. Restored on the deleting device, PDF and `.famd` come back together, as `X 2` while the note has the name. A device that got the deletion by sync holds nothing: what can be restored is in the trash of the deleting device. | The old name is refused while the note has it: the file stays with the PDF. |
 | Web | Only the "Rückgängig" offered right after deleting. A deletion that arrives by sync removes the file there, with nothing to take back. | Renaming the PDF back brings the file along, as long as the note has made no new `X.famd`. |
 
 Besides that, on every app:

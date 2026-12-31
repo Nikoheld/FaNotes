@@ -882,6 +882,11 @@
     <string name="could_not_save_draft">Speichern fehlgeschlagen. Dein Entwurf ist noch offen.</string>
     <string name="note_changed_elsewhere">Diese Notiz wurde inzwischen auf einem anderen Gerät geändert. Deine Fassung ist als «%1$s» erhalten, die Notiz zeigt jetzt die andere Fassung.</string>
     <string name="note_name_taken_by_another">Unter diesem Namen liegt jetzt eine andere Notiz. Deine Änderungen sind noch nicht gespeichert.</string>
+    <string name="note_files_unreadable">Die Dateien dieser Notiz lassen sich gerade nicht lesen. Nichts wurde geändert.</string>
+    <string name="note_ink_copy_failed">Von der Handschrift konnte keine Kopie angelegt werden. Nichts wurde geändert.</string>
+    <string name="note_ink_damaged_not_shared">Die Handschrift dieser Notiz ist beschädigt. Darum wird nichts geteilt.</string>
+    <string name="note_ink_owner_unknown_not_shared">Es ist nicht sicher, ob die Handschrift zu dieser Notiz oder zum PDF mit demselben Namen gehört. Darum wird nichts geteilt.</string>
+    <string name="note_ink_newer_not_shared">Die Handschrift dieser Notiz kommt von einer neueren Version der App. Darum wird nichts geteilt.</string>
     <string name="note_too_large_to_save">Diese Notiz ist zu gross zum Speichern (über 32 MB). Nichts wurde überschrieben; deine Änderungen sind hier noch offen und auf diesem Handy gesichert. Mach etwas rückgängig oder radiere Handschrift weg, um wieder zu speichern.</string>
     <string name="could_not_save_event">Termin konnte nicht gespeichert werden</string>
     <string name="could_not_save_prefs">Deine Einstellungen konnten nicht gespeichert werden.</string>

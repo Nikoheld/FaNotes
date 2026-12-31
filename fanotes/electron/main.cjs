@@ -3028,7 +3028,7 @@ async function inkIsForeign(notePath, text = null) {
 const blockedInk = (asked) => famdRefusal({
   'maybe-hidden': 'Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben. Das PDF hat vielleicht Handschrift, die hier nicht angezeigt wird; sie liegt bei der Notiz.',
   'name-taken': 'Es gibt auch eine Notiz mit diesem Namen. Darum lässt sich auf diesem PDF nicht schreiben.',
-}[asked.file === asked.entry.pdf ? asked.answer.pdfSays : null] ?? (asked.answer.outcome === 'damaged' && asked.entry.famd?.newer
+}[asked.file === asked.entry.pdf ? asked.answer.pdfSays : null] ?? (asked.answer.outcome === 'newer'
   ? 'Die Handschrift unter diesem Namen braucht eine neuere FaNotes-Version. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.'
   : asked.answer.outcome === 'damaged'
   ? 'Die Handschrift unter diesem Namen ist beschädigt. Sie bleibt, wie sie ist. Darum lässt sich hier nicht von Hand schreiben.'
@@ -4821,7 +4821,7 @@ async function followImportedNote(root, moves) {
 async function hasLooseCompanion(archived, operation) {
   if (!archived || !['markdown', 'pdf'].includes(archived.kind)) return false
   const asked = archived.kind === 'markdown' ? await famdOwners.ask(archived.logical, { operation: true }) : null
-  if (asked?.archive && asked.answer.outcome === 'damaged') return (await famdOwners.before(operation, archived.logical)).follow
+  if (asked?.archive && ['damaged', 'newer'].includes(asked.answer.outcome)) return (await famdOwners.before(operation, archived.logical)).follow
   if (asked) return Boolean(asked.famdPath) && asked.archive && asked.answer.note === asked.file
   if (await foreignInk.isForeign(archived.logical)) return false
   const there = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then(() => true, () => false)
@@ -7647,7 +7647,7 @@ function registerIpcHandlers() {
 
   handle(IPC.filesGoneWith, (_event, relativePath) => (typeof relativePath === 'string' ? goneFiles.take(relativePath) : null))
   // With an `operation` ('share', 'duplicate') the conflict copy is kept first where the table wants one, and it is refused while
-  // a file of the name cannot be read. `copyTo`: the duplicate gets a damaged file byte for byte.
+  // a file of the name cannot be read or is of a later version. `copyTo`: the duplicate gets a damaged file byte for byte.
   handle(IPC.famdOwner, async (_event, relativePath, operation, copyTo) => {
     if (typeof relativePath !== 'string' || !isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) return null
     await ensureBootstrap()
@@ -7665,8 +7665,8 @@ function registerIpcHandlers() {
     const { answer, row, pdfPath } = asked
     const says = row.write === 'famd' || row.write === 'copy-then-famd' ? null
       : asked.file === asked.entry.pdf ? answer.pdfSays
-      : answer.outcome === 'damaged' ? (asked.entry.famd?.newer ? 'newer' : 'damaged')
-        : answer.outcome === 'unreadable' ? 'unreadable' : answer.outcome === 'pdf-not-here' ? 'pdf-not-here' : answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
+      : ['damaged', 'newer', 'unreadable'].includes(answer.outcome) ? answer.outcome
+        : answer.outcome === 'pdf-not-here' ? 'pdf-not-here' : answer.owner === 'pdf' ? 'pdf-has-name' : 'note-has-name'
     return { outcome: answer.outcome, says, withFamd: row.share.endsWith('with-famd'), pdfPath, ...(asked.entry.pending ? { waits: true } : {}) }
   })
   handle(IPC.pdfOwnName, async (_event, relativePath) => {

@@ -54,10 +54,11 @@ class FanoteResumeKeepsInkTest {
         """{"id":"$it","tool":"pen","color":"#111111","size":3,"createdAt":"$now","points":[{"x":0.2,"y":0.2,"t":0,"p":0.5}]}"""
     }
 
+    /** Without [text]: drawn on the PDF, as the record of its page layout says (11.3 step 9). */
     private fun famd(text: String, stroke: String, box: String? = null, vararg more: String): ByteArray {
         val payload = emptyFamdPayload(now)
         payload.fields["ink"] = parseJson(
-            """{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now",
+            """{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now"${if (text.isEmpty()) ""","pdfLayout":{"column":760,"top":20,"gap":14,"border":1}""" else ""},
               "strokes":[${strokes(listOf(stroke) + more)}]}""",
         )
         if (box != null) payload.fields["textFields"] = parseJson("""[{"id":"$box","page":1,"x":0.5,"y":0.5,"width":0.3,"fontSize":16,"text":"box"}]""")
@@ -300,7 +301,9 @@ class FanoteResumeKeepsInkTest {
         for (file in vault.told.keys) assertFalse(vault.io.exists(file), "$message: $file is there and marked for deletion")
         // Where what was written is, not only where it must not be.
         fun kinds(id: String) = end.visible().filter { id in it.ids }.map { it.kind }
-        for (id in written.noteIds) assertTrue(FanoteKind.MARKDOWN in kinds(id), "$message: $id is not in a text note but in ${kinds(id)}")
+        // Drawn in the note into a file made on the PDF beside it: whose it is, is not certain (11.3 step 3), so all of the name waits as it is.
+        val contradicts = vault.io.exists("X.md") && vault.io.exists("X.pdf") && famdOwner(vault.io, "X.famd") == FamdOwner(FamdSide.UNCLEAR, 3)
+        for (id in written.noteIds) assertTrue(FanoteKind.MARKDOWN in kinds(id) || contradicts && end.any { it.path == "X.famd" && id in it.ids }, "$message: $id is not in a text note but in ${kinds(id)}")
         if (writer == Writer.PDF_STROKE) for (id in written.pdfIds) assertTrue(FanoteKind.PDF in kinds(id), "$message: $id is not in the PDF but in ${kinds(id)}")
         written.more?.let { id ->
             val owner = ownerOf(setup)
@@ -311,8 +314,9 @@ class FanoteResumeKeepsInkTest {
             val ofItsOwn = !setup.hasPdf && FanoteKind.FAMD in kinds(id)
             assertTrue(owner in kinds(id) || null in kinds(id) || ofItsOwn || writer == Writer.ERASED_AND_ONE_MORE_BY_SYNC || !written.moreMet, "$message: $id is not with its $owner nor loose but in ${kinds(id)}")
         }
-        // What stays loose beside a converted note is named by the run.
-        if (vault.io.exists("X.famd")) assertTrue(failed.any { it.first == "X.famd" }, "$message: X.famd stays and no run says so: $failed")
+        // What stays loose beside a converted note is named by the run; of an unclear name (11.3) a note is.
+        val unclear = failed.any { it.first in listOf("X.md", "X.pdf") && "not certain whose the handwriting is" in it.second }
+        if (vault.io.exists("X.famd")) assertTrue(failed.any { it.first == "X.famd" } || unclear, "$message: X.famd stays and no run says so: $failed")
         written.sideMore?.let { id ->
             assertTrue(FanoteKind.MARKDOWN !in kinds(id), "$message: side pages in a text note")
             // Without the list nobody knows of them: they stay where they are.

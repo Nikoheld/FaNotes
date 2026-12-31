@@ -36,7 +36,8 @@ class NoteCompanionsTest {
         vault.write("Buch.md", "# Eigene Notiz\n".encodeToByteArray())
         store.delete(pdf)
         assertFalse(vault.exists("Buch.pdf"))
-        assertFalse(vault.exists("Buch.famd"))
+        // Nothing says the .famd is the PDF's (11.3 step 10), so in doubt it stays with the note.
+        assertTrue(vault.exists("Buch.famd"))
         assertTrue(vault.exists("Buch.md"))
     }
 

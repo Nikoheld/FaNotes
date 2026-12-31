@@ -4977,6 +4977,72 @@ class SyncEngineTest {
         }
     }
 
+    /** A file that still waits counts for its name (FANOTE_FORMAT.md 11.3) as soon as the app runs again, before it pulls. */
+    @Test
+    fun aLargeFileStillWaitingAfterARestartCountsForItsNameBeforeTheFirstPull() = runBlocking {
+        val server = MemorySyncServer()
+        seedLargeFiles(server, mapOf("Docs/A.pdf" to syntheticPdf(200_000, 7)))
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        link.beforeStream = { gate.await() }
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val first = largeEngine(link, phone, "Phone", directory)
+        try {
+            first.loginAndSettle("ada@example.com", "correct horse")
+            assertEquals(listOf("Docs/A.pdf"), first.awaitedPaths().toList())
+        } finally {
+            first.close()
+        }
+        val restarted = largeEngine(link, phone, "Phone", directory)
+        try {
+            restarted.start(syncNow = false)
+            assertEquals(listOf("Docs/A.pdf"), restarted.awaitedPaths().toList(), "nothing was pulled yet")
+            gate.complete(Unit)
+            restarted.syncNow("timer")
+            restarted.awaitBackground()
+            assertEquals(emptyList(), restarted.awaitedPaths().toList())
+        } finally {
+            restarted.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    /** A restore that leaves the background lane, done or dropped, is not on its way any more: its name is not left unclear. */
+    @Test
+    fun aRestoreThatIsDoneOrDroppedDoesNotStayAwaited() = runBlocking {
+        val server = MemorySyncServer()
+        val large = mapOf("Docs/A.pdf" to syntheticPdf(150_000, 8), "Docs/B.pdf" to syntheticPdf(400_000, 9))
+        seedLargeFiles(server, large)
+        val link = PhoneLink(server, memoryBudget = 100_000)
+        val phone = MemoryHost("phone").apply { streaming = true }
+        val directory = kotlin.io.path.createTempDirectory("sync-large").toFile()
+        val engine = largeEngine(link, phone, "Phone", directory)
+        try {
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.awaitBackground()
+            assertEquals(emptyList(), engine.awaitedPaths().toList())
+            val passed = java.util.concurrent.atomic.AtomicInteger()
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            link.beforeStream = { passed.incrementAndGet(); gate.await() }
+            // Gone without a word of the user: the sync brings both back, the smaller one first.
+            synchronized(phone.files) { large.keys.forEach { phone.files.remove(it) } }
+            engine.syncNow("timer")
+            kotlinx.coroutines.withTimeout(30_000) { while (passed.get() == 0) kotlinx.coroutines.delay(10) }
+            assertEquals(large.keys, engine.awaitedPaths().toSet())
+            // The second one is back before its turn, so its restore is dropped.
+            phone.put("Docs/B.pdf", large.getValue("Docs/B.pdf"), 6_000)
+            gate.complete(Unit)
+            engine.awaitBackground()
+            assertContentEquals(large.getValue("Docs/A.pdf"), phone.read("Docs/A.pdf"))
+            assertEquals(1, passed.get(), "the dropped one was not downloaded")
+            assertEquals(emptyList(), engine.awaitedPaths().toList())
+        } finally {
+            engine.close()
+            directory.deleteRecursively()
+        }
+    }
+
     private fun manyLargeFiles(count: Int): Map<String, ByteArray> =
         (0 until count).associate { "Docs/F$it.pdf" to syntheticPdf(2_000 + it, 1_000 + it) }
 

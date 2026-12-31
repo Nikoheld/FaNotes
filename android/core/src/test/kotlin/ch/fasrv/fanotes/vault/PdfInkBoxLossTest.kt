@@ -154,6 +154,12 @@ class PdfInkBoxLossTest {
             check(store, "X.md", "# New")
             // Nothing but the text was written, so nothing waits: the PDF has its file.
             FanoteMigration(disk, Files.createTempDirectory("pdf-ink-box-work").toFile(), FanoteTestVault.generator, busyWaitMs = 0).run()
+            if (!layout) {
+                // Nothing says whose the handwriting is (11.3 step 10): all files of the name wait as they are.
+                kotlin.test.assertContentEquals(before, disk.read("X.famd"))
+                check(NoteStore(disk), "X.md", "# New")
+                continue
+            }
             val workspace = FanoteWorkspace(disk, Files.createTempDirectory("pdf-ink-box-open").toFile(), FanoteWorkspaceOptions(FanoteTestVault.generator, writable = { true }))
             val later = NoteStore(disk, fanote = workspace)
             val note = check(later, "X (2).fanote", "# New")

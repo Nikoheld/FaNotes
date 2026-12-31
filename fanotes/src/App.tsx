@@ -6157,8 +6157,9 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const sourceTab = tabsRef.current.find((item) => item.path === path)
       const sourceMarkdown = stripFamdPayload(sourceTab?.content ?? await window.fanotes.readFile(path))
-      // A damaged `.famd` goes along byte for byte once the duplicate is written. The web app has the strokes beside it.
-      const damaged = (await window.fanotes.famdOwner?.(path, 'duplicate'))?.outcome === 'damaged'
+      // A damaged `.famd` goes along byte for byte once the duplicate is written. The web app has the strokes beside it. Beside one
+      // of a later version the asking refuses; of two notes of the name the other one is duplicated, without that file.
+      const damaged = ['damaged', 'newer'].includes((await window.fanotes.famdOwner?.(path, 'duplicate'))?.outcome ?? '')
       const ink = damaged && !isWeb ? null : await readNoteInk(path, sourceMarkdown)
       const links = damaged ? [] : window.fanotes.readNoteLinks ? await window.fanotes.readNoteLinks(path) : []
       const paper = !damaged && window.fanotes.readNotePaperStyle ? await window.fanotes.readNotePaperStyle(path) : null

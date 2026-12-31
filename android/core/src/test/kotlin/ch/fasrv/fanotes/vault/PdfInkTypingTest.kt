@@ -259,11 +259,15 @@ class PdfInkTypingTest {
         }
     }
 
-    /** A note whose file is its own saves text and ink together, with a PDF beside it and without, and looks at its own two files only. */
+    /**
+     * A note whose file is its own saves text and ink together, with a PDF beside it and without, and looks at its own two files
+     * only. Where the file says that it was made on a PDF, one look at the folder tells that there is none.
+     */
     @Test
     fun aNoteOfItsOwnWritesBothFilesAsEver() {
         val pdf = "X.pdf" to FanoteTestVault.pdfBytes
-        for (files in listOf(emptyList(), listOf(pdf))) for (own in listOf(famd(named), famd(named, layout = true))) {
+        for ((files, layout) in listOf(emptyList<Pair<String, ByteArray>>() to false, listOf(pdf) to false, emptyList<Pair<String, ByteArray>>() to true)) {
+            val own = famd(named, layout = layout)
             val disk = vault("X.md" to named.encodeToByteArray(), "X.famd" to own, *files.toTypedArray())
             val calls = ArrayList<String>()
             val counted = object : VaultIo by disk {
@@ -277,7 +281,7 @@ class PdfInkTypingTest {
             val open = store.readNote("X.md")
             calls.clear()
             val saved = store.type("# Other\n<!-- fanotes-ink:ink-n -->\n", open)
-            assertEquals(listOf("read X.famd", "read X.md", "write X.famd", "write X.md"), calls)
+            assertEquals(listOf("read X.famd", "read X.md", "list ", "write X.famd", "write X.md").filter { layout || it != "list " }, calls)
             store.draw(saved, "# Third\n<!-- fanotes-ink:ink-n -->\n")
             for (file in listOf("X.famd", "X.md")) assertEquals("# Third", disk.read(file)!!.decodeToString().lines().first())
             assertEquals(2, store.readNote("X.md").document.strokes.size)

@@ -290,7 +290,7 @@ try {
   ok('the PDF deleted: the ink of the note is still there, byte for byte', !bytes('Weg.pdf') && untouched('Weg.famd'), hash(bytes('Weg.famd')).slice(0, 8))
   ok('and the note shows it', await strokesShown('Weg.md') === OLD)
 
-  // Duplicated in the window: the damaged file goes into the copy byte for byte.
+  // Duplicated in the window: the damaged file goes into the copy byte for byte; beside one of a later version nothing is made, with a sentence.
   for (const kind of CLOSED) {
     const name = `${kind}-doppelt`
     await row(`${name}.md`).click()
@@ -299,9 +299,12 @@ try {
     const before = new Set(fs.readdirSync(profile.vault))
     await page.keyboard.press('Alt+Shift+D')
     const made = () => fs.readdirSync(profile.vault).filter((file) => !before.has(file) && file.endsWith('.famd') && !file.includes('(Konflikt'))
-    await until(() => made().length === 1, 'the duplicate', 15_000).catch(() => {})
+    const later = kind.startsWith('v3')
+    const said = later && await until(async () => (await toasts()).includes('neueren Version der App. Darum wird die Notiz nicht dupliziert'), 'the sentence', 15_000).then(() => true, () => false)
+    if (!later) await until(() => made().length === 1, 'the duplicate', 15_000).catch(() => {})
     await sleep(1500)
-    ok(`damaged, ${kind}: duplicated byte for byte`, made().length === 1 && untouched(`${name}.famd`, made()[0]) && untouched(`${name}.famd`) && copies(name).length === (withPdf(kind) ? 1 : 0), `${made().join()}; ${copies(name).join()}; ${(await toasts()).slice(0, 160)}`)
+    if (later) ok(`later version, ${kind}: not duplicated, says why, every byte is left alone`, said && fs.readdirSync(profile.vault).every((file) => before.has(file)) && untouched(`${name}.famd`) && copies(name).length === 0, `${made().join()}; ${(await toasts()).slice(0, 160)}`)
+    else ok(`damaged, ${kind}: duplicated byte for byte`, made().length === 1 && untouched(`${name}.famd`, made()[0]) && untouched(`${name}.famd`) && copies(name).length === 0, `${made().join()}; ${copies(name).join()}; ${(await toasts()).slice(0, 160)}`)
   }
 
   // Nobody can say.

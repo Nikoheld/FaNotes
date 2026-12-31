@@ -38,9 +38,10 @@ class FanoteGiveBackTest {
         """{"id":"$it","tool":"pen","color":"#111111","size":3,"createdAt":"$now","points":[{"x":0.2,"y":0.2,"t":0,"p":0.5}]}"""
     }
 
-    private fun famd(text: String, ids: Collection<String>): ByteArray {
+    /** Without [text]: drawn on the PDF, as the record of its page layout says (11.3 step 9). */
+    private fun famd(text: String, ids: Collection<String>, layout: Boolean = text.isEmpty()): ByteArray {
         val payload = emptyFamdPayload(now)
-        payload.fields["ink"] = parseJson("""{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now","strokes":[${strokes(ids)}]}""")
+        payload.fields["ink"] = parseJson("""{"version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now"${if (layout) ""","pdfLayout":{"column":760,"top":20,"gap":14,"border":1}""" else ""},"strokes":[${strokes(ids)}]}""")
         return serializeFamd(text, payload).encodeToByteArray()
     }
 
@@ -716,7 +717,7 @@ class FanoteGiveBackTest {
     @Test
     fun convertBackUnderAnotherNameLeavesHandwritingATextClaims() {
         val payload = emptyFamdPayload(now)
-        payload.fields["ink"] = parseJson("""{"id":"ink-x","version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now","strokes":[${strokes(listOf("p1"))}]}""")
+        payload.fields["ink"] = parseJson("""{"id":"ink-x","version":1,"title":"t","paperStyle":"blank","sourceWidth":1114,"sourceHeight":1200,"createdAt":"$now","updatedAt":"$now","pdfLayout":{"column":760,"top":20,"gap":14,"border":1},"strokes":[${strokes(listOf("p1"))}]}""")
         val v = V("X.md" to typed.encodeToByteArray(), "X.pdf" to pdf, "X.famd" to serializeFamd("", payload).encodeToByteArray(), side to sidePages("d1"))
         val dying = object : VaultIo by v.io {
             override fun delete(path: String) {
@@ -784,15 +785,29 @@ class FanoteGiveBackTest {
             // A drawn text with a line added outside, or typed text beside a drawing without text.
             val text = if (drawnText) drawn + "a line from another program\n" else typed
             val inFile = if (drawnText) drawn else ""
-            val v = V("X.md" to text.encodeToByteArray(), "X.famd" to famd(inFile, "n1"))
+            // Without the sign of a PDF: with it, the drawing was never the text's (11.3 steps 6 and 9).
+            fun page(vararg ids: String) = famd(inFile, ids.toList(), layout = false)
+            val v = V("X.md" to text.encodeToByteArray(), "X.famd" to page("n1"))
             v.mig().run()
-            v.put("X.famd", famd(inFile, "n1", "n2"))
+            v.put("X.famd", page("n1", "n2"))
             v.put("X.pdf", pdf)
             v.mig().revert()
             v.settle()
             assertTrue(v.vis().any { it.kind == FanoteKind.MARKDOWN && "n1" in it.ids }, "drawn=$drawnText\n${v.shown()}")
             v.drop()
         }
+    }
+
+    /** Handwriting with the layout of a PDF was never the text's, also while there was no PDF: the one that comes gets it. */
+    @Test
+    fun handwritingMadeOnAPdfGoesToThePdfThatComes() {
+        val v = V("X.md" to typed.encodeToByteArray(), "X.famd" to famd("", "p1"))
+        v.mig().run()
+        assertTrue(v.vis().none { it.kind == FanoteKind.MARKDOWN && "p1" in it.ids } && v.io.exists("X.famd"), v.shown())
+        v.put("X.pdf", pdf)
+        v.settle()
+        assertTrue(v.vis().single { "p1" in it.ids }.kind == FanoteKind.PDF, v.shown())
+        v.drop()
     }
 
     /** The run after the give-up is killed at any step, before its archive is there; only then another document gets the name. */

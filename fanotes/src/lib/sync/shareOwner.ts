@@ -12,6 +12,8 @@ export const inkIsOfAnother = async (path: string, operation?: 'share'): Promise
   if (!info || info.withFamd) return false
   if (info.outcome === 'unreadable') throw new Error('A file with the name of the note cannot be read now.')
   if (info.outcome === 'damaged') throw new Error('The handwriting of this name cannot be read here.')
+  // Named here, like the damaged one: without this the note or PDF would go out without its handwriting, and nobody would say so.
+  if (info.outcome === 'newer') throw new Error('The handwriting of this name is from a later version of the app.')
   if (info.outcome === 'contradiction') throw new Error('Nobody can say whose handwriting this is.')
   return true
 }

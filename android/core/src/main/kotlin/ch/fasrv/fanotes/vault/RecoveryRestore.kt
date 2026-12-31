@@ -54,7 +54,7 @@ fun restoreRecoveredWork(store: NoteStore, io: VaultIo, work: RecoveredWork, suf
         val body = noteInkId(sheets.markdown)?.let { old ->
             sheets.markdown.replaceFirst(Regex("""<!--\s*fanotes-ink:${Regex.escape(old)}\s*-->"""), "<!-- fanotes-ink:${note.inkId} -->")
         } ?: sheets.markdown
-        store.save(note, work.document, body, payloadPatch = { payload -> work.payload?.let { addRecovered(payload, it, path) } })
+        store.save(note, if (pdf == null) asTextNote(work.document) else work.document, body, payloadPatch = { payload -> work.payload?.let { addRecovered(payload, it, path) } })
         return RestoredCopy(path, work.complete && found?.pdfGone != true && sheets.complete)
     } catch (error: Throwable) {
         // Only what was made here a moment ago; the copy still holds the work.
@@ -76,6 +76,20 @@ fun restoreVersionAsNote(store: NoteStore, io: VaultIo, path: String, file: Hist
     // Beside a history of handwriting there was a PDF, or nothing: the note is looked for by its date.
     val mark = NoteMark(file.noteCreated, if (inkOnly) "" else null)
     return restoreRecoveredWork(store, io, RecoveredWork(path, file.createdAt, markdown, read.document, read.payload, true, mark), suffix, untitled)
+}
+
+/** The desktop's writing page is at most this tall; only a sheet with `ink.pdfLayout` may be taller there. */
+private const val DESKTOP_WRITING_PAGE_CAP = ch.fasrv.fanotes.ink.PAGE_START_HEIGHT * 40
+
+/**
+ * The ink of a PDF note that comes back as a text note, without `ink.pdfLayout`: the record says that a `.famd` is a
+ * PDF's (FANOTE_FORMAT.md 11.3, step 9). No reader places a text note's strokes by it. A sheet taller than the desktop's
+ * writing page keeps it: there the record is what lets the desktop keep that height, and without it the strokes move.
+ */
+private fun asTextNote(document: InkDocument): InkDocument {
+    val key = ch.fasrv.fanotes.ink.PDF_INK_LAYOUT_KEY
+    if (key !in document.extras.fields || document.sourceHeight > DESKTOP_WRITING_PAGE_CAP) return document
+    return document.copy(extras = (document.extras.deepCopy() as JsonValue.Obj).also { it.fields.remove(key) })
 }
 
 /** Written by every save itself, or belonging to the old note only. */

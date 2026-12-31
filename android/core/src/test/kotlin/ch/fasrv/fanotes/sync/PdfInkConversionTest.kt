@@ -76,13 +76,15 @@ class PdfInkConversionTest {
     private class Kind(val name: String, val layout: Boolean, val frame: Boolean)
     private val kinds = listOf(Kind("pdfFrame", true, true), Kind("pdfLayout", true, false), Kind("no record", false, false))
     private fun start(k: Kind) = famd("<!-- fanotes-ink:ink-p -->\n", listOf("p1"), k.layout, k.frame)
+    /** Where the ink of [k] is after the conversion: at the PDF, or, where nothing says that it was made on one, all files of the name wait. */
+    private fun kept(k: Kind, vararg ids: String) = if (k.layout) listOf(listOf("PDF", *ids)) else listOf(listOf(*ids))
     /** Red on beta 8 (6d5128afb): the conversion gives the ink to the note. The PDF keeps its ink on both devices. */
     @Test fun aTypedWordDoesNotTakeThePdfsInkInTheConversion() {
         val bad = kinds.mapNotNull { k ->
             val w = W()
             try {
                 w.start(start(k), typed = true); w.convert(); w.settle()
-                listOf(w.a, w.b).map { d -> w.ink(d).values.filter { it.firstOrNull() == "PDF" } }.takeIf { it != listOf(listOf(listOf("PDF", "p1")), listOf(listOf("PDF", "p1"))) }?.let { "${k.name}: $it" }
+                listOf(w.a, w.b).map { d -> w.ink(d).values.filter { "p1" in it } }.takeIf { it != listOf(kept(k, "p1"), kept(k, "p1")) }?.let { "${k.name}: $it" }
             } finally { w.close() }
         }
         assertEquals(emptyList(), bad)
@@ -94,7 +96,7 @@ class PdfInkConversionTest {
             val w = W()
             try {
                 w.start(start(k), typed = true, unsynced = famd("<!-- fanotes-ink:ink-p -->\n", listOf("p1", "p2"), k.layout, k.frame)); w.convert(); w.settle()
-                listOf(w.a, w.b).map { d -> w.ink(d).values.filter { "p1" in it || "p2" in it } }.takeIf { it != listOf(listOf(listOf("PDF", "p1", "p2")), listOf(listOf("PDF", "p1", "p2"))) }?.let { "${k.name}: $it" }
+                listOf(w.a, w.b).map { d -> w.ink(d).values.filter { "p1" in it || "p2" in it } }.takeIf { it != listOf(kept(k, "p1", "p2"), kept(k, "p1", "p2")) }?.let { "${k.name}: $it" }
             } finally { w.close() }
         }
         assertEquals(emptyList(), bad)

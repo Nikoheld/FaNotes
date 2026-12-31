@@ -84,6 +84,22 @@ internal fun payloadCutIndex(source: String, version: Int): Int {
     return if (at > 0 && source[at - 1] == '\n') at - 1 else at
 }
 
+private const val ANY_TOKEN = "fanotes-famd:v"
+
+/**
+ * Where the payload of a format after v2 starts in the text of a `.famd` (its header, on a line of its own, is the last one of
+ * all), or -1. Only for a `.famd` whose payload was not understood: a note may write about such a line.
+ */
+internal fun newerPayloadIndex(source: String): Int {
+    val token = source.lastIndexOf(ANY_TOKEN)
+    if (token < 0) return -1
+    val version = source.substring(token + ANY_TOKEN.length).takeWhile { it in '0'..'9' }
+    if (version.length > 6 || (version.toIntOrNull() ?: 0) <= 2) return -1
+    val opener = source.substring(0, token).trimEnd()
+    val at = opener.length - 4
+    return if (opener.endsWith("<!--") && (at == 0 || source[at - 1] == '\n' || source[at - 1] == '\uFEFF')) at else -1
+}
+
 private val HEADER_OPENERS = arrayOf(
     Regex("""<!--\s*fanotes-famd:v1\b""").toPattern(),
     Regex("""<!--\s*fanotes-famd:v2\b""").toPattern(),

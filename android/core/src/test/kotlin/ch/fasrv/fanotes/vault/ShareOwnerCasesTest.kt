@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 
 /**
  * What a link takes, against every `share` value of the cases the computer and web app check too (`famd-owner-cases.json`), with the
- * two differences of [untilThePdfHidesIt] that the computer and web app have as well (`check-share-wrong-note.mjs`, scene "whose
+ * difference of [untilThePdfHidesIt] that the computer and web app have as well (`check-share-wrong-note.mjs`, scene "whose
  * handwriting goes along, all shared cases").
  */
 class ShareOwnerCasesTest {
@@ -24,13 +24,10 @@ class ShareOwnerCasesTest {
     private fun agreed(outcome: String, side: String) = (data.obj("outcomes")!!.obj(outcome)!!.fields[side] as? JsonValue.Obj)?.string("share")
 
     /**
-     * Where a link differs from the table until the PDF of a shared name shows no handwriting any more that may be the note's. The
-     * two go with that change:
-     * 1. a file cannot be read: nothing is sent, the PDF neither (table: "alone"), or a short failure would take the handwriting out of its link;
-     * 2. unclear, also for a transfer only: the handwriting goes along with the PDF and with a second text note too (table: "alone"), as they show it.
+     * Where a link differs from the table until the PDF of a shared name shows no handwriting any more that may be the note's:
+     * unclear, also for a transfer only, the handwriting goes along with the PDF and with a second text note too (table: "alone"), as they show it.
      */
     private fun untilThePdfHidesIt(outcome: String): String? = when (outcome) {
-        "unreadable" -> "refused"
         "unclear", "pending-claimed" -> "with-famd"
         else -> null
     }
@@ -70,7 +67,7 @@ class ShareOwnerCasesTest {
         }
         assertEquals(setOf("with-famd", "alone", "refused"), seen)
         assertTrue(checked > cases.size, "$checked")
-        assertEquals(listOf("pending-claimed", "unclear", "unreadable"), differences.toList(), "the only differences from the table")
+        assertEquals(listOf("pending-claimed", "unclear"), differences.toList(), "the only differences from the table")
     }
 
     /** Told only where a text note's link goes without handwriting that is the PDF's. */
@@ -94,6 +91,37 @@ class ShareOwnerCasesTest {
             assertEquals(agreed == "with-famd" && "ink" in holds, documentHasMarks(note.document), "$what: strokes")
             assertEquals(agreed == "with-famd" && "textFields" in holds, note.payload.array("textFields")?.items?.isNotEmpty() == true, "$what: boxes")
         }
+    }
+
+    /** The note shared again by a link: what the link remembers decides whether its own handwriting would be lost there. */
+    @Test
+    fun aLinkThatShowsTheNotesOwnHandwritingKeepsIt() {
+        val links = data.array("links")!!.items.map { it as JsonValue.Obj }
+        val seen = HashSet<String?>()
+        for (entry in links) CaseVault(data, entry).use { vault ->
+            val what = entry.string("name")!!
+            val expect = entry.obj("expect")!!
+            val main = (entry.array("notes")!!.items.single() as JsonValue.Obj).string("file")!!
+            val sent = (entry.fields["link"] as? JsonValue.Obj)?.string("inkId")
+            seen += expect.string("says")
+            if (expect.string("share") == "refused") {
+                assertEquals(SHARE_KEEPS_OWN_INK, assertFailsWith<java.io.IOException>(what) { shareFilesOf(vault.io, main, sentInk = sent) }.message, what)
+                return@use
+            }
+            val taken = shareFilesOf(vault.io, main, sentInk = sent)
+            assertEquals(if (expect.string("share") == "with-famd") "Biologie.famd" else null, taken.files[ENTRY_NOTE_FAMD], what)
+            val says = when {
+                taken.ownInkAway -> "own-ink-away"
+                taken.inkLeftOut -> "ink-left-out"
+                else -> null
+            }
+            assertEquals(expect.string("says"), says, what)
+            assertTrue(stillTaken(vault.io, main, taken), what)
+            // What this upload is remembered with, and what the PDF's link sent.
+            assertEquals(if (expect.string("share") == "with-famd") "ink-note" else null, inkIdSent(vault.io, main, taken), what)
+            if (expect.string("share") != "with-famd") assertEquals("ink-pdf", inkIdSent(vault.io, "Biologie.pdf", shareFilesOf(vault.io, "Biologie.pdf")), what)
+        }
+        assertEquals(setOf("keeps-own-ink", "own-ink-away", "ink-left-out", null), seen)
     }
 
     private fun folder(vararg files: Pair<String, ByteArray>): VaultIo {

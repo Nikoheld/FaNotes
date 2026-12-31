@@ -243,7 +243,10 @@ class FanoteMigrationCompanionTest {
         }
     }
 
-    /** The same table as in check-fanote-convert.mjs (desktop): both must give the .famd to the same note. */
+    /**
+     * The same table as in check-fanote-convert.mjs (desktop): both must give the .famd to the same note. Where 11.3 is
+     * unclear (null) nothing of the name is converted; before, the PDF got it.
+     */
     @Test
     fun whoGetsTheFamdOfSeveralNotesOfOneName() {
         val md = mapOf("Mix.md" to "# Eins\n".encodeToByteArray())
@@ -251,9 +254,9 @@ class FanoteMigrationCompanionTest {
         val pdf = mapOf("Mix.pdf" to FanoteTestVault.pdfBytes)
         val rows = listOf(
             Triple(md + markdown + pdf, "# Eins\n", ".md"), Triple(md + markdown + pdf, "# Zwei\n", ".markdown"),
-            Triple(md + markdown + pdf, "# Drei\n", ".pdf"), Triple(md + markdown + pdf, "", ".pdf"),
+            Triple(md + markdown + pdf, "# Drei\n", null), Triple(md + markdown + pdf, "", null),
             Triple(md + markdown, "# Zwei\n", ".markdown"), Triple(md + markdown, "", ".md"),
-            Triple(mapOf("Mix.md" to ByteArray(0)) + pdf, "", ".pdf"),
+            Triple(mapOf("Mix.md" to ByteArray(0)) + pdf, "", null),
         )
         for ((files, text, owner) in rows) for (late in listOf(false, true)) {
             val message = "${files.keys} \"$text\" ${if (late) "later" else "at once"}"
@@ -264,6 +267,12 @@ class FanoteMigrationCompanionTest {
             v.put("Mix.famd", famd)
             assertTrue(v.start().finished, message)
             v.start()
+            if (owner == null) {
+                assertEquals(sortedSetOf<String>(), v.archives(), message)
+                assertTrue((files.keys + "Mix.famd").all(v::has), message)
+                assertEquals(famd, v.bytes("Mix.famd").decodeToString(), message)
+                continue
+            }
             val owners = v.archives().map(v::archive).filter { it.has(ENTRY_NOTE_FAMD) }
             assertEquals(listOf(owner), owners.map { if (it.manifest.kind == "pdf") ".pdf" else it.manifest.legacyExtension ?: ".md" }, message)
         }
