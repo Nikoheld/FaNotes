@@ -298,13 +298,15 @@ class FanoteVault {
         if (UNREADABLE_NOW.has(error?.code)) throw error
         continue
       }
-      // While another note waits for the window (FanoteSessions.waitsForWindow), this path still is the old one there.
       const held = this.byRoot.get(this.rootKey(archive.root))?.get(archive.target)
-      const summary = held?.replacedBy ? { kind: held.manifest.kind, legacyExtension: held.manifest.legacyExtension } : await store.peekFanote(archive.target)
+      let summary = held?.replacedBy ? held.manifest : await store.peekFanote(archive.target)
       if (summary.error) {
         throw Object.assign(new Error('Die Notiz ist beschädigt und kann nicht geöffnet werden.'), { code: 'fanote-unreadable', fanoteCode: summary.error })
       }
       if (summary.readOnly) throw Object.assign(new Error('Diese Notiz braucht eine neuere FaNotes-Version.'), { code: 'fanote-read-only' })
+      // open() returns the working copy even before archiveChanged has checked a replacement.
+      // Using the incoming kind with the old text would make the tab follow a false rename.
+      if (held && this.windowHas(this.rootKey(archive.root), archive.target)) summary = held.manifest
       if (!layout.candidateMatches(candidate, summary.kind, summary.legacyExtension)) continue
       // A loose `X.md` hides the archive of that name: its handwriting is not the archive's.
       if (summary.kind === 'markdown' && candidate.entry === layout.ENTRY.noteFamd
