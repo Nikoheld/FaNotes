@@ -2405,6 +2405,8 @@ class SyncEngine(
                         }
                     }
                 }
+                // Handwriting that another device deleted, and that delete still waits here.
+                val deleteWaits = path.endsWith(".famd", ignoreCase = true) && table.skipped.any { it.id == entry.id && it.deleted }
                 // Both devices changed a note: merged against the version they last shared when that is provably lossless
                 // (the desktop's rules, AutoMerge.kt / FanoteMerge.kt); anything else keeps both copies below.
                 if (local != null && changedLocal != null && !storyAdopt && local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT &&
@@ -2447,6 +2449,10 @@ class SyncEngine(
                             // The same note as another writer stores it (the desktop orders the payload's keys
                             // differently), also without a common version: the server's version is taken, no copy.
                             remoteHoldsLocal = true
+                        } else if (deleteWaits) {
+                            // It was deleted there and drawn anew. Put together with the version before, what was here before the
+                            // delete would go without a trace: unless the new one has all of it, this one becomes a conflict copy.
+                            if (ch.fasrv.fanotes.vault.famdHolds(plain, local.bytes)) remoteHoldsLocal = true
                         } else {
                             var result = (if (managedKind == null) loadNoteBase(path, base, syncKeys, currentHost) else null)?.let { mergeNoteStrict(it, localCanonical, plain) }
                             if (result == null && base == null && path.endsWith(".famd", ignoreCase = true)) {
@@ -2479,9 +2485,7 @@ class SyncEngine(
                     if (remoteHoldsLocal) changedLocal = null
                 }
                 // Drawn elsewhere on the emptied PDF while the handwriting deleted there still waits here: that one is kept beside it.
-                if (local != null && changedLocal == null && path.endsWith(".famd", ignoreCase = true) &&
-                    table.skipped.any { it.id == entry.id && it.deleted } && !ch.fasrv.fanotes.vault.famdHolds(plain, local.bytes)
-                ) try {
+                if (deleteWaits && local != null && changedLocal == null && !ch.fasrv.fanotes.vault.famdHolds(plain, local.bytes)) try {
                     arriving.setAside(path, inkHere(path, local, table))
                 } catch (error: Exception) {
                     // No room for the copy: the one that waits stays as it is, only this file is tried again.
@@ -2502,7 +2506,13 @@ class SyncEngine(
                 if (local != null && !storyAdopt && changedLocal != null && !isOnlyZeros(local.bytes)) {
                     val at = java.time.Instant.ofEpochMilli(options.now())
                     val copyPath = freeConflictCopyPath(path, at, currentHost)
-                    currentHost.write(copyPath, local.bytes, at.toEpochMilli())
+                    try {
+                        currentHost.write(copyPath, local.bytes, at.toEpochMilli())
+                    } catch (error: Exception) {
+                        if (!deleteWaits || error !is LocalVaultIoFailure && error !is java.io.IOException) throw error
+                        arriving.putOff(path)
+                        return ApplyResult("deferred", path)
+                    }
                     copyWritten = copyPath
                     conflictToRecord = SyncConflict(path, copyPath, isoNow(at.toEpochMilli()))
                     result = "conflict"

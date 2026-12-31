@@ -178,14 +178,16 @@ internal class ArrivingInk(private val engine: InkAccess) {
         // One whose PDF is gone waits for its own delete, however long that takes.
         memory.old.entries.removeAll { (ink, old) -> engine.now() - old.at > OLD_INK_MS && (ink !in files || ink in pdfs) }
         // Sent again and not confirmed yet: the table has no hash of it, the note of the sending has.
-        fun content(ink: String) = files[ink]?.let { base -> base.contentSha256.ifEmpty { base.sha256 } }.orEmpty().ifEmpty { memory.held[ink]?.content.orEmpty() }.ifEmpty { pairs[ink]?.content }
+        fun content(ink: String) = files[ink]?.let { base -> base.contentSha256.ifEmpty { base.sha256 } }.orEmpty().ifEmpty { memory.held[ink]?.content.orEmpty() }.ifEmpty { if (ink in files) null else pairs[ink]?.content }
         for ((ink, before) in pairs) {
             if (if (ink in pdfs) pdfs[ink] == before.pdf else ink !in files) continue
             // Changed here and deleted elsewhere, and the app started again since: its content is read from the disk ([lookAtPdfs]).
             // Until then the entry has none, which is the content of no file, and the state still says which PDF it was.
             val was = content(ink) ?: if (ink in files) "" else continue
-            // Of several PDFs one after the other, the first is the one it was made on.
-            if (memory.old[ink]?.let { was.isEmpty() || it.content == was } == true) continue
+            // Of several PDFs one after the other, the first is the one it was made on. An entry with other content is of a time before the
+            // handwriting was changed (its PDF was only saved again then) and says nothing about it now. Strokes that are not sent
+            // yet are only on the disk, also where the entry is from before them.
+            if (memory.old[ink]?.content == was) { parted += ink; continue }
             val own = ink !in pdfs && key(ink).let { name -> pairs.keys.any { it != ink && it in pdfs && key(it) == name } }
             memory.old[ink] = OldInk(before.pdf, was, engine.now(), own)
             parted += ink

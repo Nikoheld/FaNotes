@@ -1714,15 +1714,18 @@ took the handwriting of the PDF along, also after typing had written the note's 
    of `X.pdf` is listed and not here, the delete waits, however long that takes.
 9. A PDF that was only saved again, with no delete of `X.famd`, changes nothing.
 10. Another `X.famd` that arrives while a delete still waits replaces the one that stayed, which is kept as a copy first unless the
-    new one has all of it (`famdHolds` in `electron/famdOwner.mjs`): typed text, strokes, text boxes, highlights, links and the app's own
-    lines, which for a drawing of the web app, a picture or a worksheet are all that names it. The path a link starts from does not
-    count. In doubt, and for a damaged or newer file, there is a copy.
+    new one has all of it (`famdHolds` in `electron/famdOwner.mjs`): typed text, strokes, text boxes, highlights, links (whatever
+    the order of their fields) and the app's own lines, which for a drawing of the web app, a picture or a worksheet are all that names it. The path a link starts from does not
+    count. In doubt, and for a damaged or newer file, there is a copy. The two are
+    never merged: strokes drawn here while the delete waits go into that copy together with those from before it.
 11. An app that ends at any moment decides the same after its next start. All that the decision needs is in the saved state before
     the cursor moves past the entry it came from: the hash of the PDF (`oldInk`) as soon as `X.pdf` is gone or has other content
     while `X.famd` is still here, not only when another PDF arrives; and that a file is certainly the note's (`noteInk`, by its
     SHA-256) before the first delete of the pull is applied. An empty hash is never an answer: for a file that waits to be sent
     again, `heldInk` says its content. Where that is missing too (changed here, deleted elsewhere, app started again), the entry in
-    `oldInk` is written with an empty `content`, which is read from the disk at the next look. While `X.pdf` is gone and `X.famd` is here, the entry does not expire.
+    `oldInk` is written with an empty `content`, which is read from the disk at the next look.
+    An entry of an earlier PDF never stands in the way: with other content than `X.famd` has now it is replaced, and with the content
+    of the last sync it gets the one that is on the disk, with the strokes that are not sent yet. While `X.pdf` is gone and `X.famd` is here, the entry does not expire.
 12. Another spelling of the same name (`plan.pdf` and `Plan.pdf`, or the two Unicode forms) is decided by the PDF. The same content:
     the PDF was only renamed. The old `plan.famd` goes once the new `Plan.famd` holds the same strokes or more; else it becomes a
     conflict copy first. Other content: point 7. Were both PDFs there before, they are two documents, and each delete applies to
@@ -1732,6 +1735,14 @@ took the handwriting of the PDF along, also after typing had written the note's 
 14. The tablet and Kanti+ (`ArrivingInk` in the shared core) follow the same points with the same saved fields. In addition such a
     delete never ends handwriting for good there: a file that goes is moved to the trash of that device first, unless the same
     handwriting is certainly in another file or was just kept as the conflict copy.
+
+Known limits:
+
+- The app ends after the new `X.pdf` is written and before the old `X.famd` is set aside, and somebody draws on that PDF before the next
+  sync, or had strokes there that were not sent yet. The file then has other content than the one remembered, so it counts as changed here
+  and stays under the name, with the old strokes in it.
+- Another device deletes `X.famd` and draws a new one before this one syncs. This one never hears of the delete, so the new file is an edit to
+  it: strokes drawn here meanwhile are merged into it, and those from before leave the page. The version history has them where it kept a version.
 
 **Backups** made by hand of a note whose `X.famd` is not certainly its own are kept on the device, beside the vault, and go into the
 note's own file with the first backup after it has one. Restoring a backup or a version there brings back the text only.
