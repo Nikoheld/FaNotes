@@ -42,25 +42,28 @@ class ArrivingInkSyncTest {
         if (missing != null && System.getenv("FANOTES_CROSS_SYNC") == "required") throw AssertionError("cannot run: $missing")
         assumeTrue(missing == null, "skipped: $missing")
         temp = Files.createTempDirectory("fanotes-arriving-ink-")
-        driver = DesktopDriver.start()
+        driver = DesktopDriver.start().also { opened += it }
     }
 
     @AfterAll
     fun stopDriver() {
         opened.asReversed().forEach { runCatching { it.close() } }
-        driver?.close()
         if (::temp.isInitialized) temp.toFile().deleteRecursively()
     }
 
     private fun unique(prefix: String) = "$prefix${counter.incrementAndGet()}${System.nanoTime() % 100_000}"
 
+    private var worlds = 0
+
     private inner class World(vararg files: Pair<String, ByteArray>) {
-        val laptop = Desktop(driver!!, unique("Laptop"), "linux")
+        // One server takes only so many new accounts.
+        private val server = if (++worlds % 40 == 0) DesktopDriver.start().also { opened += it; driver = it } else driver!!
+        val laptop = Desktop(server, unique("Laptop"), "linux")
         private val username = unique("ada.").also { laptop.createAccount(it, password); laptop.setVaultSync(true) }
         val a = device("A")
         val b = device("B")
         fun device(name: String) =
-            AndroidDevice(driver!!.origin, unique(name), "android", temp.resolve(unique("d")), mergeBases = true).also { opened += it; it.login(username, password) }
+            AndroidDevice(server.origin, unique(name), "android", temp.resolve(unique("d")), mergeBases = true).also { opened += it; it.login(username, password) }
 
         init {
             for ((path, bytes) in files) b.put(path, bytes)
@@ -354,6 +357,11 @@ class ArrivingInkSyncTest {
     fun waitingHandwritingOfAnyKindIsKept() {
         fun payload(vararg fields: Pair<String, String>) = emptyFamdPayload("2026-12-28T08:00:00.000Z").also { for ((field, json) in fields) it.fields[field] = parseJson(json) }
         fun famd(text: String, vararg fields: Pair<String, String>) = serializeFamd(text, payload(*fields)).encodeToByteArray()
+        fun turned(value: JsonValue): JsonValue = when (value) {
+            is JsonValue.Obj -> JsonValue.Obj(value.fields.entries.reversed().associateTo(LinkedHashMap()) { it.key to turned(it.value) })
+            is JsonValue.Arr -> JsonValue.Arr(value.items.mapTo(ArrayList()) { turned(it) })
+            else -> value
+        }
         fun link(from: String) = "noteLinks" to """[{"id":"l1","sourcePath":"$from","targetPath":"Other.md","page":1,"x":0.2,"y":0.3,"style":"arrow"}]"""
         val box = "textFields" to """[{"id":"b1","page":1,"x":0.1,"y":0.1,"width":0.3,"fontSize":16,"text":"box","updatedAt":5}]"""
         val line = "<!-- fanotes-ink:ink-w -->\n"
@@ -373,6 +381,7 @@ class ArrivingInkSyncTest {
             "a newer file" to Triple(newer, true, null),
             "nothing" to Triple(famd(""), false, null),
             "all of it, written otherwise" to Triple(famd(line + sheet + mark, link("X.pdf"), box), false, famd("<!--fanotes-ink:ink-w-->\n$mark\n$sheet", drawn, link("Y.pdf"), box)),
+            "fields in another order" to Triple(ink("s1"), false, serializeFamd("", turned(parseFamd(ink("s1", "s2").decodeToString()).payload!!) as JsonValue.Obj).encodeToByteArray()),
             "a drawing without its line" to Triple(ink("s1"), false, serializeFamd("More words", parseFamd(ink("s1", "s2").decodeToString()).payload!!).encodeToByteArray()),
         )
         for ((what, case) in cases) {
@@ -480,6 +489,128 @@ class ArrivingInkSyncTest {
             ink.remember()
             assertEquals(OldInk("one", content, 1L), known.old["X.famd"])
         }
+    }
+
+    /** An entry is there already, because the PDF was only saved again: it says nothing about handwriting that was changed since. */
+    @Test
+    fun anOlderEntryDoesNotHideThePdfOfLaterStrokes() {
+        for (synced in listOf(false, true)) for (earlier in listOf(false, true)) for (fails in listOf(false, true)) for (restart in listOf(false, true)) {
+            val what = "content of the last sync known $synced, earlier entry $earlier, the look fails once $fails, restart $restart"
+            val files = hashMapOf("X.pdf" to LocalBase("p", 2, "two", 1, 0), "X.famd" to LocalBase("i", 2, "", 1, 0))
+            val known = InkMemory()
+            if (earlier) known.old["X.famd"] = OldInk("one", "older", 1L)
+            var broken = fails
+            val drawn = InkHere("<!-- fanotes-ink:i -->".toByteArray(), "now", "raw", false)
+            fun start() = ArrivingInk(object : InkAccess {
+                override val table get() = files
+                override val memory get() = known
+                override fun now() = 1L
+                override fun takenHere(path: String) = false
+                override fun busy(path: String) = false
+                override suspend fun scan() = listOf("X.pdf", "X.famd")
+                override suspend fun read(path: String) = drawn.bytes
+                override suspend fun look(path: String) = if (broken) throw java.io.IOException("not now") else drawn
+                override fun metaOf(entry: SyncRemoteEntry) = null
+                override suspend fun writeNew(path: String, bytes: ByteArray) = false
+                override suspend fun takeAway(path: String, sha256: String, keep: Boolean) = false
+                override suspend fun save() = Unit
+                override fun log(text: String, word: String, path: String) = Unit
+            })
+            var ink = start()
+            // Known from before it was changed here: that is not what it holds now.
+            if (synced) { files["X.famd"] = LocalBase("i", 1, "synced", 1, 0); ink.remember(); files["X.famd"] = LocalBase("i", 2, "", 1, 0) }
+            ink.remember()
+            files["X.pdf"] = LocalBase("p", 3, "three", 1, 0)
+            ink.remember()
+            assertEquals(OldInk("two", "", 1L), known.old["X.famd"], what)
+            kotlinx.coroutines.runBlocking {
+                ink.last()
+                broken = false
+                if (restart) ink = start()
+                ink.last()
+                files["X.famd"] = LocalBase("i", 4, "now", 1, 0)
+                assertEquals(OldInk("two", "now", 1L), known.old["X.famd"], what)
+                assertEquals(ArrivingInk.Verdict.ASIDE, ink.decide(SyncRemoteEntry("i", 5, true, 0, null, null, null, null), "X.famd", drawn), what)
+            }
+        }
+    }
+
+    /** The same with the server: changed here, deleted elsewhere, not sent, another PDF, and deleted once more. */
+    @Test
+    fun strokesThatCouldNotBeSentDoNotStayOnAnotherPdfAfterOneMoreDelete() {
+        // [late]: this device hears of the delete and of the other PDF at once.
+        for (late in listOf(false, true)) for (unsent in listOf(false, true)) for (earlier in listOf(false, true)) for (restart in listOf(false, true)) for (end in 0..2) {
+            val what = "late $late, changed here $unsent, saved again before $earlier, restart $restart, ended after $end"
+            val w = pdfAndNote()
+            w.a.inkWaitMs = 0
+            if (earlier) { w.b.put("X.pdf", pdf("two")); w.settle() }
+            w.a.onlyReads = true
+            val had = if (unsent) listOf("s1", "s2") else listOf("s1")
+            if (unsent) w.a.put("X.famd", ink("s1", "s2"))
+            w.gone("X.md", "X.famd")
+            w.b.sync()
+            if (late && restart) w.a.restart()
+            if (!late) repeat(3) { w.a.trySync(); if (restart) w.a.restart() }
+            w.b.put("X.pdf", pdf("another"))
+            w.b.sync()
+            if (end > 0) w.a.endAfter = end
+            w.a.trySync()
+            if (end > 0 || restart) w.a.restart()
+            repeat(2) { w.a.trySync() }
+            w.a.onlyReads = false
+            w.settle()
+            if (w.b.bytes("X.famd") != null) { w.gone("X.famd"); w.b.sync(); w.settle() }
+            assertEquals(listOf("X (Konflikt h).famd", "X.pdf"), w.a.visible(), what)
+            assertEquals(had, w.a.strokes(w.a.copy()), what)
+            assertEquals(w.a.visible(), w.b.visible(), what)
+        }
+    }
+
+    /** Point 10 for handwriting that was drawn on while its delete waits: it is kept whole. Without a waiting delete it is an ordinary merge. */
+    @Test
+    fun handwritingDrawnOnWhileItsDeleteWaitsIsKeptWhole() {
+        for (all in listOf(false, true)) {
+            val w = pdfAndNote()
+            w.gone("X.md", "X.famd")
+            w.b.sync()
+            w.a.sync()
+            w.b.put("X.famd", if (all) ink("s1", "s5", "t1") else ink("t1"))
+            w.b.sync()
+            w.a.put("X.famd", ink("s1", "s5"))
+            if (!all) {
+                // Point 13 here too: without room only this file waits.
+                w.b.put("Other.md", note)
+                w.b.sync()
+                w.a.full = { "(Konflikt " in it }
+                w.a.sync()
+                assertEquals(listOf("s1", "s5"), w.a.strokes("X.famd"))
+                assertTrue("Other.md" in w.a.visible())
+                w.a.full = { false }
+            }
+            w.settle()
+            for (device in listOf(w.a, w.b)) {
+                assertEquals(if (all) listOf("s1", "s5", "t1") else listOf("t1"), device.strokes("X.famd"))
+                assertEquals(if (all) emptyList() else listOf(listOf("s1", "s5")), device.files().filter { "(Konflikt " in it }.map { device.strokes(it) })
+            }
+        }
+        // Another device only sent the same back: nothing was drawn anew there, so the strokes of this one stay on the page.
+        val same = pdfAndNote()
+        same.gone("X.md", "X.famd")
+        same.b.sync()
+        same.a.sync()
+        same.b.put("X.famd", ink("s1"))
+        same.b.sync()
+        same.a.put("X.famd", ink("s1", "s5"))
+        same.settle()
+        assertEquals(listOf("s1", "s5"), same.a.strokes("X.famd"))
+        assertEquals(listOf("X.famd", "X.pdf"), same.b.visible())
+        val w = pdfAndNote()
+        w.b.put("X.famd", ink("s1", "t1"))
+        w.b.sync()
+        w.a.put("X.famd", ink("s1", "s5"))
+        w.settle()
+        assertEquals(setOf("s1", "s5", "t1"), w.a.strokes("X.famd")!!.toSet())
+        assertEquals(listOf("X.famd", "X.md", "X.pdf"), w.a.visible())
     }
 
     /** Point 14: an archive that goes with the same pull keeps nothing, also while it is open and goes later. */
