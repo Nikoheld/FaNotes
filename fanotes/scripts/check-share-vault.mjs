@@ -109,7 +109,7 @@ const boot = async () => {
   process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
   handle = (await import('../../fanotes-site/sync-api.mjs')).handleSyncRequest
   const { createServer } = await import('vite')
-  const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false, watch: null } })
+  const vite = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), cacheDir: join(dataDirectory, 'vite'), appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false, watch: null } })
   const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
   const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
   const { UserShareManager } = await vite.ssrLoadModule('/src/lib/sync/userShares.ts')
