@@ -1,12 +1,12 @@
 {
  "about": [
-  "Handwriting inside an old .md (the block). The rule is FANOTE_FORMAT.md 11.7. All content is made up. Agreed on 2026-12-29 and not built yet: no check reads this file so far.",
-  "Each case: `points` of 11.7 (1 to 6; a to d are the additions of the agreement: a statistics only, b X.pdf beside it, c the order of the two files, d a block that cannot be read in the sync; archive), the files `before`, one `action`, the files `after` it, and what the note then shows. `open`: the case depends on this open question of the pull request that added the file, and holds the proposal.",
+  "Handwriting inside an old .md (the block). The rule is FANOTE_FORMAT.md 11.7. All content is made up. Agreed on 2026-12-29 and 2027-01-01, not built yet: no check reads this file so far.",
+  "Each case: `points` of 11.7 (1 to 6; a to d are the additions of the agreement: a statistics only, b X.pdf beside it, c the order of the two files, d a block that cannot be read in the sync; archive), the files `before`, one `action`, the files `after` it, and what the note then shows.",
   "A file: `text` is what stands in front of the payload. `block` is the payload inside a .md, `payload` that of a .famd. A .fanote is an object of its entries, {\"pdf\": true} a PDF. A file that is in `before` and not in `after` is gone; no file is there that `after` does not name.",
-  "A payload: `ink` names strokes of `strokes` below, `box` the text box, `stats` page statistics (only named where there is nothing else), `inkId` its ink.id, `pdfLayout` that ink.pdfLayout is there, `pageHeight` another sourceHeight. `damaged`: the last 20 characters are cut off. `newer`: header fanotes-famd:v3 and schema fanotes-famd-v3. Each case holds for a v1 and a v2 payload.",
+  "A payload: `ink` names strokes of `strokes` below, `box` the text box, `stats` page statistics (only named where there is nothing else), `inkId` its ink.id, `pdfLayout` that ink.pdfLayout is there, `pageHeight` another sourceHeight, `backups` one entry in noteBackups, `unknown` a key no app knows in the payload, `unknownInk` one in `ink` (both `unknownField` below). `headerless`: the payload as JSON without a header line. `damaged`: the last 20 characters are cut off. `newer`: header fanotes-famd:v3 and schema fanotes-famd-v3. Each case holds for a v1 and a v2 payload, a headerless one is v1.",
   "`same` as a file or an entry: byte for byte what it was (an entry: what its loose file was). As a block: byte for byte the block of before, with the line breaks in front of it. As a payload: header and payload of the block byte for byte. In `before`, the payload `block`: the same for the block of this case. `any`: with the block or without it. Other payloads and texts are compared by content: times, statistics and an ink line that a save adds do not count, except in the cases that have an ink line in a text.",
-  "Actions. open. save-text: only the text was edited, `text` is the new one. draw: `adds` and `erases` strokes. arrive: the sync brings `version` of `file`, which was not changed here since the last sync. convert: 11.3 or the importer of 11.6, new archives beside each other as they name them. `fails`: what cannot be done meanwhile: read-back (the new X.famd does not hold all), page (the page of its own cannot be written), history, ink-line (it cannot be written into X.md).",
-  "`between`: the files after each step, in this order. A kill there loses nothing: opened then, the case goes on from these files. `shown`: strokes and boxes on the page of the note, or unreadable (it is said that the handwriting cannot be read; no empty page to write on). `saved` false: the change is refused with a sentence, or stays as not saved. `reported`: the user is told of a page of its own. `history`: the versions that must be in the history because of the block (empty: none because of it). `again`: the sync tries again. `backup`: files the backup of the conversion has as they were. `owner`: the answer of 11.3 for X.famd after the action."
+  "Actions. open. save-text: only the text was edited, `text` is the new one. draw: `adds` and `erases` strokes. arrive: the sync brings `version` of `file`, which was not changed here since the last sync. convert: 11.3 or the importer of 11.6, new archives beside each other as they name them. `fails`: what cannot be done meanwhile: read-back (the new X.famd does not hold all), page (the page of its own cannot be written), history (no version can be kept), ink-line (it cannot be written into X.md).",
+  "`between`: the files after each step, in this order. A kill there loses nothing: opened then, the case goes on from these files. `shown`: strokes and boxes on the page of the note, or unreadable (it is said that the handwriting cannot be read; no empty page to write on). `saved` false: the change is refused with a sentence, or stays as not saved. `reported`: the user is told of a page of its own. `history`: the versions that must be in the history because of the block (empty: none because of it; for an archive its note.md and note.famd). `shownText`: the text the page and the editor show, where a case is about it. `again`: the sync tries again. `backup`: files the backup of the conversion has as they were. `owner`: the answer of 11.3 for X.famd after the action."
  ],
  "payload": {
   "ink": {"schemaVersion": 1, "title": "Biologie", "paperStyle": "blank", "sourceWidth": 900, "sourceHeight": 1273, "createdAt": "2026-03-02T08:00:00.000Z", "updatedAt": "2026-03-02T08:00:00.000Z"},
@@ -16,6 +16,8 @@
    "c": {"color": "#2457d6", "baseWidth": 2, "pressureEnabled": false, "points": [{"x": 0.2, "y": 0.4, "t": 0, "pressure": 0.5}, {"x": 0.3, "y": 0.42, "t": 8, "pressure": 0.5}]},
    "d": {"color": "#2457d6", "baseWidth": 2, "pressureEnabled": false, "points": [{"x": 0.2, "y": 0.5, "t": 0, "pressure": 0.5}, {"x": 0.3, "y": 0.52, "t": 8, "pressure": 0.5}]}
   },
+  "noteBackup": {"id": "backup-1", "createdAt": "2026-03-02T08:00:00.000Z", "content": "# Zellen"},
+  "unknownField": {"key": "futureField", "value": {"kind": "made-up"}},
   "pdfLayout": {"column": 700, "top": 24, "gap": 18, "border": 1},
   "textField": {"id": "box-1", "page": 1, "x": 0.1, "y": 0.4, "width": 0.3, "text": "Kern", "fontSize": 16},
   "pageStats": {"createdAt": "2026-03-02T08:00:00.000Z", "modifiedAt": "2026-03-02T08:00:00.000Z"},
@@ -48,7 +50,8 @@
    "between": [
     {"Biologie.md": "same", "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a"]}}},
     {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a"]}}}
-   ]
+   ],
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "only the block: its stroke is erased as the first change",
@@ -57,11 +60,11 @@
    "action": {"do": "draw", "adds": [], "erases": ["a"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b"]}}},
    "shown": {"ink": ["b"]},
-   "open": "Q1",
    "between": [
     {"Biologie.md": "same", "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "b"]}}},
     {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "b"]}}}
-   ]
+   ],
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "only the block, text boxes without a stroke: they count like handwriting",
@@ -69,7 +72,8 @@
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": [], "box": true}}},
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["c"], "box": true}}},
-   "shown": {"ink": ["c"], "box": true}
+   "shown": {"ink": ["c"], "box": true},
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "only the block: the new X.famd does not hold all of it when it is read back",
@@ -86,7 +90,8 @@
    "before": {"Biologie.markdown": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}},
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.markdown": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}},
-   "shown": {"ink": ["a", "c"]}
+   "shown": {"ink": ["a", "c"]},
+   "history": [{"file": "Biologie.markdown", "version": "before"}]
   },
   {
    "name": "both, the same strokes: X.famd is shown, once",
@@ -102,7 +107,8 @@
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a"]}}},
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}},
-   "shown": {"ink": ["a", "c"]}
+   "shown": {"ink": ["a", "c"]},
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, X.famd has more: the block goes at the next save of handwriting",
@@ -110,7 +116,8 @@
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "b"]}}},
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "b", "c"]}}},
-   "shown": {"ink": ["a", "b", "c"]}
+   "shown": {"ink": ["a", "b", "c"]},
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, the same strokes: a stroke of both is erased, no page comes of it",
@@ -118,7 +125,8 @@
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a", "b"]}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "b"]}}},
    "action": {"do": "draw", "adds": [], "erases": ["a"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b"]}}},
-   "shown": {"ink": ["b"]}
+   "shown": {"ink": ["b"]},
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, different strokes: X.famd alone is shown",
@@ -146,7 +154,8 @@
    "reported": true,
    "between": [
     {"Biologie.md": "same", "Biologie.famd": "same", "Biologie (Handschrift).famd": {"text": "", "payload": "same"}}
-   ]
+   ],
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, X.famd has only some of the strokes: the whole block becomes the page",
@@ -155,7 +164,8 @@
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}, "Biologie (Handschrift).famd": {"text": "", "payload": "same"}},
    "shown": {"ink": ["a", "c"]},
-   "reported": true
+   "reported": true,
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, different strokes: the name of the page is taken by another one",
@@ -164,7 +174,8 @@
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b", "c"]}}, "Biologie (Handschrift).famd": "same", "Biologie (Handschrift 2).famd": {"text": "", "payload": "same"}},
    "shown": {"ink": ["b", "c"]},
-   "reported": true
+   "reported": true,
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, different strokes: the page with these bytes is there already",
@@ -173,7 +184,8 @@
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b", "c"]}}, "Biologie (Handschrift).famd": "same"},
    "shown": {"ink": ["b", "c"]},
-   "reported": false
+   "reported": false,
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, different strokes: the page with these bytes is there under the second name",
@@ -182,7 +194,8 @@
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b", "c"]}}, "Biologie (Handschrift).famd": "same", "Biologie (Handschrift 2).famd": "same"},
    "shown": {"ink": ["b", "c"]},
-   "reported": false
+   "reported": false,
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, different strokes: the page with these bytes was converted meanwhile",
@@ -192,7 +205,7 @@
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b", "c"]}}, "Biologie (Handschrift).fanote": "same"},
    "shown": {"ink": ["b", "c"]},
    "reported": false,
-   "open": "Q6"
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, different strokes: the page cannot be written, so the block stays",
@@ -210,7 +223,7 @@
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"], "pageHeight": 2000}}, "Biologie (Handschrift).famd": {"text": "", "payload": "same"}},
    "shown": {"ink": ["a", "c"]},
    "reported": true,
-   "open": "Q2"
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "both, X.famd is damaged: nobody can compare, the block stays",
@@ -251,8 +264,7 @@
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": "same"},
    "shown": "unreadable",
-   "saved": false,
-   "open": "Q10"
+   "saved": false
   },
   {
    "name": "damaged block beside X.famd: a stroke goes into X.famd, the block stays, no page",
@@ -268,8 +280,7 @@
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"], "newer": true}}},
    "action": {"do": "save-text", "text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n"},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n", "block": "same"}},
-   "shown": "unreadable",
-   "open": "Q9"
+   "shown": "unreadable"
   },
   {
    "name": "block of a newer format beside X.famd: a stroke goes into X.famd, the block stays",
@@ -293,8 +304,7 @@
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": [], "stats": true}}},
    "action": {"do": "save-text", "text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n"},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n", "block": "any"}},
-   "shown": {"ink": []},
-   "open": "Q8"
+   "shown": {"ink": []}
   },
   {
    "name": "statistics only: the first stroke makes an ordinary X.famd",
@@ -303,8 +313,7 @@
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": "any"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["c"]}}},
    "shown": {"ink": ["c"]},
-   "reported": false,
-   "open": "Q8"
+   "reported": false
   },
   {
    "name": "statistics only beside X.famd: no page comes of it",
@@ -313,8 +322,7 @@
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": "any"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b", "c"]}}},
    "shown": {"ink": ["b", "c"]},
-   "reported": false,
-   "open": "Q8"
+   "reported": false
   },
   {
    "name": "sync: a version without a block replaces it after the old one is in the history",
@@ -369,8 +377,7 @@
    "action": {"do": "arrive", "file": "Biologie.md", "version": {"text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n", "block": {"ink": ["a"]}}},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n", "block": {"ink": ["a"]}}},
    "shown": {"ink": ["a"]},
-   "history": [{"file": "Biologie.md", "version": "before"}],
-   "open": "Q7"
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "sync: the block here is damaged",
@@ -400,46 +407,32 @@
    "history": []
   },
   {
-   "name": "conversion, only the block: it becomes note.famd",
+   "name": "conversion, only the block: note.md is X.md byte for byte, no note.famd",
    "points": ["5"],
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}},
    "action": {"do": "convert"},
-   "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "note.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": "same"}}},
+   "after": {"Biologie.fanote": {"note.md": "same"}},
    "shown": {"ink": ["a"]},
-   "backup": ["Biologie.md"],
-   "open": "Q5"
+   "backup": ["Biologie.md"]
   },
   {
-   "name": "conversion, both with the same strokes: X.famd becomes note.famd",
+   "name": "conversion, both with the same strokes: both go in as they are",
    "points": ["5"],
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a"]}}},
    "action": {"do": "convert"},
-   "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "note.famd": "same"}},
+   "after": {"Biologie.fanote": {"note.md": "same", "note.famd": "same"}},
    "shown": {"ink": ["a"]},
-   "backup": ["Biologie.md", "Biologie.famd"],
-   "open": "Q5"
+   "backup": ["Biologie.md", "Biologie.famd"]
   },
   {
-   "name": "conversion, both with different strokes: the block becomes a page of its own",
+   "name": "conversion, both with different strokes: both go in as they are, no page is made",
    "points": ["5"],
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b"]}}},
    "action": {"do": "convert"},
-   "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "note.famd": "same"}, "Biologie (Handschrift).fanote": {"note.famd": {"text": "", "payload": "same"}}},
+   "after": {"Biologie.fanote": {"note.md": "same", "note.famd": "same"}},
    "shown": {"ink": ["b"]},
-   "reported": true,
-   "backup": ["Biologie.md", "Biologie.famd"],
-   "open": "Q5"
-  },
-  {
-   "name": "conversion, the name of the page is taken",
-   "points": ["5"],
-   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b"]}}, "Biologie (Handschrift).fanote": {"note.famd": {"text": "", "payload": {"ink": ["d"]}}}},
-   "action": {"do": "convert"},
-   "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "note.famd": "same"}, "Biologie (Handschrift).fanote": "same", "Biologie (Handschrift 2).fanote": {"note.famd": {"text": "", "payload": "same"}}},
-   "shown": {"ink": ["b"]},
-   "reported": true,
-   "backup": ["Biologie.md", "Biologie.famd"],
-   "open": "Q5"
+   "reported": false,
+   "backup": ["Biologie.md", "Biologie.famd"]
   },
   {
    "name": "conversion, damaged block: it stays in note.md byte for byte",
@@ -451,24 +444,22 @@
    "backup": ["Biologie.md"]
   },
   {
-   "name": "conversion, statistics only: no note.famd",
+   "name": "conversion, statistics only: note.md is X.md byte for byte, no note.famd",
    "points": ["5", "a"],
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": [], "stats": true}}},
    "action": {"do": "convert"},
-   "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": "any"}}},
+   "after": {"Biologie.fanote": {"note.md": "same"}},
    "shown": {"ink": []},
-   "backup": ["Biologie.md"],
-   "open": "Q8"
+   "backup": ["Biologie.md"]
   },
   {
-   "name": "conversion, X.pdf beside it and X.famd the PDF's: the block is the note's handwriting",
+   "name": "conversion, X.pdf beside it and X.famd the PDF's: the block stays the note's handwriting",
    "points": ["5", "6"],
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "Biologie.pdf": {"pdf": true}, "Biologie.famd": {"text": "", "payload": {"ink": ["b"], "pdfLayout": true}}},
    "action": {"do": "convert"},
-   "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "note.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": "same"}}, "Biologie (2).fanote": {"document.pdf": "same", "note.famd": "same"}},
+   "after": {"Biologie.fanote": {"note.md": "same"}, "Biologie (2).fanote": {"document.pdf": "same", "note.famd": "same"}},
    "shown": {"ink": ["a"]},
-   "backup": ["Biologie.md", "Biologie.famd", "Biologie.pdf"],
-   "open": "Q3"
+   "backup": ["Biologie.md", "Biologie.famd", "Biologie.pdf"]
   },
   {
    "name": "archive, block in note.md and no note.famd: it is shown, never as text",
@@ -492,7 +483,8 @@
    "before": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}}},
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "note.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}}},
-   "shown": {"ink": ["a", "c"]}
+   "shown": {"ink": ["a", "c"]},
+   "history": [{"file": "Biologie.fanote", "version": "before"}]
   },
   {
    "name": "archive, block and note.famd with different strokes: the block becomes a page beside the archive",
@@ -504,7 +496,8 @@
    "reported": true,
    "between": [
     {"Biologie.fanote": "same", "Biologie (Handschrift).famd": {"text": "", "payload": "same"}}
-   ]
+   ],
+   "history": [{"file": "Biologie.fanote", "version": "before"}]
   },
   {
    "name": "archive, damaged block: saving the text writes it back as it is",
@@ -515,13 +508,134 @@
    "shown": "unreadable"
   },
   {
+   "name": "archive, block and note.famd with the same strokes: the block goes",
+   "points": ["2", "archive"],
+   "before": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "note.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a"]}}}},
+   "action": {"do": "draw", "adds": ["c"]},
+   "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "note.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}}},
+   "shown": {"ink": ["a", "c"]},
+   "history": [{"file": "Biologie.fanote", "version": "before"}]
+  },
+  {
+   "name": "archive, different strokes, the name of the page is taken",
+   "points": ["2", "archive"],
+   "before": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "note.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b"]}}}, "Biologie (Handschrift).famd": {"text": "", "payload": {"ink": ["d"]}}},
+   "action": {"do": "draw", "adds": ["c"]},
+   "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "note.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["b", "c"]}}}, "Biologie (Handschrift).famd": "same", "Biologie (Handschrift 2).famd": {"text": "", "payload": "same"}},
+   "shown": {"ink": ["b", "c"]},
+   "reported": true,
+   "history": [{"file": "Biologie.fanote", "version": "before"}]
+  },
+  {
+   "name": "archive, statistics only: the first stroke makes an ordinary note.famd",
+   "points": ["a", "archive"],
+   "before": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": [], "stats": true}}}},
+   "action": {"do": "draw", "adds": ["c"]},
+   "after": {"Biologie.fanote": {"note.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": "any"}, "note.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["c"]}}}},
+   "shown": {"ink": ["c"]},
+   "reported": false
+  },
+  {
+   "name": "both, X.famd lacks only the backups of the block: the block goes, the history has them",
+   "points": ["2"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"], "backups": true}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a"]}}},
+   "action": {"do": "draw", "adds": ["c"]},
+   "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}},
+   "shown": {"ink": ["a", "c"]},
+   "reported": false,
+   "history": [{"file": "Biologie.md", "version": "before"}]
+  },
+  {
+   "name": "both, X.famd lacks a field of the block no app knows: a page",
+   "points": ["2"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"], "unknown": true}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a"]}}},
+   "action": {"do": "draw", "adds": ["c"]},
+   "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}, "Biologie (Handschrift).famd": {"text": "", "payload": "same"}},
+   "shown": {"ink": ["a", "c"]},
+   "reported": true,
+   "history": [{"file": "Biologie.md", "version": "before"}]
+  },
+  {
+   "name": "both, X.famd lacks a field of ink no app knows: a page",
+   "points": ["2"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"], "unknownInk": true}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a"]}}},
+   "action": {"do": "draw", "adds": ["c"]},
+   "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}, "Biologie (Handschrift).famd": {"text": "", "payload": "same"}},
+   "shown": {"ink": ["a", "c"]},
+   "reported": true,
+   "history": [{"file": "Biologie.md", "version": "before"}]
+  },
+  {
+   "name": "both, the same strokes: no version can be kept, so the block stays and the stroke is saved",
+   "points": ["2"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a"]}}},
+   "action": {"do": "draw", "adds": ["c"], "fails": "history"},
+   "after": {"Biologie.md": "same", "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}},
+   "shown": {"ink": ["a", "c"]},
+   "history": []
+  },
+  {
+   "name": "only the block: no version can be kept, so the block stays and the stroke is saved",
+   "points": ["1", "c"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}},
+   "action": {"do": "draw", "adds": ["c"], "fails": "history"},
+   "after": {"Biologie.md": "same", "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}},
+   "shown": {"ink": ["a", "c"]},
+   "history": []
+  },
+  {
+   "name": "block of a newer format: no line of it is shown as text",
+   "points": ["3"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"], "newer": true}}},
+   "action": {"do": "open"},
+   "after": {"Biologie.md": "same"},
+   "shown": "unreadable",
+   "shownText": "# Zellen\n\nDie Zelle hat einen Kern.\n"
+  },
+  {
+   "name": "typed text that only looks like a header: all of it is shown",
+   "points": ["3"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n\nSo beginnt ein Block: <!-- fanotes-famd:v3 chars=120 -->\n<!-- fanotes-famd:v3 -->\n<!-- fanotes-famd:vX chars=120 -->\nfanotes-famd:v3 chars=120\nEnde.\n"}},
+   "action": {"do": "open"},
+   "after": {"Biologie.md": "same"},
+   "shown": {"ink": []},
+   "shownText": "# Zellen\n\nDie Zelle hat einen Kern.\n\nSo beginnt ein Block: <!-- fanotes-famd:v3 chars=120 -->\n<!-- fanotes-famd:v3 -->\n<!-- fanotes-famd:vX chars=120 -->\nfanotes-famd:v3 chars=120\nEnde.\n"
+  },
+  {
+   "name": "typed text that only looks like a header: it is saved like any text",
+   "points": ["3"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}},
+   "action": {"do": "save-text", "text": "# Zellen\n\nDie Zelle hat einen Kern.\n\nSo beginnt ein Block: <!-- fanotes-famd:v3 chars=120 -->\n<!-- fanotes-famd:v3 -->\n<!-- fanotes-famd:vX chars=120 -->\nfanotes-famd:v3 chars=120\nEnde.\n"},
+   "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n\nSo beginnt ein Block: <!-- fanotes-famd:v3 chars=120 -->\n<!-- fanotes-famd:v3 -->\n<!-- fanotes-famd:vX chars=120 -->\nfanotes-famd:v3 chars=120\nEnde.\n"}},
+   "shown": {"ink": []},
+   "shownText": "# Zellen\n\nDie Zelle hat einen Kern.\n\nSo beginnt ein Block: <!-- fanotes-famd:v3 chars=120 -->\n<!-- fanotes-famd:v3 -->\n<!-- fanotes-famd:vX chars=120 -->\nfanotes-famd:v3 chars=120\nEnde.\n"
+  },
+  {
+   "name": "payload without a header: it is a block that cannot be read, and not shown as text",
+   "points": ["3"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"], "headerless": true}}},
+   "action": {"do": "open"},
+   "after": {"Biologie.md": "same"},
+   "shown": "unreadable",
+   "shownText": "# Zellen\n\nDie Zelle hat einen Kern.\n"
+  },
+  {
+   "name": "payload without a header: saving the text writes it back as it is",
+   "points": ["3"],
+   "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"], "headerless": true}}},
+   "action": {"do": "save-text", "text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n"},
+   "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n", "block": "same"}},
+   "shown": "unreadable"
+  },
+  {
    "name": "X.pdf beside it, typed text: the new X.famd is claimed by the note",
    "points": ["b", "c", "6"],
    "before": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "block": {"ink": ["a"]}}, "Biologie.pdf": {"pdf": true}},
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}, "Biologie.famd": {"text": "# Zellen\n\nDie Zelle hat einen Kern.\n", "payload": {"ink": ["a", "c"]}}, "Biologie.pdf": "same"},
    "shown": {"ink": ["a", "c"]},
-   "owner": "note"
+   "owner": "note",
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "X.pdf beside it, no typed text but the ink line of the block: the note claims the new X.famd",
@@ -530,7 +644,8 @@
    "action": {"do": "draw", "adds": ["c"]},
    "after": {"Biologie.md": {"text": "<!-- fanotes-ink:ink-block -->\n"}, "Biologie.famd": {"text": "<!-- fanotes-ink:ink-block -->\n", "payload": {"ink": ["a", "c"], "inkId": "ink-block"}}, "Biologie.pdf": "same"},
    "shown": {"ink": ["a", "c"]},
-   "owner": "note"
+   "owner": "note",
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "X.pdf beside it, neither typed text nor an ink line: the ink line goes into X.md first",
@@ -540,12 +655,12 @@
    "after": {"Biologie.md": {"text": "<!-- fanotes-ink:ink-block -->\n"}, "Biologie.famd": {"text": "<!-- fanotes-ink:ink-block -->\n", "payload": {"ink": ["a", "c"], "inkId": "ink-block"}}, "Biologie.pdf": "same"},
    "shown": {"ink": ["a", "c"]},
    "owner": "note",
-   "open": "Q4",
    "between": [
     {"Biologie.md": {"text": "<!-- fanotes-ink:ink-block -->\n", "block": "same"}, "Biologie.pdf": "same"},
     {"Biologie.md": {"text": "<!-- fanotes-ink:ink-block -->\n", "block": "same"}, "Biologie.famd": {"text": "<!-- fanotes-ink:ink-block -->\n", "payload": {"ink": ["a"], "inkId": "ink-block"}}, "Biologie.pdf": "same"},
     {"Biologie.md": {"text": "<!-- fanotes-ink:ink-block -->\n"}, "Biologie.famd": {"text": "<!-- fanotes-ink:ink-block -->\n", "payload": {"ink": ["a"], "inkId": "ink-block"}}, "Biologie.pdf": "same"}
-   ]
+   ],
+   "history": [{"file": "Biologie.md", "version": "before"}]
   },
   {
    "name": "X.pdf beside it, neither typed text nor an ink line, and X.md cannot take one: the block stays",
@@ -572,8 +687,7 @@
    "action": {"do": "open"},
    "after": {"Biologie.md": "same", "Biologie.pdf": "same", "Biologie.famd": "same"},
    "shown": {"ink": ["a"]},
-   "owner": "pdf",
-   "open": "Q3"
+   "owner": "pdf"
   },
   {
    "name": "X.pdf beside it, X.famd is the PDF's: no stroke, nothing of the two is mixed",
@@ -583,8 +697,7 @@
    "after": {"Biologie.md": "same", "Biologie.pdf": "same", "Biologie.famd": "same"},
    "shown": {"ink": ["a"]},
    "owner": "pdf",
-   "saved": false,
-   "open": "Q3"
+   "saved": false
   },
   {
    "name": "X.pdf beside it, X.famd is unclear: it is shown as ever and the block stays",
@@ -593,8 +706,7 @@
    "action": {"do": "save-text", "text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n"},
    "after": {"Biologie.md": {"text": "# Zellen\n\nDie Zelle hat einen Kern und eine Wand.\n", "block": "same"}, "Biologie.pdf": "same", "Biologie.famd": "same"},
    "shown": {"ink": ["b"]},
-   "owner": "unclear",
-   "open": "Q3"
+   "owner": "unclear"
   }
  ]
 }
