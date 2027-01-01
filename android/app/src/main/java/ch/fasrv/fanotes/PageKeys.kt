@@ -2,6 +2,7 @@ package ch.fasrv.fanotes
 
 import android.app.Activity
 import android.graphics.Rect
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -14,8 +15,9 @@ import android.view.ViewGroup
  *
  * Asked when the key goes down, not when a note opens, so opening one shows no keyboard and no focus ring.
  *
- * While another note opens, its keys go nowhere: the page still shows the note before, and the drawer's list or a button has the
- * focus. Android itself gives it to the first button when a key ends the touch mode, and that is no choice of the user either.
+ * While another note opens, the page still shows the note before, and the drawer's list or a button has the focus. Android itself
+ * gives it to the first button when a key ends the touch mode, and that is no choice of the user either. What is typed then waits
+ * for the chosen note (as in the desktop app's editorHandoff.ts) and never goes to another one; every other key goes nowhere.
  */
 internal class PageKeys(private val activity: Activity) {
     /** Whether the page is in front: no dialog, palette, drawer, menu or other screen. */
@@ -47,6 +49,13 @@ internal class PageKeys(private val activity: Activity) {
     private val dropped = HashSet<Int>()
     private var droppedAt = 0L
     private var droppedOn: Any? = null
+
+    /** The note that is typed for now, with the turn it was chosen in (see FaNotesViewModel.typedFor). */
+    var typedFor: () -> Pair<Int, String>? = { null }
+
+    /** What was typed for [note] before the page had it. */
+    private class Held(val note: Pair<Int, String>, val since: Long) { val keys = ArrayList<KeyEvent>() }
+    private var held: Held? = null
 
     private fun decor(): View = activity.window.decorView
 
@@ -95,6 +104,8 @@ internal class PageKeys(private val activity: Activity) {
             dropped += code
             return true
         }
+        // What waits was typed before this key.
+        typeHeld()
         if (inSplit || (focused != null && !isSplit(focused)) || (focused == null && focus != null && walking && walkingSince == asked()) || !pageInFront()) return false
         // Another note in one of the panes since then: it is not known which one is meant, so the main view.
         val split = usedSplit && usedWith == shown()
@@ -109,16 +120,52 @@ internal class PageKeys(private val activity: Activity) {
         if (opening()) {
             droppedAt = event.eventTime
             droppedOn = now
+            hold(event)
             return true
         }
         // The opening failed while the user types on: the rest of the word is not for the note that stayed.
         if (droppedOn != null && droppedOn === now && event.eventTime - droppedAt < TYPING_PAUSE_MS) {
             droppedAt = event.eventTime
+            held = null
             return true
         }
         droppedOn = null
         // The page takes over a new note with its next frame; until then it holds the text of the one before.
-        return panes.any { it is NotePageView && it.shows !== now }
+        if (panes.none { it is NotePageView && it.shows !== now }) return false
+        hold(event)
+        return true
+    }
+
+    /** Keeps [event] for the chosen note if it is one of typing. A shortcut is gone: it was meant for what was on the screen. */
+    private fun hold(event: KeyEvent) {
+        val note = typedFor()
+        val waiting = held?.takeIf { it.note == note } ?: note?.let { Held(it, event.eventTime) }
+        held = waiting
+        if (waiting == null || !isTyping(event) || event.eventTime - waiting.since > HOLD_MS) return
+        waiting.keys += KeyEvent(event)
+    }
+
+    /** Types what waits into the chosen note once the page has it; throws it away if that note did not come or the user went elsewhere. */
+    fun typeHeld() {
+        val waiting = held ?: return
+        if (opening()) return
+        if (typedFor() != waiting.note) { held = null; return }
+        val panes = panes()
+        val page = panes.firstOrNull { it is NotePageView } as NotePageView? ?: return
+        if (page.shows !== opened()) return
+        held = null
+        if (waiting.keys.isEmpty() || SystemClock.uptimeMillis() - waiting.since > HOLD_MS || !pageInFront()) return
+        val focus = decor().findFocus()
+        val focused = focus?.let { paneOf(it, panes) }
+        if (focused != null && isSplit(focused) && usedSince == asked()) return
+        if (focus != null && focused == null && (focus.onCheckIsTextEditor() || walking && walkingSince == asked())) return
+        val field = page.keyField()
+        // Without the text a letter is a shortcut of the pen tools.
+        if (field === page || !field.requestFocus()) return
+        for (key in waiting.keys) {
+            page.dispatchKeyEvent(key)
+            page.dispatchKeyEvent(KeyEvent.changeAction(key, KeyEvent.ACTION_UP))
+        }
     }
 
     private fun paneOf(view: View, panes: List<View>): View? =
@@ -147,6 +194,18 @@ internal class PageKeys(private val activity: Activity) {
 
     private companion object {
         const val TYPING_PAUSE_MS = 1000L
+        /** As on the desktop: what is older surprises more than it helps. */
+        const val HOLD_MS = 15_000L
+    }
+}
+
+/** A key that writes, or takes the last one back. Not one that moves in the text: until it is laid out there is no line to move in. */
+private fun isTyping(event: KeyEvent): Boolean {
+    // The right Alt key writes characters such as @.
+    if (event.isCtrlPressed || event.isMetaPressed || event.metaState and KeyEvent.META_ALT_LEFT_ON != 0) return false
+    return when (event.keyCode) {
+        KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DEL -> true
+        else -> event.unicodeChar != 0
     }
 }
 

@@ -788,6 +788,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     internal fun anotherNoteOpens(): Boolean =
         notesInTheMaking > 0 || chosenNote?.let { (generation, path) -> generation == openGeneration && path != shownPath() } == true
 
+    /**
+     * The note that what is typed now is for, with the turn it was asked for in: another one after every choice, reload or change of
+     * the folder. The chosen one while it opens, then the shown one. None while a new note is made: it has no name yet.
+     */
+    internal fun typedFor(): Pair<Int, String>? =
+        if (notesInTheMaking > 0) null
+        else chosenNote?.takeIf { it.first == openGeneration } ?: open.value?.path?.let { openGeneration to it }
+
     /** From the change of the folder until its remembered tabs are read (see [switchVaultTo]). */
     private var adoptingFolder = false
 

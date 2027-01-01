@@ -699,7 +699,7 @@ class TabletPanelsTest {
     }
 
     @Test
-    fun keysTypedWhileANoteOpensGoNowhereAndTheNextOnesIntoIt() {
+    fun keysTypedWhileANoteOpensWaitForIt() {
         threeNotes()
         showTree()
         val disk = slowDisk()
@@ -712,12 +712,14 @@ class TabletPanelsTest {
         assertEquals("the note before", "Eins", model.markdown.value)
         disk.go()
         settle("Zwei open") { model.open.value?.path == "Zwei.md" && !model.showList.value && page()?.shows === model.shownPage }
+        idle(50)
+        assertEquals("in order, and without another key", "Zweiabc ", model.markdown.value)
         type("d")
         key(KeyEvent.KEYCODE_SPACE)
         type("e")
-        assertEquals("without a tap on the page", "Zweid e", model.markdown.value)
+        assertEquals("without a tap on the page", "Zweiabc d e", model.markdown.value)
         assertFalse("the menu button was not pressed", model.showList.value)
-        assertOnDisk("Eins" to "Eins", "Zwei" to "Zweid e", "Drei" to "Drei")
+        assertOnDisk("Eins" to "Eins", "Zwei" to "Zweiabc d e", "Drei" to "Drei")
     }
 
     @Test
@@ -732,7 +734,7 @@ class TabletPanelsTest {
         disk.go()
         settle("Zwei open") { model.open.value?.path == "Zwei.md" && page()?.shows === model.shownPage }
         type("d")
-        assertEquals("Zweid", model.markdown.value.replace("\n", "").let { if (it.startsWith("d")) it.drop(1) + "d" else it })
+        assertTrue(model.markdown.value, model.markdown.value.replace("\n", "") in listOf("Zweiabcd", "abcdZwei"))
         assertOnDisk("Eins" to "Einsx")
     }
 
@@ -748,8 +750,69 @@ class TabletPanelsTest {
         disk.go()
         settle("Drei open") { model.open.value?.path == "Drei.md" && page()?.shows === model.shownPage }
         type("e")
-        assertEquals("Dreie", model.markdown.value)
-        assertOnDisk("Eins" to "Eins", "Zwei" to "Zwei", "Drei" to "Dreie")
+        assertEquals("Dreicde", model.markdown.value)
+        assertOnDisk("Eins" to "Eins", "Zwei" to "Zwei", "Drei" to "Dreicde")
+    }
+
+    @Test
+    fun aNoteChosenAgainGetsOnlyWhatWasTypedSince() {
+        threeNotes()
+        showTree()
+        val disk = slowDisk()
+        for ((name, typed) in listOf("Zwei" to "ab", "Drei" to "", "Zwei" to "ef")) { tapInTheList(name); type(typed) }
+        disk.go()
+        settle("Zwei open") { model.open.value?.path == "Zwei.md" && page()?.shows === model.shownPage }
+        idle(50)
+        assertEquals("Zweief", model.markdown.value)
+        assertOnDisk("Eins" to "Eins", "Zwei" to "Zweief", "Drei" to "Drei")
+    }
+
+    /** What is typed for Zwei while it opens and [meanwhile] happens does not come into it. */
+    private fun nothingWaitsAfter(meanwhile: () -> Unit, back: () -> Unit = {}) {
+        threeNotes()
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Zwei")
+        type("ab[")
+        meanwhile()
+        disk.go()
+        settle("Zwei open") { model.open.value?.path == "Zwei.md" && page()?.shows === model.shownPage }
+        idle(300)
+        back()
+        idle(300)
+        assertEquals("Zwei", model.markdown.value)
+        assertOnDisk("Eins" to "Eins", "Zwei" to "Zwei", "Drei" to "Drei")
+    }
+
+    @Test
+    fun keysOlderThanFifteenSecondsAreGone() = nothingWaitsAfter({ idle(16_000) })
+
+    @Test
+    fun keysForANoteAreGoneWhenTheUserOpensThePalette() = nothingWaitsAfter({ model.paletteOpen.value = true; idle(300) }, { model.paletteOpen.value = false })
+
+    @Test
+    fun lettersWaitForNoTextWhileOnlyThePenIsInUse() = nothingWaitsAfter({ model.showText.value = false; idle(300) }) {
+        assertEquals("[ turns the sheet, but not one typed for a text", 0.0, page()!!.ink.cameraSample()!!.rotation.toDouble(), 0.0)
+    }
+
+    @Test
+    fun onlyTypingWaitsForANote() {
+        threeNotes()
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Zwei")
+        key(KeyEvent.KEYCODE_DPAD_LEFT)
+        key(KeyEvent.KEYCODE_FORWARD_DEL)
+        type("ac")
+        key(KeyEvent.KEYCODE_P, ctrl)
+        key(KeyEvent.KEYCODE_A, ctrl)
+        key(KeyEvent.KEYCODE_DPAD_LEFT)
+        type("B")
+        disk.go()
+        settle("Zwei open") { model.open.value?.path == "Zwei.md" && page()?.shows === model.shownPage }
+        idle(300)
+        assertFalse(model.paletteOpen.value)
+        assertEquals("ZweiacB", model.markdown.value)
     }
 
     @Test
@@ -771,17 +834,20 @@ class TabletPanelsTest {
         idle(1500)
         type("e")
         assertEquals("after a pause the shown note is meant", "Einse", model.markdown.value)
+        model.openPath("Zwei.md")
+        settle("Zwei open") { model.open.value?.path == "Zwei.md" && page()?.shows === model.shownPage }
+        idle(300)
+        assertEquals("nor into the next note", "Zwei", model.markdown.value)
     }
 
     @Test
-    fun aKeyBeforeThePageHasTheNewTextReachesNoNote() {
+    fun aKeyBeforeThePageHasTheNewTextWaitsForIt() {
         threeNotes()
         type("x")
         openedBeforeThePageHears("Zwei.md") { type("a") }
         settle("the page has Zwei") { page()?.shows === model.shownPage }
         type("b")
-        assertEquals("Zweib".toSortedSet(), model.markdown.value.toSortedSet())
-        assertEquals(5, model.markdown.value.length)
+        assertTrue(model.markdown.value, model.markdown.value in listOf("Zweiab", "abZwei"))
         assertOnDisk("Eins" to "Einsx")
     }
 
@@ -849,7 +915,7 @@ class TabletPanelsTest {
         disk.go()
         settle("Drei open") { model.open.value?.path == "Drei.md" && page()?.shows === model.shownPage }
         type("c")
-        assertEquals("Dreic", model.markdown.value)
+        assertEquals("Dreibc", model.markdown.value)
         assertEquals(split, model.splitMarkdown.value)
         assertOnDisk("Eins" to "Eins")
     }
