@@ -1,5 +1,21 @@
 # Änderungsverlauf
 
+## 2027.1.1
+
+- Aktualisiere bitte zuerst alle Computer, danach Tablet und Handy
+- Die Suche findet handgeschriebene Wörter und Text in Textfeldern
+- Ganze handgeschriebene Seiten in Text umwandeln, mit Spalten, Kästen, Skizzen und Formeln
+- Dateien und Ordner anheften, Vorschau-Tab, Notizen und PDFs öffnen dort, wo du warst
+- Eine andere Notiz in die offene Notiz einfügen
+- Versionsverlauf mit Handschrift und Bildern, auch für gelöschte Notizen
+- Aufgaben auf dem Tablet bearbeiten, gelöschte Aufgaben und Termine zurückholen
+- PDF-Formularfelder sind eingeschaltet, auch für nummerierte Aufgaben ohne Linien
+- Notizen mit Zeichen wie ? oder : im Namen kommen auch auf Windows an
+- Ein PDF und eine Notiz mit gleichem Namen behalten ihre eigene Handschrift
+- Genauere 3D-Modelle der Zeichentabletts, Geschichten sind jetzt freiwillig
+- Kanti+: TAM-Intranet, zwei Schulen in einer Ansicht, geänderte und gelöschte Noten bleiben sichtbar
+- Sehr viele Korrekturen beim Speichern, Umbenennen und Synchronisieren
+
 ## 2026.12.2-beta.9
 
 - When a PDF and a note have the same name, typing, renaming, moving or deleting the note no longer takes the PDF's handwriting. Update FaNotes on all your devices: an older version still takes the handwriting. (#2430)
