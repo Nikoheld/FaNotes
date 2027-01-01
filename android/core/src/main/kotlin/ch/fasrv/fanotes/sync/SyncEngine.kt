@@ -272,6 +272,18 @@ interface SyncHost {
     }
 
     /**
+     * [writeIfUnchanged] over [here], the bytes the file must still have, once they are in the note's version history. Throws
+     * [ch.fasrv.fanotes.vault.VersionNotKeptException] when they cannot be kept; then nothing is written. Hosts with a
+     * per-file write lock do all of it inside.
+     */
+    suspend fun writeKeeping(path: String, bytes: ByteArray, mtimeMs: Long, here: ByteArray): SyncScanEntry? {
+        val expected = sha256Hex(here)
+        if (!stillIs(path, expected)) return null
+        if (!keepBeforeMerge(path, here, bytes)) throw ch.fasrv.fanotes.vault.VersionNotKeptException(path)
+        return writeIfUnchanged(path, bytes, mtimeMs, expected)
+    }
+
+    /**
      * Writes [size] bytes from [open] whose SHA-256 must be [sha256], replacing the file only once the new bytes are
      * complete and checked (a large download is never held whole where the host streams: the apps use
      * [ch.fasrv.fanotes.vault.VaultIo.writeVerified]). Throws, leaving the previous file, when the bytes differ.
@@ -423,6 +435,7 @@ private class LocalIoGuardHost(private val inner: SyncHost) : SyncHost by inner 
     override suspend fun stat(path: String): SyncScanEntry? = local { inner.stat(path) }
     override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry = local { inner.write(path, bytes, mtimeMs) }
     override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? = local { inner.writeIfUnchanged(path, bytes, mtimeMs, expectedSha256) }
+    override suspend fun writeKeeping(path: String, bytes: ByteArray, mtimeMs: Long, here: ByteArray): SyncScanEntry? = local { inner.writeKeeping(path, bytes, mtimeMs, here) }
     override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry = local { inner.writeVerified(path, open, size, sha256, mtimeMs) }
     override suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? =
         local { inner.writeVerifiedIfUnchanged(path, open, size, sha256, mtimeMs, expectedSha256) }
@@ -2335,7 +2348,7 @@ class SyncEngine(
                         // Entry-by-entry merge instead of a conflict copy. The base is the remote revision, so the next push uploads the merge.
                         // A save made while the remote copy downloaded is newer than the snapshot this merge was built from.
                         if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
-                        currentHost.writeIfUnchanged(path, mergedList, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
+                        replaceHere(path, mergedList, options.now(), local.bytes, currentHost) ?: return ApplyResult("deferred", path)
                         log("info", if (managedKind == ManagedKind.HOMEWORK) "“$path” was merged task by task." else "“$path” was merged event by event.", "merged", path)
                         // Size and mtime of the remote copy, so the push scan sees the merged file as changed.
                         table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
@@ -2510,6 +2523,10 @@ class SyncEngine(
                 // goes to this device's trash first, so it stays recoverable. A note edited here as well keeps its copy.
                 if (local != null && !storyAdopt && changedLocal == null && remoteKind == NoteSyncKind.BLANK && local.kind == NoteSyncKind.PRESENT) {
                     if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                    if (blockGoesAt(path, local.bytes, body) && !currentHost.keepBeforeMerge(path, local.bytes, body)) {
+                        tellNotKept(path)
+                        return ApplyResult("deferred", path)
+                    }
                     if (!currentHost.trashIfUnchanged(path, sha256Hex(local.bytes))) return ApplyResult("deferred", path)
                 }
                 val expectedSha = if (local != null && changedLocal == null && remoteKind == NoteSyncKind.BLANK && local.kind == NoteSyncKind.PRESENT) null else local?.let { sha256Hex(it.bytes) }
@@ -2530,7 +2547,10 @@ class SyncEngine(
                     result = "conflict"
                 }
                 // The write names the bytes this decision was made on: a save since the snapshot is not replaced.
-                val stat = currentHost.writeIfUnchanged(path, body, meta.mtimeMs.takeIf { it > 0 } ?: options.now(), expectedSha)
+                val mtimeMs = meta.mtimeMs.takeIf { it > 0 } ?: options.now()
+                // Everything of this device's file is in the conflict copy or in the trash then.
+                val stat = if (local == null || expectedSha == null || copyWritten != null) currentHost.writeIfUnchanged(path, body, mtimeMs, expectedSha)
+                else replaceHere(path, body, mtimeMs, local.bytes, currentHost)
                 if (stat == null) {
                     copyWritten?.let { runCatching { currentHost.remove(it) } }
                     return ApplyResult("deferred", path)
@@ -2550,6 +2570,31 @@ class SyncEngine(
                 idIndex[entry.id] = path
                 return ApplyResult(result, path)
             }
+        }
+    }
+
+    private fun blockGoesAt(path: String, here: ByteArray, next: ByteArray): Boolean =
+        (path.endsWith(".md", ignoreCase = true) || path.endsWith(".markdown", ignoreCase = true)) && ch.fasrv.fanotes.vault.blockGoes(here, next)
+
+    /** The files whose version could not be kept: said once. */
+    private val notKept = HashSet<String>()
+
+    private fun tellNotKept(path: String) {
+        if (notKept.add(path)) log("warn", "“$path” holds handwriting that the version on the server lacks, and it could not be kept in the version history. Nothing was replaced; it is tried again later.", "not-downloaded", path, "history")
+    }
+
+    /**
+     * Writes [next] in place of [here], the bytes it was decided on, and null when the file is another one by now. What an old `.md`
+     * holds in itself (its block) and [next] lacks goes into the history of the note first. Where that fails nothing is written,
+     * also null: the entry waits and holds the cursor.
+     */
+    private suspend fun replaceHere(path: String, next: ByteArray, mtimeMs: Long, here: ByteArray, currentHost: SyncHost): SyncScanEntry? {
+        if (!blockGoesAt(path, here, next)) return currentHost.writeIfUnchanged(path, next, mtimeMs, sha256Hex(here))
+        return try {
+            currentHost.writeKeeping(path, next, mtimeMs, here).also { if (it != null) notKept.remove(path) }
+        } catch (_: ch.fasrv.fanotes.vault.VersionNotKeptException) {
+            tellNotKept(path)
+            null
         }
     }
 

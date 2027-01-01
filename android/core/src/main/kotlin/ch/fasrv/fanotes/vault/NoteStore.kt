@@ -770,8 +770,9 @@ class NoteStore(
         before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
         fun write() = writeFiles(opened, document, text, now, textFieldBase, guardDisk, payloadPatch, own, inVault, before)
-        // Whose handwriting it is, and the write, are one step also for the sync.
-        return if (inVault && opened.kind == NoteKind.PDF && !isFanotePath(opened.path)) NameLocks.holding(opened.path, ::write) else write()
+        // Whose handwriting it is, and the write, are one step also for the sync. So are the look at a text note, its version in the
+        // history and the write: the sync keeps and replaces it under the same lock.
+        return if (inVault && !isFanotePath(opened.path)) NameLocks.holding(opened.path, ::write) else write()
     }
 
     private fun writeFiles(

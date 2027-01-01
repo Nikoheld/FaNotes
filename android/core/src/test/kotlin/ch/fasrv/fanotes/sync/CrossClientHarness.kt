@@ -223,6 +223,8 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     @Volatile var afterScan: (() -> Unit)? = null
     /** The version history has no room: a merge may not write over this device's version. */
     @Volatile var refuseHistory = false
+    /** Runs when a version is in the history and the file is not replaced yet, under the lock of the name. */
+    @Volatile var whileKept: (() -> Unit)? = null
     /** The app storage takes no small record any more: it is full or read-only. */
     @Volatile var recordsFail: java.io.IOException? = null
     /** The small records are there but cannot be read now. */
@@ -244,6 +246,15 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
             if (full(path)) throw java.io.IOException("No space left on device")
             change { vault.write(path, bytes) }
             return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        }
+        /** As the apps do it: the look, the version and the write under one lock. */
+        override suspend fun writeKeeping(path: String, bytes: ByteArray, mtimeMs: Long, here: ByteArray): SyncScanEntry? = ch.fasrv.fanotes.vault.ifFileUnchanged(vault, null, path, sha256Hex(here)) {
+            if (refuseHistory) throw ch.fasrv.fanotes.vault.VersionNotKeptException(path)
+            change { ch.fasrv.fanotes.vault.keepVersionOrRefuse(vault, path, here, bytes) }
+            whileKept?.invoke()
+            if (full(path)) throw java.io.IOException("No space left on device")
+            change { vault.write(path, bytes) }
+            SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
         override suspend fun remove(path: String) { if (path in stuck) throw java.io.IOException("in use"); change { vault.delete(path) } }
         override suspend fun trash(path: String) {

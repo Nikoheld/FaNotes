@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import ch.fasrv.fanotes.sync.SyncHost
 import ch.fasrv.fanotes.sync.SyncScanEntry
+import ch.fasrv.fanotes.sync.sha256Hex
 import ch.fasrv.fanotes.vault.FanoteWorkspace
 import ch.fasrv.fanotes.vault.VaultIo
 import ch.fasrv.fanotes.vault.ifFileUnchanged
@@ -53,6 +54,12 @@ class IoSyncHost(
         withContext(Dispatchers.IO) { ifFileUnchanged(io(), workspace(), path, expectedSha256, change) }
 
     override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? = ifUnchanged(path, expectedSha256) {
+        io().write(path, bytes)
+        SyncScanEntry(path, bytes.size.toLong(), io().mtime(path).takeIf { it > 0 } ?: mtimeMs)
+    }
+
+    override suspend fun writeKeeping(path: String, bytes: ByteArray, mtimeMs: Long, here: ByteArray): SyncScanEntry? = ifUnchanged(path, sha256Hex(here)) {
+        ch.fasrv.fanotes.vault.keepVersionOrRefuse(io(), path, here, bytes)
         io().write(path, bytes)
         SyncScanEntry(path, bytes.size.toLong(), io().mtime(path).takeIf { it > 0 } ?: mtimeMs)
     }

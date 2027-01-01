@@ -180,7 +180,12 @@ fun recordNoteHistoryBytes(
  * under the path the editor keeps its history (a PDF's and a handwriting note's under the `.famd`). False when that failed;
  * then nothing may be written over it.
  */
-fun keepVersionBeforeMerge(io: VaultIo, path: String, bytes: ByteArray, merged: ByteArray): Boolean = if (isFanotePath(path)) keepArchiveBeforeMerge(io, path, bytes, merged) else try {
+fun keepVersionBeforeMerge(io: VaultIo, path: String, bytes: ByteArray, merged: ByteArray): Boolean = if (isFanotePath(path)) keepArchiveBeforeMerge(io, path, bytes, merged) else NameLocks.holding(path) {
+    // A save of the note writes the same list of versions: one after the other, or one of the two would be lost from it.
+    keepLooseVersion(io, path, bytes)
+}
+
+private fun keepLooseVersion(io: VaultIo, path: String, bytes: ByteArray): Boolean = try {
     val famd = if (extensionOf(path) == ".famd") path else ch.fasrv.fanotes.famd.companionPath(path, ".famd")
     val text = if (famd != path) path else listOf(".md", ".markdown").map { ch.fasrv.fanotes.famd.companionPath(path, it) }.firstOrNull { io.exists(it) }
     val besidePdf = io.exists(ch.fasrv.fanotes.famd.companionPath(path, ".pdf"))
@@ -192,6 +197,14 @@ fun keepVersionBeforeMerge(io: VaultIo, path: String, bytes: ByteArray, merged: 
     true
 } catch (_: Exception) {
     false
+}
+
+/** The version of the note here could not be kept in its history, so nothing was written over it. */
+class VersionNotKeptException(path: String) : IllegalStateException("$path could not be kept in the history")
+
+/** [keepVersionBeforeMerge] for a write that must not happen without it. */
+fun keepVersionOrRefuse(io: VaultIo, path: String, here: ByteArray, next: ByteArray) {
+    if (!keepVersionBeforeMerge(io, path, here, next)) throw VersionNotKeptException(path)
 }
 
 /**

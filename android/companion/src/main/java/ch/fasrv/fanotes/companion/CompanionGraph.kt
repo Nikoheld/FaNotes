@@ -2102,6 +2102,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             baseVault.write(path, bytes)
             SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
+        override suspend fun writeKeeping(path: String, bytes: ByteArray, mtimeMs: Long, here: ByteArray): SyncScanEntry? = ifUnchanged(path, ch.fasrv.fanotes.sync.sha256Hex(here)) {
+            ch.fasrv.fanotes.vault.keepVersionOrRefuse(baseVault, path, here, bytes)
+            baseVault.write(path, bytes)
+            SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        }
         override suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? =
             ifUnchanged(path, expectedSha256) {
                 baseVault.writeDownloaded(path, open, size, sha256)
