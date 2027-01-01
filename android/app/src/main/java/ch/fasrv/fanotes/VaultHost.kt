@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import ch.fasrv.fanotes.sync.SyncHost
 import ch.fasrv.fanotes.sync.SyncScanEntry
+import ch.fasrv.fanotes.sync.sha256Hex
 import ch.fasrv.fanotes.vault.FanoteWorkspace
 import ch.fasrv.fanotes.vault.VaultIo
 import ch.fasrv.fanotes.vault.ifFileUnchanged
@@ -57,6 +58,12 @@ class IoSyncHost(
         SyncScanEntry(path, bytes.size.toLong(), io().mtime(path).takeIf { it > 0 } ?: mtimeMs)
     }
 
+    override suspend fun writeKeeping(path: String, bytes: ByteArray, mtimeMs: Long, here: ByteArray): SyncScanEntry? = ifUnchanged(path, sha256Hex(here)) {
+        ch.fasrv.fanotes.vault.keepVersionOrRefuse(io(), path, here, bytes)
+        io().write(path, bytes)
+        SyncScanEntry(path, bytes.size.toLong(), io().mtime(path).takeIf { it > 0 } ?: mtimeMs)
+    }
+
     override suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? =
         ifUnchanged(path, expectedSha256) {
             io().writeDownloaded(path, open, size, sha256)
@@ -83,8 +90,8 @@ class IoSyncHost(
 
     override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = io().openSource(path)
 
-    override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(io(), path, bytes, merged) }
+    override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray, lasting: Boolean): Boolean =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(io(), path, bytes, merged, lasting) }
 
     /** A merged conflict copy goes to the app's trash, where it can be restored. */
     override suspend fun trash(path: String) = trashNow(path)

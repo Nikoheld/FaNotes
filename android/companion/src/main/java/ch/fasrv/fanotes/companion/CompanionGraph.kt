@@ -2102,6 +2102,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             baseVault.write(path, bytes)
             SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
+        override suspend fun writeKeeping(path: String, bytes: ByteArray, mtimeMs: Long, here: ByteArray): SyncScanEntry? = ifUnchanged(path, ch.fasrv.fanotes.sync.sha256Hex(here)) {
+            ch.fasrv.fanotes.vault.keepVersionOrRefuse(baseVault, path, here, bytes)
+            baseVault.write(path, bytes)
+            SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        }
         override suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? =
             ifUnchanged(path, expectedSha256) {
                 baseVault.writeDownloaded(path, open, size, sha256)
@@ -2138,8 +2143,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val file = File(stateDir, fingerprint(vaultId) + ".json")
             if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.encodeToByteArray())
         }
-        override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean =
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(baseVault, path, bytes, merged) }
+        override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray, lasting: Boolean): Boolean =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(baseVault, path, bytes, merged, lasting) }
 
         override suspend fun readMergeBase(slot: String): String? = File(stateDir, fingerprint("merge-base:$slot") + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeMergeBase(slot: String, json: String?) {

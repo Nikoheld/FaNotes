@@ -132,6 +132,23 @@ class SyncHostLockTest {
         assertFalse(file.exists())
     }
 
+    /** Handwriting in an old `X.md` goes into the history before the file is replaced; without room there nothing is written. */
+    @Test
+    fun aVersionIsKeptOrNothingIsReplaced() {
+        val note = File(fixture.vault, "Alt.md").apply { parentFile!!.mkdirs(); writeText("von hier\n") }
+        val here = note.readBytes()
+        val history = File(fixture.vault, ch.fasrv.fanotes.vault.historyDirectory("Alt.md")).apply { parentFile!!.mkdirs(); writeText("x") }
+        fun replace(seen: ByteArray) = runBlocking { runCatching { graph.host().writeKeeping("Alt.md", "fremd\n".encodeToByteArray(), 1L, seen) } }
+        assertTrue(replace(here).exceptionOrNull() is ch.fasrv.fanotes.vault.VersionNotKeptException)
+        assertEquals("von hier\n", note.readText())
+        history.delete()
+        assertEquals(null, replace("vorher\n".encodeToByteArray()).getOrThrow())
+        assertFalse(history.exists())
+        assertEquals(6L, replace(here).getOrThrow()?.size)
+        assertEquals("fremd\n", note.readText())
+        assertEquals(listOf("von hier\n"), history.listFiles()!!.filter { it.extension == "md" }.map { it.readText() })
+    }
+
     /** What the sync brings reaches the pause before the next round of the conversion, so a new entry is not hidden for an hour. */
     @Test
     fun aListThatArrivesBesideItsArchiveCallsForTheConversion() {
