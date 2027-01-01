@@ -1842,7 +1842,7 @@ Checks: `check-fanote-import.mjs`, `check-fanote-import-two-devices.mjs`.
 
 ### 11.7 Handwriting inside an old `.md`
 
-**Agreed 2026-12-29 and 2027-01-01, not built yet.** Sentences marked (proposal) are not agreed. Until an app has the rule it does what it did.
+**Agreed 2026-12-29 and 2027-01-01, not built yet.** Until an app has the rule it does what it did.
 Cases as data: `scripts/fixtures/famd-block-cases.json`, one list for all apps.
 
 An old `X.md` (or `X.markdown`) can hold a famd payload in the text file itself. The **block** is everything that reading cuts
@@ -1857,6 +1857,7 @@ up where it was not written.
 - **A header this version does not know** begins a block only where the whole line has exactly the form of ours:
   `<!-- fanotes-famd:v<number> chars=<number> -->`, with or without more ` <name>=<value>` before the ` -->`. Any other line is text, however
   similar, and is never hidden. Such a block is cut off only for showing, never at a save: the save puts the same bytes back.
+  Where it is cut off, the note always says that it holds handwriting it cannot read (point 3), so nothing disappears silently.
 - **`X.famd` holds all of it** is `famdHolds` (11.6, "A delete of `X.famd`", point 10), asked with the block alone: the text in front of
   it is the note's and is not compared. Besides, the size and origin of the page (`sourceWidth`, `sourceHeight`, `sourceOriginX`,
   `sourceOriginY`) have to be the same, and missing in both or in none, and so does every **unknown field** of the block: any key the app
@@ -1911,12 +1912,12 @@ handwriting, the note as it was goes into the history, and both entries change i
 block becomes one, together with the change; else the block goes or becomes a page, as in point 2. The page is a file beside the archive,
 `X (Handschrift).famd`, written and read back before that save. An app that only shows archives shows the block when there is no
 `note.famd`, and never as text. A loose `X.famd` that the importer finds beside an archive with a block and no `note.famd` goes in as in
-11.6, and the block is then decided by point 2 (proposal).
+11.6, and the block is then decided by point 2.
 
-**Links and exports** (proposal). Where `X.famd` is shown, what goes out of `X.md` or `note.md` leaves the block out: a link never carries
+**Links and exports.** Where `X.famd` is shown, what goes out of `X.md` or `note.md` leaves the block out: a link never carries
 handwriting the note itself does not show.
 
-**The sentence when a page was made** (proposal): "In „X“ lag noch ältere Handschrift. Sie ist jetzt eine eigene Seite: „X (Handschrift)“." /
+**The sentence when a page was made**, in every language of the app: "In „X“ lag noch ältere Handschrift. Sie ist jetzt eine eigene Seite: „X (Handschrift)“." /
 "“X” still held older handwriting. It is now a page of its own: “X (Handschrift)”."
 
 **An app that does not know this rule** shows no handwriting for "only the block", or cuts the block out at a save. It loses nothing for
