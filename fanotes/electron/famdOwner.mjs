@@ -28,7 +28,7 @@ const inkLines = (text) => [...String(text).matchAll(/<!--\s*fanotes-ink:([a-zA-
 
 const filled = (value) => Array.isArray(value) && value.length > 0
 /** Strokes anywhere in an ink document, unpacked or in stored columns (as `inkHasMarks` in famd.cjs). */
-const inked = (value, depth = 0) => {
+export const inked = (value, depth = 0) => {
   if (!value || depth > 24 || typeof value !== 'object') return false
   if (Array.isArray(value)) return value.some((item) => inked(item, depth + 1))
   return (typeof value.famdPts === 'string' && value.famdPts.length > 0) || filled(value.points) || filled(value.figurePaths)

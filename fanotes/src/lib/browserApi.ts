@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS } from '../defaults'
 import { getUiLanguage } from '../i18n'
 import type { AppSettings, BootstrapData, DrawingLibraryDocument, FaNotesApi, PaperStyle, ServerBackupState, UpdateState, VaultEntry, WorksheetDocument } from '../types'
 import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, type TrashSnapshot } from './browserTrash'
+import { blockGoes, textBesideBlock } from '../../electron/famdBlock.mjs'
 import { laterStats, movedNoteStatsKey, noteStatsKey, NOTE_STATS_PREFIX, textSaveOf } from './webNoteSave'
 import type { PageStats } from './pageStats'
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
@@ -334,7 +335,10 @@ export function createBrowserApi(): FaNotesApi {
   const storyTimes = new Map<string, number>()
   let subjectBooks: SubjectBookRecord[] = []
   let folderLocations: FolderLocationMap = {}
-  const noteHistory = new Map<string, Array<{ id: string; createdAt: string; content: string; bytes: number; tier?: 'week' | 'short'; ext?: string; companion?: string }>>()
+  type NoteVersion = { id: string; createdAt: string; content: string; bytes: number; tier?: 'week' | 'short'; ext?: string; companion?: string; kept?: boolean }
+  /** The versions of this session, and those that are `kept` in the vault (`note-version:<id>`) because handwriting inside a `.md` went. */
+  const noteHistory = new Map<string, NoteVersion[]>()
+  const NOTE_VERSION_PREFIX = 'note-version:'
   let cachedTree: VaultEntry[] | null = null
   let updateState: UpdateState = {
     status: 'up-to-date', supported: false, currentVersion: WEB_VERSION, latestVersion: WEB_VERSION,
@@ -471,6 +475,25 @@ export function createBrowserApi(): FaNotesApi {
     if (moves.length) await write('meta', (store) => { for (const { row, key } of moves) { store.delete(row.key); store.put({ ...row, key }) } }, false)
   }
 
+  /** Keeps `content` among the versions of a note for good, unless it is there already. Rejects when it could not be written. */
+  const keepForGood = async (logical: string, content: string) => {
+    if (noteHistory.get(logical)?.some((version) => version.kept && version.content === content)) return
+    const createdAt = new Date().toISOString()
+    const version: NoteVersion = { id: `${createdAt}-${Math.random().toString(36).slice(2, 8)}`, createdAt, content, bytes: textBytes(content), tier: 'week', ext: '.md', kept: true }
+    await setMeta(`${NOTE_VERSION_PREFIX}${version.id}`, { path: logical, ...version }, false)
+    noteHistory.set(logical, [...noteHistory.get(logical) ?? [], version])
+  }
+  const moveKeptVersions = async (from: string, to: string) => {
+    for (const [path, list] of [...noteHistory]) {
+      const kept = path === from || path.startsWith(`${from}/`) ? list.filter((version) => version.kept) : []
+      if (!kept.length) continue
+      const next = `${to}${path.slice(from.length)}`
+      await write('meta', (store) => { for (const version of kept) store.put({ key: `${NOTE_VERSION_PREFIX}${version.id}`, value: { path: next, ...version } } satisfies MetaRecord) }, false)
+      noteHistory.set(path, list.filter((version) => !version.kept))
+      noteHistory.set(next, [...noteHistory.get(next) ?? [], ...kept])
+    }
+  }
+
   const retargetPdfOcr = async (from: string, to: string | null) => {
     const moves: Array<{ from: string; doc: PdfOcrCache | null }> = []
     for (const [stored, doc] of pdfOcr) {
@@ -602,6 +625,11 @@ export function createBrowserApi(): FaNotesApi {
       if (key.startsWith('page-text:')) {
         const record = sanitizePageTextRecord(value)
         if (record && record.path === key.slice('page-text:'.length)) pageText.set(record.path, record)
+        continue
+      }
+      if (key.startsWith(NOTE_VERSION_PREFIX) && isRecord(value)) {
+        const { path, ...version } = value as unknown as NoteVersion & { path: string }
+        noteHistory.set(path, [...noteHistory.get(path) ?? [], version])
         continue
       }
       if (!key.startsWith('pdf-ocr:')) continue
@@ -841,6 +869,7 @@ export function createBrowserApi(): FaNotesApi {
   }
   const remapNotePaper = async (from: string, to: string | null, withStats = true) => {
     await remapFileColors(from, to)
+    if (to !== null && to !== from) await moveKeptVersions(from, to)
     const kept = to === null || to === from ? [] : await localBackups(from)
     if (to !== null && kept.length) {
       await setMeta(`note-backups:${to}`, [...await localBackups(to), ...kept].map((item) => ({ ...item, notePath: to })), false)
@@ -1288,11 +1317,12 @@ export function createBrowserApi(): FaNotesApi {
       }
       if (previous) {
         const nowMs = Date.now()
+        const isFamd = snapshotExtension(logical) === '.famd'
+        // Before the list is read: the sync can add a version meanwhile.
+        const companion = isFamd || previous.content === content ? '' : ((await ownFamd(logical))?.content ?? '')
         const kept = retainSnapshots(noteHistory.get(logical) ?? [], nowMs)
         let next = kept
         if (previous.content !== content) {
-          const isFamd = snapshotExtension(logical) === '.famd'
-          const companion = isFamd ? '' : ((await ownFamd(logical))?.content ?? '')
           const last = kept.at(-1)
           const same = Boolean(last && last.content === previous.content && (last.companion ?? '') === companion)
           const tier = same ? null : nextSnapshotTier(kept, nowMs)
@@ -1311,9 +1341,13 @@ export function createBrowserApi(): FaNotesApi {
         }
         noteHistory.set(logical, next)
       }
+      const parser = { parseFamd, stripFamdPayload }
+      // A version from the history brings a page that takes the place of the one inside the `.md`.
+      if (previous?.content.includes('fanotes-famd') && !/\.famd$/iu.test(path) && textSaveOf(path, previous.content, content) === 'into' && blockGoes(previous.content, content, parser, 0)) await keepForGood(logical, previous.content)
       // A `.famd`, and an older `.md` with its handwriting inside, hold more than the text that is saved here.
       const saving = rewriteRecord(path, (stored) => {
         const how = textSaveOf(path, stored, content)
+        if (how === 'beside') return textBesideBlock(stored ?? '', stripFamdPayload(content), parser)
         return how === 'nothing' ? null : how === 'into' ? famdWithText(stored ?? '', content) : content
       }, guard?.expect)
       // Begun beside it, not after: a page that is closing has no time for a second step. A failure costs statistics only.
@@ -2534,7 +2568,8 @@ export function createBrowserApi(): FaNotesApi {
       getSubjectBooks: () => subjectBooks,
       setSubjectBooks: async (books) => { subjectBooks = books; await setMeta('subjectBooks', books) },
       putFile: async (record) => { await write('files', (store) => { store.put(record) }); files.set(record.path, record) },
-      deleteFile: async (path) => { await write('files', (store) => { store.delete(path) }); files.delete(path); noteHistory.delete(path) },
+      deleteFile: async (path) => { await write('files', (store) => { store.delete(path) }); files.delete(path); noteHistory.set(path, (noteHistory.get(path) ?? []).filter((version) => version.kept)) },
+      keepVersion: async (path) => { const record = files.get(path); if (record) await keepForGood(logicalPathForStored(folderLocations, path), record.content) },
       putAsset: async (path, blob) => {
         await write('assets', (store) => { store.put({ path, value: blob } satisfies AssetRecord) })
         const previous = assetUrls.get(path)

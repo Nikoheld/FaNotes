@@ -63,7 +63,8 @@ try {
 
   // A save of the text: looking writes nothing, and an older `.md` keeps the handwriting it holds inside.
   const { textSaveOf, noteStatsKey, movedNoteStatsKey, laterStats } = await server.ssrLoadModule('/src/lib/webNoteSave.ts')
-  const noteRecordAfterSave = (file, held, sent) => ({ nothing: () => null, into: () => famdWithText(held ?? '', sent), whole: () => sent })[textSaveOf(file, held, sent)]()
+  const { blockOf, textBesideBlock } = await server.ssrLoadModule('/electron/famdBlock.mjs')
+  const noteRecordAfterSave = (file, held, sent) => ({ nothing: () => null, beside: () => textBesideBlock(held, famd.stripFamdPayload(sent), famd), into: () => famdWithText(held ?? '', sent), whole: () => sent })[textSaveOf(file, held, sent)]()
   const seen = (text) => famd.writePageStatsIntoNote(text, stats)
   for (const plain of ['A\n\nB', 'A\n\nB\n\n\n', 'A\r\n\r\nB\r\n', '\uFEFFA\n\nB  \n']) {
     assert.equal(noteRecordAfterSave('N.md', plain, seen(famd.parseFamd(plain).markdown)), null, 'only looked at')
@@ -88,6 +89,66 @@ try {
   }
   assert.ok(noteRecordAfterSave('N.famd', '', famd.serializeFamd('', { ...famd.emptyFamdPayload(), textFields: [box] }, 'v1')).includes('im Feld'), 'boxes that come with the text are stored')
   assert.throws(() => noteRecordAfterSave('N.famd', '<!-- fanotes-famd:v1 chars=9 -->\n{"defekt"', seen('')), /nicht überschrieben/u, 'a damaged companion is still reported')
+  // Whatever an older `.md` holds inside stays byte for byte, also when nobody can read it (the cases of famd-block-cases.json).
+  const cut = (text) => text.slice(0, -20)
+  const later = (text) => text.replace(/fanotes-famd:v[12]/u, 'fanotes-famd:v3').replace(/fanotes-famd-v[12]/u, 'fanotes-famd-v3')
+  const { createBrowserSyncHost } = await server.ssrLoadModule('/src/lib/sync/browserSyncHost.ts')
+  const { noteContentLinkedToInk } = await server.ssrLoadModule('/src/lib/noteInkLink.ts')
+  const at = '2026-01-01T00:00:00.000Z'
+  for (const encoding of ['v1', 'v2']) {
+    const held = (more) => famd.serializeFamd('Text', { ...famd.emptyFamdPayload(at), ...more }, encoding)
+    const inked = held({ ink: strokes })
+    const big = { version: 1, strokes: Array.from({ length: 2000 }, (_, line) => ({ points: Array.from({ length: 40 }, (_unused, step) => ({ x: step / 50, y: line / 2500 })) })) }
+    for (const [name, old] of Object.entries({ strokes: inked, boxes: held({ textFields: [box] }), damaged: cut(inked), newer: later(inked), 'newer, damaged': cut(later(inked)), 'damaged boxes': cut(held({ textFields: [box] })), '2,000 strokes': held({ ink: big }) })) {
+      const block = old.slice('Text'.length)
+      for (const sent of [seen('Neuer Text'), 'Neuer Text']) {
+        const once = noteRecordAfterSave('N.md', old, sent)
+        assert.equal(once, `Neuer Text${block}`, `${encoding} ${name}: the block stays byte for byte`)
+        assert.equal(noteRecordAfterSave('N.md', once, sent.replace('Neuer', 'Dritter')), `Dritter Text${block}`, `${encoding} ${name}: once`)
+      }
+      const empty = noteRecordAfterSave('N.markdown', old, seen(''))
+      assert.equal(empty, block, `${encoding} ${name}: an empty text`)
+      assert.equal(noteRecordAfterSave('N.md', `\uFEFFEins\r\nText${block}`, 'Eins\nNeu'), `\uFEFFEins\r\nNeu${block}`, `${encoding} ${name}: line endings`)
+    }
+    assert.equal(blockOf(famd.writePageStatsIntoNote('Text', stats), famd), null, 'statistics are no handwriting')
+    for (const unread of [cut(inked), later(inked)]) {
+      assert.throws(() => noteRecordAfterSave('N.md', unread, famd.serializeFamd('Text', { ...famd.emptyFamdPayload(), ink: strokes }, 'v1')), undefined, 'a page from the history does not go over one that cannot be read')
+    }
+    // A drawing is linked in the text in front of it.
+    const unread = encoding === 'v1' ? cut(inked) : later(inked)
+    assert.equal(noteContentLinkedToInk(unread, 'd-1'), `Text\n<!-- fanotes-ink:d-1 -->${unread.slice(4)}`)
+
+    // The sync keeps the note before it replaces it, or does not replace it.
+    const other = { version: 1, strokes: [...strokes.strokes, { points: [{ x: 0.5, y: 0.5 }, { x: 0.6, y: 0.6 }] }] }
+    const arrives = async (here, next, broken = false) => {
+      const vault = { files: new Map([['N.md', { path: 'N.md', content: here, modifiedAt: at }]]), invalidateTree: () => {}, versions: [] }
+      vault.keepVersion = async (file) => { if (broken) throw new Error('QuotaExceededError'); vault.versions.push(vault.files.get(file).content) }
+      vault.putFile = async (record) => { vault.files.set(record.path, record) }
+      const answer = await createBrowserSyncHost(vault).write('N.md', new TextEncoder().encode(next), 0).then(() => 'written', (error) => String(error.message))
+      return { answer, versions: vault.versions, now: vault.files.get('N.md').content }
+    }
+    const boxed = held({ ink: strokes, textFields: [box] })
+    for (const [name, here, next, keeps] of [
+      ['no block arrives', inked, 'Neu', true], ['a stroke is missing', held({ ink: other }), inked, true], ['a box is missing', boxed, inked, true],
+      ['everything and more', inked, held({ ink: other }), false], ['the block here is damaged', cut(inked), 'Neu', true], ['the one that arrives is damaged', inked, cut(inked), true],
+      ['of a newer format', later(inked), inked, true], ['the same', cut(inked), `Neu${cut(inked).slice(4)}`, false], ['statistics only', famd.writePageStatsIntoNote('Text', stats), 'Neu', false], ['no block', 'Text', 'Neu', false],
+    ]) {
+      assert.deepEqual(await arrives(here, next), { answer: 'written', versions: keeps ? [here] : [], now: next }, `${encoding}: ${name}`)
+      if (!keeps) continue
+      const refused = await arrives(here, next, true)
+      assert.match(refused.answer, /SYNC_STALE/u, name)
+      assert.equal(refused.now, here)
+    }
+    const large = held({ ink: big })
+    const started = performance.now()
+    assert.equal((await arrives(large, held({ ink: { ...big, strokes: big.strokes.slice(1) } }))).versions.length, 1)
+    assert.ok(performance.now() - started < 250, `${encoding}: 2,000 strokes do not hold up the window`)
+  }
+  for (const typed of ['Siehe `<!-- fanotes-famd:v2` im Text', '<!-- fanotes-famd:v3 chars=12 -->\nDamit beginnt ein Block.']) {
+    assert.equal(blockOf(typed, famd), null, typed)
+    assert.equal(noteRecordAfterSave('N.md', typed, 'Neu'), 'Neu')
+  }
+
   // The statistics of this browser: found from the note, its PDF and its companion, and they go along with a rename.
   assert.equal(noteStatsKey('A/N.md'), noteStatsKey('A/N.famd'))
   assert.equal(movedNoteStatsKey(noteStatsKey('A/N.md'), 'A/N.md', 'B/M.md'), noteStatsKey('B/M.md'))

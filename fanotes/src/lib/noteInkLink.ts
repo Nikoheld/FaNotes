@@ -11,7 +11,8 @@
  * The marker is placed exactly like the app's `attachNoteInk` (App.tsx), so the app's later text save writes the
  * same bytes. A note that already names a record is left alone.
  */
-import { inkHasMarks, parseFamd, serializeFamd, famdEncodingForSave } from './famd'
+import { blockOf, textBesideBlock } from '../../electron/famdBlock.mjs'
+import { inkHasMarks, parseFamd, serializeFamd, famdEncodingForSave, stripFamdPayload } from './famd'
 
 const NOTE_INK_MARKER = /<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/u
 const INK_ID = /^[a-zA-Z0-9_-]{1,96}$/u
@@ -23,9 +24,12 @@ export const noteContentLinkedToInk = (stored: string, id: string): string | nul
   if (!INK_ID.test(id)) return null
   const { markdown, payload } = parseFamd(stored)
   if (noteInkMarkerId(markdown)) return null
-  const separator = markdown && !markdown.endsWith('\n') ? '\n' : ''
-  const linked = `${markdown}${separator}<!-- fanotes-ink:${id} -->\n`
-  return payload ? serializeFamd(linked, payload, famdEncodingForSave(stored)) : linked
+  const withLink = (text: string) => `${text}${text && !text.endsWith('\n') ? '\n' : ''}<!-- fanotes-ink:${id} -->\n`
+  if (payload) return serializeFamd(withLink(markdown), payload, famdEncodingForSave(stored))
+  // Handwriting in the file that nobody can read stays behind the link, byte for byte.
+  const parser = { parseFamd, stripFamdPayload }
+  const block = blockOf(stored, parser)
+  return (block && textBesideBlock(stored, withLink(block.text), parser)) ?? withLink(markdown)
 }
 
 /** The parts of a drawing record that decide which of two versions of a page is shown. */

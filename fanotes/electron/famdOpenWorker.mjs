@@ -10,6 +10,7 @@ import { readFamdFacts } from './famdOwner.mjs'
 const require = createRequire(import.meta.url)
 const { composeFamdCompanion, openFamdFile, parseFamd, rewriteFamdText, stripFamdPayload } = require('./famd.cjs')
 const { composeMarkdownSave } = require('./markdown-save.cjs')
+const { dropsBlock } = require('./keep-before-sync.cjs')
 const { composeInkSave } = require('./ink-arrival.cjs')
 const { assertHeldVersion } = require('./note-save-guard.cjs')
 
@@ -73,6 +74,10 @@ parentPort.on('message', (message) => {
       // A large `.md` save: the main thread already read the file and only writes the result.
       assertHeldVersion(message.existing ?? null, message.expect ?? null, message.filePath ?? 'note')
       parentPort.postMessage({ id, ok: true, result: composeMarkdownSave(message.existing ?? null, message.content, undefined, message.untouched === true) })
+      return
+    }
+    if (message?.op === 'dropsBlock') {
+      parentPort.postMessage({ id, ok: true, result: dropsBlock(message.here, message.after) })
       return
     }
     if (message?.op === 'inspectDrawing') {

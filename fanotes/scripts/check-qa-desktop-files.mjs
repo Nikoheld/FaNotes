@@ -150,6 +150,18 @@ try {
   ok('mode 0664 kept on a plain note', (fs.statSync(plain).mode & 0o777) === 0o664, (fs.statSync(plain).mode & 0o777).toString(8))
   ok('no temporary files left', !fs.readdirSync(path.dirname(note)).some((name) => name.endsWith('.tmp')))
 
+  // Handwriting inside an older `.md` that nobody can read stays byte for byte behind the saved text.
+  const blocks = ['v1', 'v2'].map((encoding) => {
+    const whole = famd.serializeFamd('# Alt', { ink: { strokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] }] } }, encoding)
+    return [`Mathe/Alt ${encoding}.md`, whole.slice('# Alt'.length, -20)]
+  })
+  for (const [name, block] of blocks) fs.writeFileSync(path.join(profile.vault, name), `# Alt${block}`)
+  const damaged = await page.evaluate(async (names) => {
+    for (const name of names) for (const text of ['# Neu\n', '# Neuer\n']) await window.fanotes.writeFile(name, text)
+    return true
+  }, blocks.map(([name]) => name)).catch((error) => String(error))
+  ok('a damaged page inside a .md stays as it is', damaged === true && blocks.every(([name, block]) => fs.readFileSync(path.join(profile.vault, name), 'utf8') === `# Neuer${block}`), damaged)
+
   // D-37: hidden names are refused instead of vanishing.
   const hidden = await page.evaluate(async () => {
     const results = []

@@ -91,6 +91,11 @@ function rewriteText(filePath, markdown, maxChars, expect = null) {
   return ask({ op: 'rewriteText', filePath, markdown, maxChars, ...(expect ? { expect } : {}) })
 }
 
+/** Whether a sync write takes something of the handwriting inside a large `.md` away (keep-before-sync.cjs). */
+function dropsBlock(here, after) {
+  return ask({ op: 'dropsBlock', here, after })
+}
+
 /** The drawing's top-level fields, parsed in the worker; `strokes` is [] or null. */
 function inspectDrawing(drawingJson) {
   return ask({ op: 'inspectDrawing', drawingJson })
@@ -100,6 +105,7 @@ module.exports = {
   close,
   composeFile,
   composeInk,
+  dropsBlock,
   inspectDrawing,
   openFile,
   ownerFacts,
