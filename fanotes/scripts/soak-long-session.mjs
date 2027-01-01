@@ -348,6 +348,14 @@ try {
     await page.keyboard.press('Control+,')
     await page.locator('.settings-nav').first().waitFor({ timeout: 6000 }).catch(() => {})
     await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click({ timeout: 2000 }).catch(() => {})
+    if (index === 0) {
+      // The first failed sync builds the journal's message index. Exercise it during warm-up:
+      // whether the later brief disconnects interrupt a request depends on the machine.
+      front.setOnline(false)
+      await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click()
+      await page.locator('.sync-status-item.is-offline').waitFor({ state: 'attached' })
+      front.setOnline(true)
+    }
     await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click({ timeout: 2000 }).catch(() => {})
     await sleep(1500)
     await page.keyboard.press('Escape')
