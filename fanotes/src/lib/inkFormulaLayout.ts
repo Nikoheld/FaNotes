@@ -69,17 +69,18 @@ const fractionsIn = (paths: readonly InkPath[], boxes: readonly InkBox[], member
     .sort((first, second) => width(boxes[second]) - width(boxes[first]))
   const found: Fraction[] = []
   const used = new Set<number>()
+  // Only an accepted fraction changes the available strokes. Most flat strokes are rejected.
+  let free = members
+  let upright = free.filter((index) => !isFlat(boxes[index]))
   for (const bar of bars) {
     if (used.has(bar)) continue
     const line = boxes[bar]
-    const free = members.filter((index) => !used.has(index))
-    const crossed = free.some((index) => index !== bar && !isFlat(boxes[index])
-      && centerX(boxes[index]) > line.left && centerX(boxes[index]) < line.right
+    const crossed = upright.some((index) => centerX(boxes[index]) > line.left && centerX(boxes[index]) < line.right
       && centerY(line) - boxes[index].top > size * 0.35 && boxes[index].bottom - centerY(line) > size * 0.35)
     if (crossed) continue
     // Letters right at both ends: the bar of a t or an f in a word.
     const level = centerY(line)
-    const beside = (gap: (box: InkBox) => number) => free.some((index) => index !== bar && !isFlat(boxes[index]) && height(boxes[index]) >= size * 0.5
+    const beside = (gap: (box: InkBox) => number) => upright.some((index) => height(boxes[index]) >= size * 0.5
       && boxes[index].top < level + size * 0.1 && boxes[index].bottom > level - size * 0.1 && gap(boxes[index]) > -size * 0.3 && gap(boxes[index]) < size * 0.2)
     if (beside((box) => line.left - box.right) || beside((box) => box.left - line.right)) continue
     const over = besideBar(boxes, free, bar, -1, size)
@@ -91,6 +92,8 @@ const fractionsIn = (paths: readonly InkPath[], boxes: readonly InkBox[], member
     if ([over, under].some((part) => Math.max(...part.map((index) => height(boxes[index]))) < size * 0.5)) continue
     const strokes = [bar, ...over, ...under]
     strokes.forEach((index) => used.add(index))
+    free = free.filter((index) => !used.has(index))
+    upright = upright.filter((index) => !used.has(index))
     found.push({ kind: 'fraction', bar, over, under, box: boxAround(strokes.map((index) => boxes[index])) })
   }
   return found

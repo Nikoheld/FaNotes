@@ -699,11 +699,11 @@ const withLoosePieces = (paths: readonly InkPath[], boxes: readonly InkBox[], li
 }
 
 /** The lines of one block of writing. A fraction and a root are kept together: for the grouper they are one letter in the row. */
-const groupBlock = (paths: readonly InkPath[], boxes: readonly InkBox[], members: readonly number[], drawn: readonly InkBox[]): GroupedLine[] => {
+const groupBlock = (paths: readonly InkPath[], boxes: readonly InkBox[], members: readonly number[], drawn: readonly InkBox[], grouped?: GroupedLine[]): GroupedLine[] => {
   const size = digitHeight(boxes, members)
   const parts = formulaParts(paths, boxes, members, size)
   const own = (lines: GroupedLine[]) => lines.map((line) => ({ ...line, strokes: line.strokes.map((at) => members[at]) }))
-  if (!parts.length) return withLoosePieces(paths, boxes, own(repairInkLines(members.map((index) => boxes[index]), groupPaths(members.map((index) => paths[index])), drawn)), size)
+  if (!parts.length) return withLoosePieces(paths, boxes, own(repairInkLines(members.map((index) => boxes[index]), grouped ?? groupPaths(members.map((index) => paths[index])), drawn)), size)
   const inPart = new Set(parts.flatMap(partStrokes))
   const items = [
     ...members.filter((index) => !inPart.has(index)).map((index) => ({ strokes: [index], path: paths[index], box: boxes[index] })),
@@ -720,7 +720,7 @@ const groupBlock = (paths: readonly InkPath[], boxes: readonly InkBox[], members
 }
 
 /** The lines of `members` in reading order; the inside of a drawn box is a block of its own, and so is each of two columns. */
-const blockLines = (paths: readonly InkPath[], boxes: readonly InkBox[], members: readonly number[], frames: readonly DrawnShape[], drawn: readonly InkBox[]): GroupedLine[] => {
+const blockLines = (paths: readonly InkPath[], boxes: readonly InkBox[], members: readonly number[], frames: readonly DrawnShape[], drawn: readonly InkBox[], grouped?: GroupedLine[]): GroupedLine[] => {
   const within = (box: InkBox, frame: DrawnShape) => {
     const [x, y] = [(box.left + box.right) / 2, (box.top + box.bottom) / 2]
     return x > frame.box.left && x < frame.box.right && y > frame.box.top && y < frame.box.bottom
@@ -729,7 +729,7 @@ const blockLines = (paths: readonly InkPath[], boxes: readonly InkBox[], members
   const framed = outermost.map((frame) => ({ frame, members: members.filter((index) => within(boxes[index], frame)), frames: frames.filter((other) => other !== frame && within(other.box, frame)) }))
   const inFrame = new Set(framed.flatMap((entry) => entry.members))
   const outer = members.filter((index) => !inFrame.has(index))
-  let lines = outer.length ? groupBlock(paths, boxes, outer, drawn) : []
+  let lines = outer.length ? groupBlock(paths, boxes, outer, drawn, inFrame.size ? undefined : grouped) : []
   const lineHeight = shapeLineHeight(members.map((index) => boxes[index]), typicalLineHeight(boxes, lines))
   // The boxes stand for their ink while the columns are looked for.
   const withFrames = [...boxes, ...outermost.map((frame) => frame.box)]
@@ -802,8 +802,11 @@ function* groupingSteps(strokes: Stroke[], indexes: readonly number[], sourceWid
   drawing.push(...[...drawn, ...figures].map((at) => indexes[at]))
   if (!text.length) return []
   yield
-  if (pieced) return local(repairInkLines(boxesOf(text), regroup(text)).map((line) => ({ ...line, strokes: line.strokes.map((at) => text[at]) })))
-  return local(blockLines(paths, boxes, text, shapes.frames, boxesOf([...figures])))
+  // The first grouping still describes these exact strokes, in order, unless figures were removed.
+  // Frames, columns and formula parts that change the input get their own grouping.
+  const grouped = figures.size ? undefined : lines
+  if (pieced) return local(repairInkLines(boxesOf(text), grouped ?? regroup(text)).map((line) => ({ ...line, strokes: line.strokes.map((at) => text[at]) })))
+  return local(blockLines(paths, boxes, text, shapes.frames, boxesOf([...figures]), grouped))
 }
 
 /** Groups page strokes into recognition lines (indexes into `strokes`). Strokes of drawings go to `drawing`; null: there are none. */
