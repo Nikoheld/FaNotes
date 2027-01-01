@@ -279,7 +279,7 @@ interface SyncHost {
     suspend fun writeKeeping(path: String, bytes: ByteArray, mtimeMs: Long, here: ByteArray): SyncScanEntry? {
         val expected = sha256Hex(here)
         if (!stillIs(path, expected)) return null
-        if (!keepBeforeMerge(path, here, bytes)) throw ch.fasrv.fanotes.vault.VersionNotKeptException(path)
+        if (!keepBeforeMerge(path, here, bytes, lasting = true)) throw ch.fasrv.fanotes.vault.VersionNotKeptException(path)
         return writeIfUnchanged(path, bytes, mtimeMs, expected)
     }
 
@@ -336,8 +336,9 @@ interface SyncHost {
     /**
      * Keeps this device's own version of a note ([bytes], the file at [path]) in its version history before [merged] is written
      * over it ([ch.fasrv.fanotes.vault.keepVersionBeforeMerge]). False: it could not be kept, so both versions stay as files.
+     * [lasting]: the version may be the only place of what it holds, and is not cleaned up after two days.
      */
-    suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean = true
+    suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray, lasting: Boolean = false): Boolean = true
     /** The stored sign-in, or null when there is none. Throws when there is one that cannot be read now. */
     suspend fun readSecrets(): String?
     suspend fun writeSecrets(json: String?)
@@ -2523,7 +2524,7 @@ class SyncEngine(
                 // goes to this device's trash first, so it stays recoverable. A note edited here as well keeps its copy.
                 if (local != null && !storyAdopt && changedLocal == null && remoteKind == NoteSyncKind.BLANK && local.kind == NoteSyncKind.PRESENT) {
                     if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
-                    if (blockGoesAt(path, local.bytes, body) && !currentHost.keepBeforeMerge(path, local.bytes, body)) {
+                    if (blockGoesAt(path, local.bytes, body) && !currentHost.keepBeforeMerge(path, local.bytes, body, lasting = true)) {
                         tellNotKept(path)
                         return ApplyResult("deferred", path)
                     }

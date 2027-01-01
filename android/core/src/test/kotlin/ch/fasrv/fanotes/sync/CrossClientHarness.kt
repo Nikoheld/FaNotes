@@ -266,7 +266,7 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
             return record(slot).takeIf { it.isFile }?.readText()
         }
         override suspend fun writeMergeBase(slot: String, json: String?) { recordsFail?.let { throw it }; if (json == null || !mergeBases) record(slot).delete() else json.toByteArray().let { recordBytes.addAndGet(it.size.toLong()); ch.fasrv.fanotes.vault.writeFileAtomically(record(slot), it) } }
-        override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean = !refuseHistory && ch.fasrv.fanotes.vault.keepVersionBeforeMerge(vault, path, bytes, merged)
+        override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray, lasting: Boolean): Boolean = !refuseHistory && ch.fasrv.fanotes.vault.keepVersionBeforeMerge(vault, path, bytes, merged, lasting)
         override suspend fun readState(vaultId: String): String? = stateDir.resolve("state.json").toFile().takeIf { it.isFile }?.readText()
         override suspend fun writeState(vaultId: String, json: String?) {
             val file = stateDir.resolve("state.json").toFile()

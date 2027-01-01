@@ -11,8 +11,10 @@ import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.vault.NoteChangedOnDiskException
 import ch.fasrv.fanotes.vault.NoteStore
 import ch.fasrv.fanotes.vault.historyDirectory
+import ch.fasrv.fanotes.vault.historyTimestamp
 import ch.fasrv.fanotes.vault.listNoteHistory
 import ch.fasrv.fanotes.vault.readNoteHistory
+import ch.fasrv.fanotes.vault.recordNoteHistoryBytes
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -97,7 +99,7 @@ class BlockKeptBeforeSyncTest {
         }
         fun arrives(next: ByteArray, sync: Boolean = true) { a.put(name, next); a.sync(); if (sync) b.sync() }
         /** The versions of the note on B, newest first. */
-        fun kept(): List<String> = listNoteHistory(b.vault, name).map { readNoteHistory(b.vault, name, it.id).content }
+        fun kept(nowMs: Long = System.currentTimeMillis()): List<String> = listNoteHistory(b.vault, name, nowMs).map { readNoteHistory(b.vault, name, it.id).content }
         fun copies() = b.files().filter { "Konflikt" in it }
     }
 
@@ -148,6 +150,26 @@ class BlockKeptBeforeSyncTest {
         two.arrives(second)
         two.arrives(new.encodeToByteArray())
         assertEquals(listOf(second, first).map { it.decodeToString() }, two.kept())
+    }
+
+    /** What only the history has left does not go after two days, whatever was kept before and after it. */
+    @Test
+    fun theVersionsStay() {
+        val versions = listOf(md(old, ink("a", "b", "c")), md(old, ink("b", "c")), md(old, ink("c")))
+        val two = Two(here = versions[0])
+        // There for a short time already, after a weekly one.
+        val before = System.currentTimeMillis() - 60_000
+        two.b.vault.let { vault ->
+            recordNoteHistoryBytes(vault, "X.md", "# Früher\n".encodeToByteArray(), historyTimestamp(before - 1000), must = true)
+            recordNoteHistoryBytes(vault, "X.md", versions[0], historyTimestamp(before), must = true)
+        }
+        assertEquals(listOf("short", "week"), listNoteHistory(two.b.vault, "X.md").map { it.tier })
+        for (next in versions.drop(1)) two.arrives(next)
+        two.arrives("\n".encodeToByteArray().also { two.a.engine.markCleared("X.md") })
+        assertEquals("\n", two.b.text("X.md"))
+        recordNoteHistoryBytes(two.b.vault, "X.md", new.encodeToByteArray(), must = true)
+        val later = two.kept(System.currentTimeMillis() + 3 * 24 * 3_600_000L)
+        assertEquals(versions.reversed().map { it.decodeToString() }, later.filter { "fanotes-famd" in it })
     }
 
     /** A note emptied elsewhere goes to the trash here as before, and into the history. */

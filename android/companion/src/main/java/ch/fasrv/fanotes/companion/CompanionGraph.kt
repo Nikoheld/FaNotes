@@ -2143,8 +2143,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val file = File(stateDir, fingerprint(vaultId) + ".json")
             if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.encodeToByteArray())
         }
-        override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean =
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(baseVault, path, bytes, merged) }
+        override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray, lasting: Boolean): Boolean =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(baseVault, path, bytes, merged, lasting) }
 
         override suspend fun readMergeBase(slot: String): String? = File(stateDir, fingerprint("merge-base:$slot") + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeMergeBase(slot: String, json: String?) {

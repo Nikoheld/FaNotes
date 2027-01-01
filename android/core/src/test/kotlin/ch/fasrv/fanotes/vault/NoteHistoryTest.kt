@@ -34,6 +34,23 @@ class NoteHistoryTest {
         }
     }
 
+    /** Before a merge a version is kept for the usual time; only one that may hold what nothing else holds lasts. */
+    @Test
+    fun onlyALastingVersionIsAWeeklyOne() {
+        val vault = DirectoryVault(Files.createTempDirectory("fanotes-lasting"))
+        fun keep(text: String, lasting: Boolean) = assertTrue(keepVersionBeforeMerge(vault, "N.md", text.encodeToByteArray(), ByteArray(0), lasting))
+        fun tiers() = listNoteHistory(vault, "N.md").reversed().map { it.tier }
+        keep("one\n", false)
+        keep("two\n", false)
+        assertEquals(listOf<String?>("week", "short"), tiers())
+        keep("two\n", true)
+        assertEquals(listOf<String?>("week", "week"), tiers())
+        keep("two\n", false)
+        keep("three\n", true)
+        keep("four\n", false)
+        assertEquals(listOf<String?>("week", "week", "week", "short"), tiers())
+    }
+
     @Test
     fun snapshotsUseTheDesktopSha1FolderAndTheTwelveHourCadence() {
         val vault = DirectoryVault(Files.createTempDirectory("fanotes-history"))

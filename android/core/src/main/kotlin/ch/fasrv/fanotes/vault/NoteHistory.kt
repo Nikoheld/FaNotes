@@ -96,7 +96,8 @@ internal fun blankBytes(bytes: ByteArray): Boolean {
 /**
  * [recordNoteHistory] for the bytes of the file as it is on disk: a big note is not decoded into a string to be
  * recorded, and the previous snapshot is compared byte for byte. [must]: recorded however recent the last one is, for
- * the usual short time; throws when it cannot be. [noteCreated]: the date of the `.fanote` the bytes are from.
+ * the usual short time; throws when it cannot be. [lasting]: with [must], as a weekly version, which no clean-up by age takes
+ * away: it may be the only place of what it holds. The same version that is there for a short time becomes one. [noteCreated]: the date of the `.fanote` the bytes are from.
  */
 fun recordNoteHistoryBytes(
     io: VaultIo,
@@ -106,6 +107,7 @@ fun recordNoteHistoryBytes(
     idSuffix: String = randomHistorySuffix(),
     companion: ByteArray? = null,
     must: Boolean = false,
+    lasting: Boolean = false,
     noteCreated: String? = io.noteCreated,
 ) {
     val note = HistoryNote(noteCreated?.takeIf(::isNoteDate))
@@ -142,12 +144,17 @@ fun recordNoteHistoryBytes(
         }
         changed = previous == null || !previous.contentEquals(bytes) || !previousCompanion.contentEquals(companionBytes)
     }
-    val tier = if (changed) nextHistoryTier(own, nowMs) ?: if (must) "short" else null else null
+    val tier = when {
+        !changed -> null
+        must && lasting -> "week"
+        else -> nextHistoryTier(own, nowMs) ?: if (must) "short" else null
+    }
     val storeCompanion = ext != ".famd" && companionBytes.isNotEmpty() && companionBytes.size <= HISTORY_LARGE_MAX_BYTES
     if (must && changed && ext != ".famd" && companionBytes.isNotEmpty() && !storeCompanion) throw java.io.IOException("No room in the history of $notePath")
     if (!changed || tier == null || (bytes.isEmpty() && !storeCompanion)) {
         if (index.path == null) index.path = notePath.replace('\\', '/')
-        commitHistory(io, directory, index, retained.kept, retained.removed)
+        val kept = if (must && lasting && !changed) retained.kept.map { if (it.id == last?.id) it.copy(tier = "week") else it } else retained.kept
+        commitHistory(io, directory, index, kept, retained.removed)
         return
     }
     if (large) retained = makeRoomForLarge(io, directory, retained, own)
@@ -178,21 +185,21 @@ fun recordNoteHistoryBytes(
 /**
  * Keeps the whole note of the text or handwriting file [path], which holds [bytes], before the sync writes a merge over it:
  * under the path the editor keeps its history (a PDF's and a handwriting note's under the `.famd`). False when that failed;
- * then nothing may be written over it.
+ * then nothing may be written over it. [lasting]: as in [recordNoteHistoryBytes], for a loose file.
  */
-fun keepVersionBeforeMerge(io: VaultIo, path: String, bytes: ByteArray, merged: ByteArray): Boolean = if (isFanotePath(path)) keepArchiveBeforeMerge(io, path, bytes, merged) else NameLocks.holding(path) {
+fun keepVersionBeforeMerge(io: VaultIo, path: String, bytes: ByteArray, merged: ByteArray, lasting: Boolean = false): Boolean = if (isFanotePath(path)) keepArchiveBeforeMerge(io, path, bytes, merged) else NameLocks.holding(path) {
     // A save of the note writes the same list of versions: one after the other, or one of the two would be lost from it.
-    keepLooseVersion(io, path, bytes)
+    keepLooseVersion(io, path, bytes, lasting)
 }
 
-private fun keepLooseVersion(io: VaultIo, path: String, bytes: ByteArray): Boolean = try {
+private fun keepLooseVersion(io: VaultIo, path: String, bytes: ByteArray, lasting: Boolean): Boolean = try {
     val famd = if (extensionOf(path) == ".famd") path else ch.fasrv.fanotes.famd.companionPath(path, ".famd")
     val text = if (famd != path) path else listOf(".md", ".markdown").map { ch.fasrv.fanotes.famd.companionPath(path, it) }.firstOrNull { io.exists(it) }
     val besidePdf = io.exists(ch.fasrv.fanotes.famd.companionPath(path, ".pdf"))
     when {
-        text == null || (famd == path && besidePdf) -> recordNoteHistoryBytes(io, famd, bytes, must = true)
-        famd == path -> recordNoteHistoryBytes(io, text, io.read(text) ?: ByteArray(0), companion = bytes, must = true)
-        else -> recordNoteHistoryBytes(io, text, bytes, companion = if (besidePdf) null else io.read(famd), must = true)
+        text == null || (famd == path && besidePdf) -> recordNoteHistoryBytes(io, famd, bytes, must = true, lasting = lasting)
+        famd == path -> recordNoteHistoryBytes(io, text, io.read(text) ?: ByteArray(0), companion = bytes, must = true, lasting = lasting)
+        else -> recordNoteHistoryBytes(io, text, bytes, companion = if (besidePdf) null else io.read(famd), must = true, lasting = lasting)
     }
     true
 } catch (_: Exception) {
@@ -202,9 +209,9 @@ private fun keepLooseVersion(io: VaultIo, path: String, bytes: ByteArray): Boole
 /** The version of the note here could not be kept in its history, so nothing was written over it. */
 class VersionNotKeptException(path: String) : IllegalStateException("$path could not be kept in the history")
 
-/** [keepVersionBeforeMerge] for a write that must not happen without it. */
+/** [keepVersionBeforeMerge] for a write that must not happen without it: what [here] holds may be nowhere else, so the version lasts. */
 fun keepVersionOrRefuse(io: VaultIo, path: String, here: ByteArray, next: ByteArray) {
-    if (!keepVersionBeforeMerge(io, path, here, next)) throw VersionNotKeptException(path)
+    if (!keepVersionBeforeMerge(io, path, here, next, lasting = true)) throw VersionNotKeptException(path)
 }
 
 /**
