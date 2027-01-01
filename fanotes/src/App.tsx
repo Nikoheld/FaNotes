@@ -3376,7 +3376,6 @@ export default function App({ startupBootstrap }: AppProps) {
    */
   const leaveSheet = useCallback((path: string | null, to: string | null, { split = false, gone: goes = false, setApart = false }: { split?: boolean; gone?: boolean; setApart?: boolean } = {}) => {
     const gone = goes || setApart
-    leavingRef.current = leavingRef.current.filter((entry) => !entry.watch.over())
     if (!path || (path === to && !setApart)) return null
     const pen = drawingOpenRef.current
     // With the keyboard on both sides the pen writes nowhere.
@@ -3408,6 +3407,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const mayGrow = split || (marksFollow && !(isWeb && links.length + fields.length > 0))
     const watch: Leaving = watchLeavingSheet({
       sheet,
+      // No further switch may come. Pending saves and recovery own their pages independently.
+      onStopped: () => { leavingRef.current = leavingRef.current.filter((entry) => entry.watch !== watch) },
       view: () => view?.getBoundingClientRect() ?? null,
       onStroke: (stroke) => {
         if (!stroke || !sheet) return

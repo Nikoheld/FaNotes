@@ -414,17 +414,22 @@ try {
     // A heavy ink note opened, drawn on and closed must leave nothing behind: the heap after a GC returns to where it was.
     const heapNow = async () => { await cdp.send('HeapProfiler.collectGarbage'); await sleep(300); await cdp.send('HeapProfiler.collectGarbage'); return round1((await cdp.send('Runtime.getHeapUsage')).usedSize / 1048576) }
     await reveal('Handschrift')
-    for (const tab of await page.locator('.note-tab-main').all()) { void tab; await closeActiveTab() }
-    await sleep(2500)
+    // Compare two empty workspaces. A missed close used to leave the note open and report its live board as a leak.
+    await closeWorkspace()
+    await waitForEmptyWorkspace()
     const baseline = await heapNow()
     const series = []
     for (let cycle = 0; cycle < 3; cycle += 1) {
       await openNote('Tinte 120k')
+      await page.locator('.note-tab-main[aria-current="true"]', { hasText: 'Tinte 120k' }).waitFor({ state: 'visible' })
       await penOn()
       const box = await canvasBox()
-      if (box) { await penStroke(box.x + 60, box.y + 80, 140, cycle); await sleep(300) }
+      if (!box) throw new Error('The heavy ink note has no canvas')
+      await penStroke(box.x + 60, box.y + 80, 140, cycle)
+      await sleep(300)
       const open = await heapNow()
-      await closeActiveTab()
+      await closeWorkspace()
+      await waitForEmptyWorkspace()
       await sleep(4000)
       series.push({ cycle, openMb: open, afterCloseMb: await heapNow() })
       log(`closed ${JSON.stringify(series.at(-1))} baseline ${baseline}`)

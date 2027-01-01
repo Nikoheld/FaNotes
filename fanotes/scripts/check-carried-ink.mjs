@@ -95,10 +95,11 @@ try {
     /** What lies over the notes. */
     const over = []
     const timers = new Set()
+    const delays = []
     const window = {
       addEventListener: (type, run) => heard.set(type, [...heard.get(type) ?? [], run]),
       removeEventListener: (type, run) => heard.set(type, (heard.get(type) ?? []).filter((one) => one !== run)),
-      setTimeout: () => 0,
+      setTimeout: (run) => delays.push(run),
       setInterval: (run) => { timers.add(run); return run },
       clearInterval: (run) => timers.delete(run),
     }
@@ -159,6 +160,21 @@ try {
     }
     const frame = () => frames.splice(0).forEach((run) => run())
     const later = (ms, run) => { const now = performance.now; performance.now = () => now.call(performance) + ms; try { run() } finally { performance.now = now } }
+    test('the last sheet is released after late presses, once a stroke still under the pen has been handed on', () => {
+      heard.clear(); frames.length = 0; delays.length = 0
+      const events = []
+      const left = watchLeavingSheet({
+        sheet, view: () => area, onStroke: (stroke) => events.push(stroke), onRefused: () => true,
+        onStopped: () => events.push('released'),
+      })
+      send('pointerdown')
+      left.changed(); frame(); ports.splice(0).forEach((run) => run())
+      delays.splice(0).forEach((run) => run())
+      assert.deepEqual(events, [])
+      send('pointermove'); send('pointerup')
+      delays.splice(0).forEach((run) => run())
+      assert.deepEqual(events, [['pointerdown', 'pointermove', 'pointerup'], 'released'])
+    })
     test('what lies over the note gets its press; gone since, nothing is written where it was', () => {
       const { made } = leave()
       const list = new Element({ left: 0, top: 0, right: 40, bottom: 100 })
