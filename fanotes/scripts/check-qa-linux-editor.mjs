@@ -2,16 +2,17 @@
 // QA-005 (rich HTML paste) and QA-018 (generated heading follows a rename).
 // The browser part reuses scripts/table-harness (the real MarkdownEditor); skipped with FANOTES_SKIP_BROWSER=1.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
+import { tempFolder } from './lib/temp-folder.cjs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
-  root, appType: 'spa', logLevel: 'error', cacheDir: mkdtempSync(join(tmpdir(), 'fanotes-linux-editor-vite-')),
-  server: { host: '127.0.0.1', port: 0, fs: { strict: false } },
+  root, appType: 'spa', logLevel: 'error', cacheDir: tempFolder('fanotes-linux-editor-vite-'),
+  // A late read from the shared source tree can re-open Vite's file watcher during close. This fixture never edits source.
+  server: { watch: null, host: '127.0.0.1', port: 0, fs: { strict: false } },
 })
 await server.listen()
 try {

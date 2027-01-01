@@ -10,7 +10,10 @@ on:
   pull_request:
     paths:
       - 'fanotes/src/**'
-      - 'fanotes/electron/famdOwner*.mjs'
+      - 'fanotes/electron/*.mjs'
+      - 'fanotes/scripts/build-site-viewer.mjs'
+      - 'fanotes-site/public/viewer/viewer-core.js'
+      - 'fanotes/package-lock.json'
       - 'fanotes/scripts/check-famd-owner-web.mjs'
       - 'fanotes/scripts/check-web-app.cjs'
       - 'fanotes/scripts/check-i18n.cjs'
@@ -56,6 +59,7 @@ jobs:
       - name: Root packages the renderer imports (hershey)
         working-directory: .
         run: npm ci --no-audit --no-fund
+      - run: node scripts/build-site-viewer.mjs --check
       - run: npm run build:web
       # The check serves dist as the production service would: files must be world-readable.
       - run: chmod -R a+rX dist
