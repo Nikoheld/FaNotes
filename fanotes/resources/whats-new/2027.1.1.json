@@ -1,0 +1,32 @@
+{
+  "version": "2027.1.1",
+  "title": "Neu in FaNotes 2027.1.1",
+  "intro": "Handschrift suchen und umwandeln, schneller Notizen finden und besser geschützte Arbeit.",
+  "overview": false,
+  "highlights": [
+    { "icon": "pen-tool", "title": "Handschrift suchen und umwandeln", "text": "Ganze Seiten mit Spalten, Skizzen und Formeln werden zu Text." },
+    { "icon": "pin", "title": "Schneller zur Notiz", "text": "Anheften, Vorschau-Tab und jede Notiz öffnet dort, wo du warst." },
+    { "icon": "shield-check", "title": "Deine Arbeit bleibt da", "text": "Versionsverlauf mit Handschrift und viele Korrekturen beim Speichern." }
+  ],
+  "pages": [
+    {
+      "icon": "pen-tool",
+      "headline": "Handschrift suchen und umwandeln",
+      "text": "Die Suche findet jetzt auch handgeschriebene Wörter und Text in Textfeldern. Beim Umwandeln einer Seite erkennt FaNotes Spalten, Kästen, Skizzen und Formeln und setzt den Text in die richtige Reihenfolge. Lies den Text nach dem Umwandeln kurz durch, vor allem Formeln.",
+      "illustration": "documents"
+    },
+    {
+      "icon": "pin",
+      "headline": "Schneller zur richtigen Notiz",
+      "text": "Hefte Dateien und Ordner oben in ihrem Ordner an. Ein Klick zeigt eine Notiz zuerst als Vorschau, ein Doppelklick behält den Tab. Notizen und PDFs öffnen dort, wo du sie verlassen hast.",
+      "illustration": "layout",
+      "platforms": ["desktop", "web"]
+    },
+    {
+      "icon": "shield-check",
+      "headline": "Deine Arbeit ist besser geschützt",
+      "text": "Der Versionsverlauf zeigt alle behaltenen Versionen, auch von gelöschten Notizen, und öffnet sie mit Handschrift und Bildern als neue Notiz. Viele Fehler beim Speichern, Umbenennen und Synchronisieren sind behoben. Aktualisiere zuerst alle Computer, dann Tablet und Handy.",
+      "illustration": "storage"
+    }
+  ]
+}
