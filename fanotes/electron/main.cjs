@@ -214,6 +214,7 @@ const {
   composeFile: composeFamdOffThread,
   composeInk: composeInkOffThread,
   composeMarkdown: composeMarkdownOffThread,
+  dropsBlock: dropsBlockOffThread,
   inspectDrawing: inspectDrawingOffThread,
   openFile: openFamdOffThread,
   ownerFacts: famdFactsOffThread,
@@ -4144,7 +4145,7 @@ async function snapshotNoteHistory(relativePath, { force = false, strict = false
   }
 }
 
-const keepBeforeSync = createKeepBeforeSync({ read: (relativePath) => readOptionalNoteFile(relativePath), snapshot: snapshotNoteHistory })
+const keepBeforeSync = createKeepBeforeSync({ read: (relativePath) => readOptionalNoteFile(relativePath), snapshot: snapshotNoteHistory, dropsBlockOffThread })
 
 /**
  * A first `.famd` save for a PDF that only carries page statistics is kept in the local statistics store, keyed by
@@ -7273,7 +7274,8 @@ function registerIpcHandlers() {
               const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
               // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
               const guardOf = expect && existing ? expect : null
-              written = content.length >= FAMD_ASYNC_CHARS
+              // So is one that holds a large page inside.
+              written = (existingMd?.length ?? 0) >= FAMD_ASYNC_CHARS || content.length >= FAMD_ASYNC_CHARS
                 ? await composeMarkdownOffThread(existingMd, content, guardOf, target, guard?.untouched === true)
                 : composeMarkdownSave(assertHeldVersion(existingMd, guardOf, target), content, undefined, guard?.untouched === true)
               sameText = written === existingMd

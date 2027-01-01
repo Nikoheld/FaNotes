@@ -28,7 +28,7 @@ const inkLines = (text) => [...String(text).matchAll(/<!--\s*fanotes-ink:([a-zA-
 
 const filled = (value) => Array.isArray(value) && value.length > 0
 /** Strokes anywhere in an ink document, unpacked or in stored columns (as `inkHasMarks` in famd.cjs). */
-const inked = (value, depth = 0) => {
+export const inked = (value, depth = 0) => {
   if (!value || depth > 24 || typeof value !== 'object') return false
   if (Array.isArray(value)) return value.some((item) => inked(item, depth + 1))
   return (typeof value.famdPts === 'string' && value.famdPts.length > 0) || filled(value.points) || filled(value.figurePaths)
@@ -94,7 +94,7 @@ export const readFamdFacts = (source, { parseFamd, stripFamdPayload }) => {
 /** The app's own lines, without the way they are spaced. */
 const appLines = (text) => (String(text).match(/<!--\s*fanotes-[\s\S]*?-->/gu) ?? []).map((line) => line.replace(/\s+/gu, ''))
 /** The same whatever order the fields were written in: the board, a merge and the tablet each have their own. */
-const sorted = (value) => {
+export const sorted = (value) => {
   if (Array.isArray(value)) return value.map(sorted)
   return value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value
 }

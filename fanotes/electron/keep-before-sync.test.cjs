@@ -8,7 +8,7 @@ const path = require('node:path')
 const test = require('node:test')
 const { emptyFamdPayload, serializeFamd } = require('./famd.cjs')
 const history = require('./note-history.cjs')
-const { createKeepBeforeSync, dropsInkInside } = require('./keep-before-sync.cjs')
+const { createKeepBeforeSync, dropsBlock } = require('./keep-before-sync.cjs')
 const { createSyncHost } = require('./sync.cjs')
 
 const AT = '2026-01-01T00:00:00.000Z'
@@ -92,16 +92,17 @@ test('without handwriting that goes, a history that fails holds nothing up', asy
   assert.equal(device.read('N.famd'), withoutInk(''))
 })
 
-test('dropsInkInside tells a page from words about one', () => {
-  assert.equal(dropsInkInside('fanotes-famd:v1 im Text', 'Text'), false)
-  assert.equal(dropsInkInside(withoutInk('a'), 'a'), false)
-  assert.equal(dropsInkInside(withInk('a', []), 'a'), false, 'an empty page')
-  assert.equal(dropsInkInside(withInk('a', [stroke(0.1)]), withInk('b', [stroke(0.2)])), false)
+test('dropsBlock tells a page from words about one', () => {
+  assert.equal(dropsBlock('fanotes-famd:v1 im Text', 'Text'), false)
+  assert.equal(dropsBlock(withoutInk('a'), 'a'), false)
+  assert.equal(dropsBlock(withInk('a', []), 'a'), false, 'an empty page')
+  assert.equal(dropsBlock(withInk('a', [stroke(0.1)]), withInk('b', [stroke(0.1)])), false, 'the same page under another text')
+  assert.equal(dropsBlock(withInk('a', [stroke(0.1)]), withInk('b', [stroke(0.2)])), true)
 })
 
 test('the app asks this rule before a sync write', () => {
   const main = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8')
   const hook = main.slice(main.indexOf('beforeReplace: async (root, relativePath, next = null) =>'))
   assert.match(hook.slice(0, hook.indexOf('\n    },')), /await keepBeforeSync\(relativePath, next\)/u)
-  assert.match(main, /createKeepBeforeSync\(\{ read: \(relativePath\) => readOptionalNoteFile\(relativePath\), snapshot: snapshotNoteHistory \}\)/u)
+  assert.match(main, /createKeepBeforeSync\(\{ read: \(relativePath\) => readOptionalNoteFile\(relativePath\), snapshot: snapshotNoteHistory, dropsBlockOffThread \}\)/u)
 })

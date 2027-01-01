@@ -76,6 +76,26 @@ try {
   const saved = (note, words) => until(async () => (await text(note)).includes(words), `"${words}" is saved`, 10_000)
   const step = async (title, body) => { try { await body(title) } catch (error) { ok(title, false, String(error).slice(0, 300)) } }
 
+  await step('handwriting inside an older .md that the sync takes away is a version, also after a reload and a rename', async (title) => {
+    const page = await open()
+    const versions = (path) => page.evaluate(async (name) => Promise.all((await window.fanotes.listNoteHistory(name)).map(async ({ id }) => (await window.fanotes.readNoteHistory(name, id)).content)), path)
+    const old = await page.evaluate(async () => {
+      const json = JSON.stringify({ schema: 'fanotes-famd-v1', updatedAt: '2026-03-02T08:00:00.000Z', ink: { strokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] }] }, worksheets: [] })
+      const text = `# Alt\n\n<!-- fanotes-famd:v1 chars=${json.length} -->\n${json}\n`
+      const arrives = (content) => window.fanotes.sync.write('Alt.md', new TextEncoder().encode(content), Date.now())
+      await arrives(text); await arrives('# Alt\n\nNur Text.\n')
+      return text
+    })
+    const here = await versions('Alt.md')
+    await page.reload(); await page.waitForFunction(() => Boolean(window.fanotes))
+    const reloaded = await versions('Alt.md')
+    await page.evaluate(() => window.fanotes.renameEntry('Alt.md', 'Neuer Name.md'))
+    await page.reload(); await page.waitForFunction(() => Boolean(window.fanotes))
+    const renamed = [await versions('Neuer Name.md'), await versions('Alt.md')]
+    ok(title, here.includes(old) && reloaded.includes(old) && renamed[0].includes(old) && !renamed[1].length, JSON.stringify([here.length, reloaded.length, renamed.map((list) => list.length)]))
+    await page.close()
+  })
+
   await step('two tabs, different lines', async (title) => {
     await show(first, 'Zwei Tabs'); await show(second, 'Zwei Tabs')
     await type(first, 'Oberste Zeile.', ' Erster Tab.'); await saved('Zwei Tabs', 'Erster Tab.')

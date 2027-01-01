@@ -11,6 +11,8 @@
 //   fileColors →  .fanotes/file-colors.json    { version: 1, colors: { path: colour } } (notes, PDFs)
 //   meta       →  .fanotes/subject-books.json  { version: 1, books: [...] }
 import type { DrawingLibraryDocument, SyncHostApi, SyncScanEntry, WorksheetDocument } from '../../types'
+import { blockGoes } from '../../../electron/famdBlock.mjs'
+import { parseFamd, stripFamdPayload } from '../famd'
 import { parseSubjectBooks, type SubjectBookRecord } from '../subjectBook'
 import { FANOTE_MIME_TYPE } from '../fanote/manifest'
 
@@ -25,6 +27,8 @@ export type BrowserSyncVault = {
   getSubjectBooks: () => SubjectBookRecord[]
   setSubjectBooks: (books: SubjectBookRecord[]) => Promise<void>
   putFile: (record: { path: string; content: string; modifiedAt: string }) => Promise<void>
+  /** Keeps what a note holds now among its versions, also after a reload. Rejects when it could not. Optional so older callers keep working. */
+  keepVersion?: (path: string) => Promise<void>
   deleteFile: (path: string) => Promise<void>
   putAsset: (path: string, blob: Blob) => Promise<void>
   deleteAsset: (path: string) => Promise<void>
@@ -43,6 +47,8 @@ export type BrowserSyncVault = {
   invalidateTree: () => void
 }
 
+/** Comparing the strokes of two larger pages would be felt in the window: then the version is kept without. */
+const COMPARE_BLOCK_CHARS = 512 * 1024
 const FOLDER_COLORS_PATH = '.fanotes/folder-colors.json'
 const FILE_COLORS_PATH = '.fanotes/file-colors.json'
 const RECOGNITION_MODEL_PATH = '.fanotes/recognition-model.json'
@@ -294,6 +300,13 @@ export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
     }
     if (path === RECOGNITION_MODEL_PATH || (isTextNotePath(path) && !isStoryFilePath(path))) {
       const record = { path, content: decoder.decode(bytes), modifiedAt: when }
+      // Handwriting inside an older `.md` that this takes away is kept first, as on the desktop (electron/keep-before-sync.cjs).
+      const here = vault.files.get(path)?.content
+      if (vault.keepVersion && here !== undefined && /\.(?:md|markdown)$/iu.test(path) && blockGoes(here, record.content, { parseFamd, stripFamdPayload }, COMPARE_BLOCK_CHARS)) {
+        const refused = (cause?: unknown) => new Error(`SYNC_STALE: ${path} could not be kept before it is replaced.`, { cause })
+        await vault.keepVersion(path).catch((error: unknown) => { throw refused(error) })
+        if (vault.files.get(path)?.content !== here) throw refused()
+      }
       await vault.putFile(record)
       vault.invalidateTree()
       return { path, size: bytes.byteLength, mtimeMs: Math.round(Date.parse(when)) }
