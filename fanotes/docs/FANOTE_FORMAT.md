@@ -1840,6 +1840,90 @@ cycle meanwhile; after a kill, `removedByImport(root, paths)` says which missing
 
 Checks: `check-fanote-import.mjs`, `check-fanote-import-two-devices.mjs`.
 
+### 11.7 Handwriting inside an old `.md`
+
+**Agreed 2026-12-29 and 2027-01-01, not built yet.** Until an app has the rule it does what it did.
+Cases as data: `scripts/fixtures/famd-block-cases.json`, one list for all apps.
+
+An old `X.md` (or `X.markdown`) can hold a famd payload in the text file itself. The **block** is everything that reading cuts
+off the end of the text: the header, the payload, and the line breaks before them. Handwriting in it is never lost, and never shows
+up where it was not written.
+
+- **The block holds something** when its payload has strokes, text boxes, marks, links or anything else besides page statistics. A
+  block with **statistics only** is no handwriting: it is never shown, makes no `X.famd`, no page and no version in the history, and
+  may go with any save.
+- **The block cannot be read** when it is damaged or of a newer format, both as in 11.3, or when it is a payload without a header (the
+  oldest form, a JSON object with our schema at the end of the file).
+- **A header this version does not know** begins a block only where the whole line has exactly the form of ours:
+  `<!-- fanotes-famd:v<number> chars=<number> -->`, with or without more ` <name>=<value>` before the ` -->`. Any other line is text, however
+  similar, and is never hidden. Such a block is cut off only for showing, never at a save: the save puts the same bytes back.
+  Where it is cut off, the note always says that it holds handwriting it cannot read (point 3), so nothing disappears silently.
+- **`X.famd` holds all of it** is `famdHolds` (11.6, "A delete of `X.famd`", point 10), asked with the block alone: the text in front of
+  it is the note's and is not compared. Besides, the size and origin of the page (`sourceWidth`, `sourceHeight`, `sourceOriginX`,
+  `sourceOriginY`) have to be the same, and missing in both or in none, and so does every **unknown field** of the block: any key the app
+  does not know, in the payload and in `ink`. `updatedAt`, `pageStats` and `worksheets` never count, and neither does `noteBackups` (the
+  history has them, next point). In doubt, and where one of the two cannot be read, the answer is no.
+- **Before a block is cut out**, `X.md` as it is goes into the history of the note, always and not only at the usual pace. If that fails,
+  the block stays, and the handwriting is saved into `X.famd` all the same. Only statistics go without a version.
+- **`X.famd` beside it** means one that is the note's or unclear (11.3). One that is certainly the PDF's is treated in point 6.
+
+1. **Only the block.** There is no `X.famd`: the block is the note's handwriting, and every app shows it. Opening writes nothing. A save of
+   the text alone leaves the block byte for byte. The first save that writes handwriting, boxes or marks takes these steps, each one
+   finished before the next:
+   1. `X.famd` is written new, never over a file: the text of the note and the payload of the block as it is.
+   2. It is read back and has to hold all of the block. Else it goes again, the block stays, and the save is refused like one that failed.
+   3. `X.md` goes into the history and is saved without the block.
+   4. What the user changed is saved into `X.famd`, as in any note. So a stroke of the block that was erased is an erased stroke, and
+      not one that `X.famd` lacks.
+2. **The block and `X.famd`.** `X.famd` is shown, never both. This is common: the desktop wrote an `X.famd` with only the new stroke. A save
+   of the text alone leaves the block here too. At a save that writes handwriting:
+   - `X.famd`, as it was before that save, holds all of the block: the block goes (history first).
+   - Else the block becomes a page of its own first, `X (Handschrift).famd`: the block without text, its bytes as they are. It is read back,
+     then the block goes (history first), and the user is told (sentence below). The name is the next free one
+     (`X (Handschrift 2).famd`, ...) and nothing is written over. Where a page of such a name has these bytes already, nothing is written; the same when it is the `note.famd` of an
+     archive of such a name.
+   - The page cannot be written: the block stays, and the handwriting is saved into `X.famd` all the same.
+3. **A block nobody can read** is never cut out, not shown as text and never made into a page. Every save writes it back as it
+   is, behind the new text. Without an `X.famd` the note says that its handwriting cannot be read and takes none; text
+   can be typed. With one, `X.famd` is shown and written as ever.
+4. **Sync.** A version of `X.md` arrives, and its block does not hold all that the block here holds (or it has none): the version here
+   goes into the history of the note first, always and not only at the usual pace. If that fails, `X.md` is not replaced and the sync
+   tries again. The same when one of the two blocks cannot be read. An `X.famd` that comes in the same pull does not count: it may not be
+   here yet. Changed on both sides, the two are merged or kept as ever; a conflict copy of `X.md` is a text note with a block of its own.
+5. **Conversion and importer** (11.3, 11.6) do not look at the block. `X.md` becomes `note.md` byte for byte, with the block, and `X.famd`, where
+   it is the note's, becomes `note.famd`. No page is made and nothing is compared. The first save of the archive that writes handwriting
+   moves the block ("In an archive" below).
+6. **With an `X.pdf` beside it** the new `X.famd` has to be certainly the note's by 11.3, at every moment from step 1 on.
+   - The note has typed text, or `X.md` has the ink line of the block: it claims the file, and point 1 holds as it is.
+   - It has neither: the ink line goes into `X.md` first, with the block still behind it. If that is not possible, the block stays.
+   - The block says that it was made on a PDF (`pdfFrame` or `ink.pdfLayout`): a claim would contradict the file (11.3 step 3). The
+     block stays and is shown, and the note takes no handwriting until the PDF has its own name (11.6).
+   - `X.famd` is certainly the PDF's: for the note it is not there. The block is shown, read only, with the sentence and the
+     button of 11.6, and it is never compared with the PDF's file. Once the PDF has its own name, point 1 holds.
+   - `X.famd` is unclear: it is shown as in 11.6, and the block stays.
+
+**After a kill** the files say where it stopped, and nothing has to be remembered. Before step 1 of point 1: only the block. After it: both
+with the same strokes, and the next save that writes handwriting takes the block out (point 2). After step 3: an ordinary note. After the page of
+point 2 was written: the page with these bytes is there, so no second one is made.
+
+**In an archive** points 1 to 3 hold with `note.md` for `X.md` and `note.famd` for `X.famd`. Every archive of a note with a block has it in
+`note.md`, since the conversion takes `X.md` byte for byte. Opening and a save of the text leave it there. At the first save that writes
+handwriting, the note as it was goes into the history, and both entries change in one write of the archive: without a `note.famd` the
+block becomes one, together with the change; else the block goes or becomes a page, as in point 2. The page is a file beside the archive,
+`X (Handschrift).famd`, written and read back before that save. An app that only shows archives shows the block when there is no
+`note.famd`, and never as text. A loose `X.famd` that the importer finds beside an archive with a block and no `note.famd` goes in as in
+11.6, and the block is then decided by point 2.
+
+**Links and exports.** Where `X.famd` is shown, what goes out of `X.md` or `note.md` leaves the block out: a link never carries
+handwriting the note itself does not show.
+
+**The sentence when a page was made**, in every language of the app: "In „X“ lag noch ältere Handschrift. Sie ist jetzt eine eigene Seite: „X (Handschrift)“." /
+"“X” still held older handwriting. It is now a page of its own: “X (Handschrift)”."
+
+**An app that does not know this rule** shows no handwriting for "only the block", or cuts the block out at a save. It loses nothing for
+good where the others have the rule: its `X.md` arrives there as in point 4. What the rule leaves behind (`X.md` without a block, `X.famd`,
+a page) are ordinary files that every version reads.
+
 ---
 
 ## 12. File association and opening
