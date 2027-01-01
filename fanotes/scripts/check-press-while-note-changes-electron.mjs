@@ -121,7 +121,7 @@ const run = async (label, body, { archive = false, settings = {}, server = false
       const look = () => { for (const node of document.querySelectorAll('.toast, .lw-draw-notice')) { const said = node.textContent.trim(); if (said && !window.__said.includes(said)) window.__said.push(said) } }
       new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true })
       window.__press = null
-      window.addEventListener('pointerdown', (event) => { if (window.__press) window.__press.at ??= event.timeStamp }, true)
+      window.addEventListener('pointerdown', (event) => { window.__press?.at.push(event.timeStamp) }, true)
       /** The window does nothing else for a moment: as on a slow computer, where a press falls into this gap by itself. */
       const hold = () => {
         const arm = window.__press
@@ -152,7 +152,8 @@ const run = async (label, body, { archive = false, settings = {}, server = false
     await until(() => page.evaluate(() => !document.querySelector('[data-ink-restoring], [data-camera-restoring], .tab-snapshot')), 'the page is ready', 15_000, 40)
     await still(async () => JSON.stringify(await page.locator(`${area} .unified-paper`).first().boundingBox()), 500, 10_000)
   }
-  const pen = (type, { x, y }) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
+  /** `made`: when it was made (ms, as Date.now), if that is not now. */
+  const pen = (type, { x, y }, made) => cdp.send('Input.dispatchMouseEvent', { ...(made ? { timestamp: made / 1000 } : {}), type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
   /** The zoom of the second pane is another one than that of the first: these are px of the sheet itself. */
   const sheetOf = async (area) => { const sheet = page.locator(`${area} .unified-paper`).first(); return { ...await sheet.boundingBox(), high: await sheet.evaluate((node) => node.offsetHeight) } }
   /** How far below the top of their sheet the strokes of this check were drawn. All go 100 px to the right; `row`: 40 px further down each. */
@@ -160,22 +161,34 @@ const run = async (label, body, { archive = false, settings = {}, server = false
   const place = async (row, area) => { const box = await page.locator(area).first().boundingBox(), sheet = await sheetOf(area); const at = { x: Math.round(box.x + box.width / 2 - 80), y: Math.round(box.y + 190 + row * 40) }; drawnAt.push((at.y - sheet.y) * sheet.high / sheet.height); return at }
   const drag = async (from, to, at) => { for (let step = from + 1; step <= to; step += 1) await pen('mouseMoved', { x: at.x + step * 5, y: at.y }) }
   const draw = async (row, area = '.paper-view') => { const at = await place(row, area); await pen('mousePressed', at); await drag(0, 20, at); await pen('mouseReleased', { x: at.x + 100, y: at.y }) }
-  /** `change` runs in the window; while that is held, the pen comes down. `lift`: it goes up again at once. */
-  const during = async (change, argument, { when, row = 2, area = '.paper-view', lift = true, at = null, press = null } = {}) => {
+  /**
+   * `change` runs in the window; while that is held, the pen comes down. `lift`: it goes up again at once.
+   * `several`: whole strokes at these spots, one after the other. The hold ends when the first of them reaches the window, and the next
+   * note can be painted before the others do. So they are sent after they were made, with the time of the hold: made on the old note
+   * and handed out late, which is what a busy window does, however fast this computer is.
+   */
+  const during = async (change, argument, { when, row = 2, area = '.paper-view', lift = true, at = null, press = null, several = null } = {}) => {
+    if (several) {
+      press = async () => {
+        const from = Date.now()
+        await sleep(several.length * 20 + 20)
+        await Promise.all(several.map((spot, index) => quick({ pen }, spot, from + 5 + index * 20)))
+      }
+    }
     at ??= await place(row, area)
     let pressed = null
     const came = new Promise((resolve) => { held = () => { pressed ??= press ? press() : Promise.all([pen('mousePressed', at), ...Array.from({ length: 8 }, (_, step) => pen('mouseMoved', { x: at.x + (step + 1) * 5, y: at.y }))]); resolve() } })
     // A note with handwriting can come as its picture first, and is seen then (`picture`). Any other time it must not: no picture is left.
-    await page.evaluate((order) => { window.__press = { when: order }; if (order !== 'picture') window.dispatchEvent(new Event('resize')) }, when)
+    await page.evaluate((order) => { window.__press = { when: order, at: [] }; if (order !== 'picture') window.dispatchEvent(new Event('resize')) }, when)
     await page.evaluate(change, argument)
     await Promise.race([came, sleep(20_000).then(() => { throw new Error('the change never came') })])
     await pressed
     const end = async () => { await drag(8, 20, at); await pen('mouseReleased', { x: at.x + 100, y: at.y }) }
     if (lift && !press) await end()
-    const seen = await until(() => page.evaluate(() => window.__press?.until && window.__press.at && window.__press), 'the press arrived', 10_000, 20)
+    const seen = await until(() => page.evaluate(() => window.__press?.until && window.__press.at.length && window.__press), 'the press arrived', 10_000, 20)
     await page.evaluate(() => { window.__press = null })
-    // Without this the check would say nothing: the press must have been made while the window was held.
-    if (!(seen.at >= seen.from - 1 && seen.at <= seen.until)) throw new Error(`the press came at ${Math.round(seen.at - seen.from)} ms of ${Math.round(seen.until - seen.from)}`)
+    // Without this the check would say nothing: every press must have been made while the window was held.
+    if (seen.at.length !== (several?.length ?? 1) || !seen.at.every((made) => made >= seen.from - 1 && made <= seen.until)) throw new Error(`the presses came at ${seen.at.map((made) => Math.round(made - seen.from)).join()} ms of ${Math.round(seen.until - seen.from)}`)
     if (seen.picture) throw new Error('the new note was on the screen already, as its picture')
     return end
   }
@@ -583,7 +596,7 @@ await run('quit-pen', quitsWith('Heft', false))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const pages = async (at) => Object.fromEntries(await Promise.all(['Heft', 'Feder', 'Dritte', 'Text'].map(async (stem) => [stem, (await at.strokes(stem)).length])))
 /** Pressed, moved to the right and lifted, all sent at once. */
-const quick = (at, { x, y }) => Promise.all([at.pen('mousePressed', { x, y }), ...Array.from({ length: 8 }, (_, step) => at.pen('mouseMoved', { x: x + (step + 1) * 8, y })), at.pen('mouseReleased', { x: x + 64, y })])
+const quick = (at, { x, y }, made) => Promise.all([at.pen('mousePressed', { x, y }, made), ...Array.from({ length: 8 }, (_, step) => at.pen('mouseMoved', { x: x + (step + 1) * 8, y }, made && made + step + 1)), at.pen('mouseReleased', { x: x + 64, y }, made && made + 10)])
 const tap = (at, { x, y }, pointerType) => Promise.all(['mousePressed', 'mouseReleased'].map((type) => at.cdp().send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1, pointerType, force: type === 'mousePressed' ? 0.4 : 0 })))
 const hover = async (at) => {
   const box = await at.page().locator('.paper-view').first().boundingBox()
@@ -1020,7 +1033,7 @@ for (const how of ['trash-several', 'apart-inplace']) await run(how, async (at) 
   await at.page().locator('.file-tree__row', { hasText: 'Heft' }).first().click({ button: 'right' })
   await at.page().locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).first().waitFor()
   const rows = how === 'trash-several' ? [0, 60, 120] : [0]
-  await at.during(inTrash, null, { when: 'late', press: () => Promise.all(rows.map((down) => quick(at, { x: spot.x, y: spot.y + down }))) })
+  await at.during(inTrash, null, { when: 'late', several: rows.map((down) => ({ x: spot.x, y: spot.y + down })) })
   await at.says(KEPT('Heft'), 6000)
   if (how === 'apart-inplace') { fs.writeFileSync(at.inVault('Heft.md'), '# Heft\n\nEine neue Notiz, nur Text.\n'); await sleep(2000) }
   const end = await endAndRestore(at)
@@ -1250,7 +1263,7 @@ for (const how of ['below-bare', 'below-ink']) await run(how, async (at) => {
   // A stroke on the open board first: from then on the file has the page as it is on the screen.
   if (stem === 'Kurz') { await quick(at, { x, y: Math.round(sheet.y + sheet.height / 2) }); if (!await at.comes(stem, 2)) throw new Error('the first stroke was not saved') }
   const before = page() && places(sheet.width)
-  await at.during(at.choose, 'Feder', { when: 'late', press: async () => { for (const y of downs) await quick(at, { x, y }) } })
+  await at.during(at.choose, 'Feder', { when: 'late', several: downs.map((y) => ({ x, y })) })
   const old = before?.strokes.length ?? 0
   ok(`${how}: both strokes below the sheet are in the note that was seen within 3 s`, await at.comes(stem, old + 2, IN_TIME), text([await found(at), await at.said()]))
   const now = places(sheet.width), wanted = downs.map((y) => [x - sheet.x, y - sheet.y, y - sheet.y])

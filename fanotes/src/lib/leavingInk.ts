@@ -73,7 +73,7 @@ const LATE_PRESS_MS = 3000
 /** How often it is asked whether a pen that says nothing is still there, as on a board. */
 const SILENCE_MS = 280
 
-export const watchLeavingSheet = <Item, Page>({ sheet, view, onStroke, onRefused }: {
+export const watchLeavingSheet = <Item, Page>({ sheet, view, onStroke, onRefused, onStopped }: {
   /** Null: the old note took no strokes. They are kept from the new one all the same: nobody saw that page yet. */
   sheet: LeavingSheet<Item, Page> | null
   /** Where the old note was, for one without a sheet. */
@@ -81,6 +81,8 @@ export const watchLeavingSheet = <Item, Page>({ sheet, view, onStroke, onRefused
   onStroke: (stroke: Item | null) => void
   /** A press on an old note that has no board which could take it. False: it is none that writes. */
   onRefused: (event: PointerEvent) => boolean
+  /** The last possible stroke has been handed on. The host can forget this sheet. */
+  onStopped: () => void
 }): Leaving => {
   let paintedAt: number | null = null
   let changed = false
@@ -184,6 +186,7 @@ export const watchLeavingSheet = <Item, Page>({ sheet, view, onStroke, onRefused
     letGo()
     window.removeEventListener('pointerdown', press, true)
     window.removeEventListener('blur', settle)
+    onStopped()
   }
   window.addEventListener('pointerdown', press, true)
   window.addEventListener('blur', settle)

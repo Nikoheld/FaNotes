@@ -348,6 +348,14 @@ try {
     await page.keyboard.press('Control+,')
     await page.locator('.settings-nav').first().waitFor({ timeout: 6000 }).catch(() => {})
     await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click({ timeout: 2000 }).catch(() => {})
+    if (index === 0) {
+      // The first failed sync builds the journal's message index. Exercise it during warm-up:
+      // whether the later brief disconnects interrupt a request depends on the machine.
+      front.setOnline(false)
+      await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click()
+      await page.locator('.sync-status-item.is-offline').waitFor({ state: 'attached' })
+      front.setOnline(true)
+    }
     await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click({ timeout: 2000 }).catch(() => {})
     await sleep(1500)
     await page.keyboard.press('Escape')
@@ -414,17 +422,22 @@ try {
     // A heavy ink note opened, drawn on and closed must leave nothing behind: the heap after a GC returns to where it was.
     const heapNow = async () => { await cdp.send('HeapProfiler.collectGarbage'); await sleep(300); await cdp.send('HeapProfiler.collectGarbage'); return round1((await cdp.send('Runtime.getHeapUsage')).usedSize / 1048576) }
     await reveal('Handschrift')
-    for (const tab of await page.locator('.note-tab-main').all()) { void tab; await closeActiveTab() }
-    await sleep(2500)
+    // Compare two empty workspaces. A missed close used to leave the note open and report its live board as a leak.
+    await closeWorkspace()
+    await waitForEmptyWorkspace()
     const baseline = await heapNow()
     const series = []
     for (let cycle = 0; cycle < 3; cycle += 1) {
       await openNote('Tinte 120k')
+      await page.locator('.note-tab-main[aria-current="true"]', { hasText: 'Tinte 120k' }).waitFor({ state: 'visible' })
       await penOn()
       const box = await canvasBox()
-      if (box) { await penStroke(box.x + 60, box.y + 80, 140, cycle); await sleep(300) }
+      if (!box) throw new Error('The heavy ink note has no canvas')
+      await penStroke(box.x + 60, box.y + 80, 140, cycle)
+      await sleep(300)
       const open = await heapNow()
-      await closeActiveTab()
+      await closeWorkspace()
+      await waitForEmptyWorkspace()
       await sleep(4000)
       series.push({ cycle, openMb: open, afterCloseMb: await heapNow() })
       log(`closed ${JSON.stringify(series.at(-1))} baseline ${baseline}`)
