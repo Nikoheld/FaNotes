@@ -94,7 +94,7 @@ export const readFamdFacts = (source, { parseFamd, stripFamdPayload }) => {
 /** The app's own lines, without the way they are spaced. */
 const appLines = (text) => (String(text).match(/<!--\s*fanotes-[\s\S]*?-->/gu) ?? []).map((line) => line.replace(/\s+/gu, ''))
 /** The same whatever order the fields were written in: the board, a merge and the tablet each have their own. */
-const sorted = (value) => {
+export const sorted = (value) => {
   if (Array.isArray(value)) return value.map(sorted)
   return value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value
 }

@@ -1,15 +1,16 @@
 'use strict'
 
 // The handwriting inside an old `.md` (docs/FANOTE_FORMAT.md 11.7): a save of the text and a write of the sync never lose it.
-// The names are those of scripts/fixtures/famd-block-cases.json. All content is made up.
+// With the cases of scripts/fixtures/famd-block-cases.json, and more of the same kind. All content is made up.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const test = require('node:test')
 const { emptyFamdPayload, parseFamd, serializeFamd, stripFamdPayload } = require('./famd.cjs')
 const { composeMarkdownSave } = require('./markdown-save.cjs')
-const { createKeepBeforeSync } = require('./keep-before-sync.cjs')
+const { createKeepBeforeSync, dropsBlock } = require('./keep-before-sync.cjs')
 const pool = require('./famdOpenPool.cjs')
+const { blockCases, withRawPayload } = require('../scripts/lib/famd-block-cases.mjs')
 
 const AT = '2026-03-02T08:00:00.000Z'
 const OLD = '# Zellen\n\nDie Zelle hat einen Kern.\n'
@@ -177,4 +178,50 @@ test('a worker that does not answer: the version is kept', async () => {
 test('the app composes a `.md` with a large page inside in the worker', () => {
   const main = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8')
   assert.match(main, /\(existingMd\?\.length \?\? 0\) >= FAMD_ASYNC_CHARS \|\| content\.length >= FAMD_ASYNC_CHARS/u)
+})
+
+const COMMON = blockCases(serializeFamd)
+assert.ok(COMMON.filter(({ kind }) => kind === 'arrive').length >= 18 && COMMON.filter(({ kind }) => kind === 'save-text').length >= 18, 'the cases were found')
+for (const { name, kind, before, next, after, keeps, refused } of COMMON) {
+  test(`case: ${name}`, async () => {
+    if (kind === 'save-text') {
+      if (after !== null) assert.equal(composeMarkdownSave(before, next), after)
+      else assert.equal(stripFamdPayload(composeMarkdownSave(before, next)), next.trimEnd())
+      return
+    }
+    const asked = []
+    const keep = createKeepBeforeSync({ read: async () => before, snapshot: async (_name, how) => { asked.push(how); if (refused) throw new Error('ENOSPC') } })
+    const written = await keep('Biologie.md', Buffer.from(next)).then(() => true, (error) => { assert.match(error.message, /SYNC_STALE/u); return false })
+    assert.deepEqual([asked[0].strict, written], [keeps, !refused])
+  })
+}
+
+test('every field of the block that arrives otherwise, or not at all, keeps the version', () => {
+  const fields = {
+    sourceWidth: (p) => { p.ink.sourceWidth = 901 },
+    'no sourceHeight': (p) => { delete p.ink.sourceHeight },
+    sourceOriginX: (p) => { delete p.ink.sourceOriginX },
+    sourceOriginY: (p) => { p.ink.sourceOriginY = 7 },
+    'ink.sections': (p) => { delete p.ink.sections },
+    'a title in ink.sections': (p) => { p.ink.sections[0].title = 'Anders' },
+    'an unknown key in ink': (p) => { delete p.ink.futureField },
+    'an unknown key in the payload': (p) => { delete p.futureField },
+    'its value': (p) => { p.futureField.deep.b = 3 },
+    paperStyle: (p) => { delete p.paperStyle },
+    pdfFrame: (p) => { p.pdfFrame = 1 },
+  }
+  for (const encoding of ['v1', 'v2']) {
+    const here = withRawPayload(note(OLD, { ink: ['a'] }, encoding), (p) => {
+      Object.assign(p, { futureField: { kind: 'made-up', deep: { a: 1, b: 2 } }, paperStyle: 'grid', pdfFrame: 2, pageStats: STATS })
+      Object.assign(p.ink, { sourceOriginX: 3, sourceOriginY: 4, sections: [{ id: 's-1', title: 'Kern', folded: true }], futureField: [1], updatedAt: AT })
+    })
+    for (const [name, change] of Object.entries(fields)) assert.equal(dropsBlock(here, withRawPayload(here, change)), true, `${encoding}: ${name}`)
+    for (const [name, change] of Object.entries({
+      'more than here': (p) => { p.another = 1; p.ink.another = 1 },
+      'what never counts': (p) => { p.updatedAt = p.ink.updatedAt = '2026-04-04T00:00:00.000Z'; delete p.pageStats; p.worksheets = ['w-1'] },
+      'another order of the keys': (p) => { p.futureField = { deep: { b: 2, a: 1 }, kind: 'made-up' } },
+    })) assert.equal(dropsBlock(here, withRawPayload(here, change)), false, `${encoding}: ${name}`)
+    const origin = withRawPayload(here, (p) => { delete p.ink.sourceOriginX })
+    assert.equal(dropsBlock(origin, here), true, `${encoding}: an origin in one of the two only`)
+  }
 })

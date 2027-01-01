@@ -144,6 +144,22 @@ try {
     assert.equal((await arrives(large, held({ ink: { ...big, strokes: big.strokes.slice(1) } }))).versions.length, 1)
     assert.ok(performance.now() - started < 250, `${encoding}: 2,000 strokes do not hold up the window`)
   }
+  const { blockCases } = await import('./lib/famd-block-cases.mjs')
+  // The web app only reads archives.
+  for (const { name, kind, before, next, after, keeps, refused } of blockCases(famd.serializeFamd).filter((entry) => !entry.archive)) {
+    if (kind === 'save-text') {
+      // Without a block the text is stored as it was sent.
+      const written = noteRecordAfterSave('Biologie.md', before, next)
+      assert.equal(after === null ? famd.stripFamdPayload(written) : written, after ?? next.trimEnd(), name)
+      continue
+    }
+    const vault = { files: new Map([['Biologie.md', { path: 'Biologie.md', content: before, modifiedAt: at }]]), invalidateTree: () => {} }
+    let versions = 0
+    vault.keepVersion = async () => { versions += 1; if (refused) throw new Error('QuotaExceededError') }
+    vault.putFile = async (record) => { vault.files.set(record.path, record) }
+    await createBrowserSyncHost(vault).write('Biologie.md', new TextEncoder().encode(next), 0).catch((error) => assert.match(error.message, /SYNC_STALE/u))
+    assert.deepEqual([versions > 0, vault.files.get('Biologie.md').content], [keeps, after], name)
+  }
   for (const typed of ['Siehe `<!-- fanotes-famd:v2` im Text', '<!-- fanotes-famd:v3 chars=12 -->\nDamit beginnt ein Block.']) {
     assert.equal(blockOf(typed, famd), null, typed)
     assert.equal(noteRecordAfterSave('N.md', typed, 'Neu'), 'Neu')
